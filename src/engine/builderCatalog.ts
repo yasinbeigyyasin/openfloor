@@ -54,23 +54,30 @@ export interface FurniturePreset {
 }
 
 export const FURNITURE_CATALOG: FurniturePreset[] = [
-  // Architecture: Doors, Windows, Stairs, Platforms, Pillars, Railings
-  { kind: 'doorway', nameFa: 'درِ باز کلاس (برش خودکار)', nameEn: 'Single Door (Auto-Cut)', category: 'arch', w: 104, h: 20, solid: false, defaultColor: '#8A6340', icon: '🚪', autoCutWall: 'door' },
-  { kind: 'double_door', nameFa: 'درِ دوتکه بزرگ ورودی', nameEn: 'Double Entrance Door', category: 'arch', w: 156, h: 22, solid: false, defaultColor: '#7A5434', defaultAccent: '#B8D4DF', icon: '🏛️', autoCutWall: 'door' },
+  // Architecture: Doors (Wood, Painted Single, Heavy Iron), Windows, Steep Stone Stairs, Platforms, Pillars, Railings
+  { kind: 'doorway', nameFa: 'درِ باز کلاس (چوبی)', nameEn: 'Open Class Door (Wood)', category: 'arch', w: 104, h: 20, solid: false, defaultColor: '#8A6340', icon: '🚪', autoCutWall: 'door' },
+  { kind: 'single_door', nameFa: 'تک‌درِ رنگی مدرن', nameEn: 'Single Painted Door', category: 'arch', w: 92, h: 20, solid: false, defaultColor: '#EFECE6', defaultAccent: '#46423D', icon: '🚪', autoCutWall: 'door' },
+  { kind: 'iron_door', nameFa: 'تک‌درِ آهنی سنگین', nameEn: 'Single Iron Door', category: 'arch', w: 96, h: 22, solid: false, defaultColor: '#3B424A', defaultAccent: '#9FB6C3', icon: '🛡️', autoCutWall: 'door' },
+  { kind: 'iron_double_door', nameFa: 'درِ آهنی دولنگه ورودی', nameEn: 'Double Iron Gate Door', category: 'arch', w: 168, h: 24, solid: false, defaultColor: '#2E5A88', defaultAccent: '#1E242B', icon: '🔩', autoCutWall: 'door' },
+  { kind: 'double_door', nameFa: 'درِ دوتکه چوبی ورودی', nameEn: 'Double Wood Entrance', category: 'arch', w: 156, h: 22, solid: false, defaultColor: '#7A5434', defaultAccent: '#B8D4DF', icon: '🏛️', autoCutWall: 'door' },
   { kind: 'window_frame', nameFa: 'پنجره قاب‌دار (برش دیوار)', nameEn: 'Framed Window (Auto-Cut)', category: 'arch', w: 168, h: 16, solid: false, defaultColor: '#F3EFE7', defaultAccent: '#8BBAC7', icon: '🪟', autoCutWall: 'window' },
-  { kind: 'stairs', nameFa: 'پله نیم‌طبقه با نرده (1.1m)', nameEn: 'Half Stairs w/ Rails (1.1m)', category: 'arch', w: 112, h: 176, solid: false, defaultColor: '#DFC7A5', defaultAccent: '#5B626B', icon: '🪜' },
-  { kind: 'tall_stairs', nameFa: 'پله کامل طبقه دوم (3.0m)', nameEn: 'Full 2nd-Floor Stairs (3m)', category: 'arch', w: 120, h: 320, solid: false, defaultColor: '#DFC7A5', defaultAccent: '#48505A', icon: '🏗️' },
-  { kind: 'step_stairs', nameFa: 'پله کوتاه ورودی / سکو', nameEn: 'Wide Entry / Stage Steps', category: 'arch', w: 144, h: 72, solid: false, defaultColor: '#D6BE99', defaultAccent: '#B08D57', icon: '📶' },
+  { kind: 'stairs', nameFa: 'پله سنگی نیم‌طبقه تند (1.1m)', nameEn: 'Steep Stone Half Stairs (1.1m)', category: 'arch', w: 112, h: 104, solid: false, defaultColor: '#C2BCB2', defaultAccent: '#343A40', icon: '🪜' },
+  { kind: 'tall_stairs', nameFa: 'پله سنگی طبقه دوم تند (3.0m)', nameEn: 'Steep Stone 2nd-Floor Stairs (3m)', category: 'arch', w: 120, h: 192, solid: false, defaultColor: '#BEB8AE', defaultAccent: '#2F353B', icon: '🏗️' },
+  { kind: 'step_stairs', nameFa: 'پله سنگی کوتاه ورودی', nameEn: 'Steep Stone Entry Steps', category: 'arch', w: 144, h: 48, solid: false, defaultColor: '#C5BFB5', defaultAccent: '#68635B', icon: '📶' },
   { kind: 'platform', nameFa: 'سکوی بلند / پاگرد (1.1m)', nameEn: 'Raised Deck / Landing', category: 'arch', w: 224, h: 192, solid: false, defaultColor: '#E5DAC8', defaultAccent: '#8F7A62', icon: '🧱' },
   { kind: 'roof_slab', nameFa: 'سقف و نورگیر کلاس', nameEn: 'Roof & Skylight Slab', category: 'arch', w: 320, h: 256, solid: false, defaultColor: '#E7E2D8', defaultAccent: '#474F58', icon: '🏠' },
   { kind: 'canopy', nameFa: 'سایه‌بان حیاط / ورودی', nameEn: 'Yard Canopy / Pergola', category: 'arch', w: 256, h: 192, solid: false, defaultColor: '#D97757', defaultAccent: '#3C424A', icon: '🏕️' },
   { kind: 'pillar', nameFa: 'ستون معماری مدرسه', nameEn: 'School Column / Pillar', category: 'arch', w: 34, h: 34, solid: true, defaultColor: '#EAE4D8', defaultAccent: '#8C6C4D', icon: '🗿' },
   { kind: 'railing', nameFa: 'نرده و حفاظ / فنس حیاط', nameEn: 'Railing / Yard Fence', category: 'arch', w: 128, h: 14, solid: true, defaultColor: '#4E565F', defaultAccent: '#B68A5C', icon: '🚧' },
 
-  // School & Classroom
+  // School & Classroom (incl. 5 Teacher Desk styles & sizes!)
   { kind: 'school_desk', nameFa: 'نیمکت دونفره + ۲ صندلی', nameEn: 'Double Desk + 2 Seats', category: 'school', w: 128, h: 48, solid: true, defaultColor: '#D8B68A', defaultAccent: '#5C646D', icon: '🏫', autoSeats: 2 },
   { kind: 'single_desk', nameFa: 'میز تک‌نفره + صندلی', nameEn: 'Single Desk + Seat', category: 'school', w: 68, h: 46, solid: true, defaultColor: '#D8B68A', defaultAccent: '#5C646D', icon: '📝', autoSeats: 1 },
-  { kind: 'teacher_desk', nameFa: 'میز معلم + کره جغرافیا', nameEn: "Teacher's Desk", category: 'school', w: 148, h: 60, solid: true, defaultColor: '#9C714A', defaultAccent: '#3B6E8C', icon: '🌍', autoSeats: 1 },
+  { kind: 'teacher_desk_sm', nameFa: 'میز معلم کوچک (جمع‌وجور)', nameEn: "Teacher Desk · Small", category: 'school', w: 108, h: 52, solid: true, defaultColor: '#C49A6C', defaultAccent: '#3E464E', icon: '📘', autoSeats: 1 },
+  { kind: 'teacher_desk', nameFa: 'میز معلم متوسط + کره', nameEn: "Teacher Desk · Medium", category: 'school', w: 148, h: 60, solid: true, defaultColor: '#9C714A', defaultAccent: '#3B6E8C', icon: '🌍', autoSeats: 1 },
+  { kind: 'teacher_desk_lg', nameFa: 'میز معلم بزرگ (اساتید)', nameEn: "Teacher Desk · Large", category: 'school', w: 196, h: 72, solid: true, defaultColor: '#7A5434', defaultAccent: '#2E5A88', icon: '💼', autoSeats: 1 },
+  { kind: 'teacher_desk_l', nameFa: 'میز معلم Lشکل مدیریتی', nameEn: "Teacher Desk · L-Shape", category: 'school', w: 212, h: 132, solid: true, defaultColor: '#6B4E34', defaultAccent: '#38414B', icon: '🖥️', autoSeats: 1 },
+  { kind: 'teacher_desk_lectern', nameFa: 'میز تدریس با تریبون کتاب', nameEn: "Teacher Lectern Desk", category: 'school', w: 126, h: 56, solid: true, defaultColor: '#A97B50', defaultAccent: '#48525C', icon: '📖', autoSeats: 1 },
   { kind: 'chalkboard', nameFa: 'تخته سیاه / وایت‌برد', nameEn: 'Chalk / Whiteboard', category: 'school', w: 280, h: 16, solid: true, defaultColor: '#264E3B', defaultAccent: '#B88D61', icon: '🧑‍🏫' },
   { kind: 'locker', nameFa: 'کمد دانش‌آموز (۳تایی)', nameEn: 'Student Lockers', category: 'school', w: 118, h: 36, solid: true, defaultColor: '#48657C', defaultAccent: '#CBD4DC', icon: '🗄️' },
   { kind: 'noticeboard', nameFa: 'تابلوی اعلانات', nameEn: 'Noticeboard', category: 'school', w: 116, h: 12, solid: false, defaultColor: '#C69D72', defaultAccent: '#6B4E34', icon: '📌' },
@@ -90,6 +97,8 @@ export const FURNITURE_CATALOG: FurniturePreset[] = [
   { kind: 'podium', nameFa: 'تریبون ارائه', nameEn: 'Stage Podium', category: 'tables', w: 36, h: 52, solid: true, defaultColor: '#5E422E', defaultAccent: '#E8D5BC', icon: '🎙️' },
 
   // Seating
+  { kind: 'single_chair', nameFa: 'صندلی تک‌نفره کلاسی', nameEn: 'Single Class Chair', category: 'seating', w: 44, h: 44, solid: false, defaultColor: '#A97F56', defaultAccent: '#383E45', icon: '🪑', autoSeats: 1 },
+  { kind: 'armchair', nameFa: 'صندلی تک‌نفره معلم / اداری', nameEn: 'Single Executive Chair', category: 'seating', w: 52, h: 52, solid: false, defaultColor: '#3B424A', defaultAccent: '#252A30', icon: '💺', autoSeats: 1 },
   { kind: 'sofa', nameFa: 'مبل دو نفره', nameEn: 'Lounge Sofa', category: 'seating', w: 136, h: 54, solid: true, defaultColor: '#D97757', defaultAccent: '#B35B3E', icon: '🛋️' },
   { kind: 'bench', nameFa: 'نیمکت چوبی', nameEn: 'Wood Bench', category: 'seating', w: 118, h: 34, solid: true, defaultColor: '#A67C52', icon: '🪑' },
   { kind: 'pouf', nameFa: 'پاف نشیمن', nameEn: 'Floor Pouf', category: 'seating', w: 42, h: 42, solid: false, defaultColor: '#C48B3F', icon: '🟠' },
@@ -216,17 +225,55 @@ export const ZONE_STYLE_PRESETS: Record<
   ],
 };
 
+export function isDoorKind(kind: FurnitureKind | string): boolean {
+  return (
+    kind === 'doorway' ||
+    kind === 'single_door' ||
+    kind === 'double_door' ||
+    kind === 'iron_door' ||
+    kind === 'iron_double_door'
+  );
+}
+
+export const DOOR_COLORS: Array<{ hex: string; nameFa: string; nameEn: string }> = [
+  { hex: '#2E5A88', nameFa: 'آبی مدرسه‌ای', nameEn: 'School Blue' },
+  { hex: '#2E5E4E', nameFa: 'سبز یشمی', nameEn: 'Jade Green' },
+  { hex: '#3B424A', nameFa: 'نوک‌مدادی آهنی', nameEn: 'Gunmetal Steel' },
+  { hex: '#22252A', nameFa: 'مشکی مات', nameEn: 'Matte Black' },
+  { hex: '#7B848E', nameFa: 'طوسی نقره‌ای', nameEn: 'Silver Gray' },
+  { hex: '#EFECE6', nameFa: 'سفید شیری', nameEn: 'Warm White' },
+  { hex: '#DDD2BE', nameFa: 'کرم استخوانی', nameEn: 'Ivory Cream' },
+  { hex: '#8B2E2E', nameFa: 'زرشکی آهنی', nameEn: 'Crimson Iron' },
+  { hex: '#B3523B', nameFa: 'آجری گرم', nameEn: 'Terracotta' },
+  { hex: '#24344D', nameFa: 'سرمه‌ای', nameEn: 'Navy Steel' },
+  { hex: '#7A5434', nameFa: 'گردویی تیره', nameEn: 'Dark Walnut' },
+  { hex: '#B98C62', nameFa: 'بلوطی روشن', nameEn: 'Warm Oak' },
+];
+
+export const STONE_COLORS: Array<{ hex: string; nameFa: string; nameEn: string }> = [
+  { hex: '#C2BCB2', nameFa: 'تراورتن روشن', nameEn: 'Light Travertine' },
+  { hex: '#8F9398', nameFa: 'گرانیت طوسی', nameEn: 'Gray Granite' },
+  { hex: '#E3DFD7', nameFa: 'مرمر سفید', nameEn: 'White Marble' },
+  { hex: '#5D5A56', nameFa: 'بازالت تیره', nameEn: 'Dark Basalt' },
+  { hex: '#C9B69C', nameFa: 'ماسه سنگ گرم', nameEn: 'Warm Sandstone' },
+];
+
 export const BUILDER_COLORS = [
   '#D8B68A',
   '#B98C62',
   '#9C714A',
+  '#6B4E34',
+  '#2E5A88',
   '#264E3B',
   '#48657C',
+  '#8B2E2E',
   '#D97757',
   '#4A7C59',
   '#C48B3F',
   '#7A5C8E',
-  '#2F343A',
+  '#3B424A',
+  '#22252A',
+  '#C2BCB2',
   '#F5F3EE',
 ] as const;
 
@@ -259,8 +306,22 @@ export function buildAutoSeatsForFurniture(
   if (item.kind === 'single_desk') {
     return [place(0, item.h / 2 + 24, -Math.PI / 2, 'wood', '#A97F56')];
   }
-  if (item.kind === 'teacher_desk') {
+  if (
+    item.kind === 'teacher_desk' ||
+    item.kind === 'teacher_desk_sm' ||
+    item.kind === 'teacher_desk_lg' ||
+    item.kind === 'teacher_desk_lectern'
+  ) {
     return [place(0, -(item.h / 2 + 28), Math.PI / 2, 'office', '#3B3632')];
+  }
+  if (item.kind === 'teacher_desk_l') {
+    return [place(-item.w * 0.14, -(item.h * 0.14), Math.PI / 2, 'office', '#323840')];
+  }
+  if (item.kind === 'single_chair') {
+    return [place(0, 0, Math.PI / 2, 'wood', item.color ?? '#A97F56')];
+  }
+  if (item.kind === 'armchair') {
+    return [place(0, 0, Math.PI / 2, 'office', item.color ?? '#3B424A')];
   }
   if (item.kind === 'lab_table') {
     const sy = item.h / 2 + 24;
@@ -2215,7 +2276,7 @@ export function captureRoomResizeSnapshot(
       const cx = f.x + f.w / 2;
       const cy = f.y + f.h / 2;
       const isVert = Math.abs(Math.sin(f.rotation ?? 0)) > 0.707;
-      if (f.kind === 'doorway' || f.kind === 'double_door') {
+      if (isDoorKind(f.kind)) {
         if (!isVert && cx >= left - 8 && cx <= right + 8) {
           const dN = Math.abs(cy - top);
           const dS = Math.abs(cy - bottom);
@@ -2991,7 +3052,7 @@ export function mergeRoomWalls(params: MergeRoomWallsParams): MergeRoomWallsResu
   const removedDoorIds = new Set<string>();
   for (const f of existingFurniture) {
     if ((f.level ?? 0) !== lvl) continue;
-    if (f.kind !== 'doorway' && f.kind !== 'double_door') continue;
+    if (!isDoorKind(f.kind)) continue;
     const cx = f.x + f.w / 2;
     const cy = f.y + f.h / 2;
     const isVert = Math.abs(Math.sin(f.rotation ?? 0)) > 0.707;
@@ -3165,7 +3226,7 @@ export function mergeRoomWalls(params: MergeRoomWallsParams): MergeRoomWallsResu
 
   const nextExistingFurniture = existingFurniture.filter((f) => {
     if (removedDoorIds.has(f.id)) return false;
-    if ((f.level ?? 0) === lvl && (f.kind === 'doorway' || f.kind === 'double_door')) {
+    if ((f.level ?? 0) === lvl && isDoorKind(f.kind)) {
       const cx = f.x + f.w / 2;
       const cy = f.y + f.h / 2;
       if (pointNearOpened(cx, cy)) return false;

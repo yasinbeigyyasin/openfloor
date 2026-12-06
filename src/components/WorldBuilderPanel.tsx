@@ -38,9 +38,12 @@ import type { SavedLocalWorld } from '../maps';
 import type { FurnitureKind, SeatPoint, WallMaterial } from '../maps/types';
 import {
   BUILDER_COLORS,
+  DOOR_COLORS,
   FLOOR_PRESETS,
   FURNITURE_CATALOG,
+  isDoorKind,
   PLASTER_COLORS,
+  STONE_COLORS,
   WALL_COLORS,
   WALL_HEIGHT_PRESETS,
   WALL_PRESETS,
@@ -632,7 +635,7 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                 <div className="mb-1.5 text-[10.5px] text-[var(--color-ink-muted)]">
                   {t.builder.colorLabel}
                 </div>
-                <div className="flex flex-wrap gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   {BUILDER_COLORS.map((hex) => (
                     <button
                       key={hex}
@@ -642,6 +645,15 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                       className="h-5 w-5 rounded-full border border-black/20 shadow-xs transition hover:scale-110 cursor-pointer"
                     />
                   ))}
+                  <label className="relative flex h-5 w-5 items-center justify-center overflow-hidden rounded-full border border-dashed border-stone-400 bg-white text-[9px] font-bold text-stone-600 hover:border-stone-700 cursor-pointer">
+                    +
+                    <input
+                      type="color"
+                      defaultValue="#3B424A"
+                      onChange={(e) => onRecolorSelected(e.target.value)}
+                      className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                    />
+                  </label>
                 </div>
               </div>
             )}
@@ -1224,9 +1236,68 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
               })}
             </div>
 
-            {(config.furnitureKind === 'doorway' || config.furnitureKind === 'double_door') && (
-              <div className="rounded-xl border border-[#4a7c59]/30 bg-[#4a7c59]/10 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-[#2d5239]">
-                🚪 {t.builder.doorAutoCutTip}
+            {isDoorKind(config.furnitureKind) && (
+              <div className="space-y-2">
+                <div className="rounded-xl border border-[#4a7c59]/30 bg-[#4a7c59]/10 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-[#2d5239]">
+                  🚪 {t.builder.doorAutoCutTip}
+                </div>
+                <div className="rounded-xl border border-[var(--color-border)] bg-white/80 p-2">
+                  <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold text-[var(--color-ink-muted)]">
+                    <span>{locale === 'fa' ? 'رنگ آماده در' : 'Door color presets'}</span>
+                    <span className="text-[var(--color-ink)]">
+                      {DOOR_COLORS.find((c) => c.hex.toUpperCase() === config.color.toUpperCase())?.[
+                        locale === 'fa' ? 'nameFa' : 'nameEn'
+                      ] ?? config.color}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {DOOR_COLORS.map((dc) => (
+                      <button
+                        key={dc.hex}
+                        type="button"
+                        title={locale === 'fa' ? dc.nameFa : dc.nameEn}
+                        onClick={() => onChangeConfig({ color: dc.hex })}
+                        style={{ backgroundColor: dc.hex }}
+                        className={`h-6 w-6 rounded-full border shadow-xs transition cursor-pointer ${
+                          config.color.toUpperCase() === dc.hex.toUpperCase()
+                            ? 'scale-110 border-[var(--color-ink)] ring-2 ring-[var(--color-accent)]'
+                            : 'border-black/20 hover:scale-105'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {(config.furnitureKind === 'stairs' ||
+              config.furnitureKind === 'tall_stairs' ||
+              config.furnitureKind === 'step_stairs') && (
+              <div className="rounded-xl border border-stone-300/80 bg-stone-100/80 p-2">
+                <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold text-stone-700">
+                  <span>{locale === 'fa' ? 'نوع سنگ پله' : 'Stone stair finish'}</span>
+                  <span className="text-stone-900">
+                    {STONE_COLORS.find((c) => c.hex.toUpperCase() === config.color.toUpperCase())?.[
+                      locale === 'fa' ? 'nameFa' : 'nameEn'
+                    ] ?? config.color}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {STONE_COLORS.map((sc) => (
+                    <button
+                      key={sc.hex}
+                      type="button"
+                      title={locale === 'fa' ? sc.nameFa : sc.nameEn}
+                      onClick={() => onChangeConfig({ color: sc.hex })}
+                      style={{ backgroundColor: sc.hex }}
+                      className={`h-6 w-6 rounded-full border shadow-xs transition cursor-pointer ${
+                        config.color.toUpperCase() === sc.hex.toUpperCase()
+                          ? 'scale-110 border-[var(--color-ink)] ring-2 ring-[var(--color-accent)]'
+                          : 'border-black/25 hover:scale-105'
+                      }`}
+                    />
+                  ))}
+                </div>
               </div>
             )}
 
@@ -1286,7 +1357,7 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
               <div className="mb-1.5 text-[10.5px] font-medium text-[var(--color-ink-muted)]">
                 {t.builder.colorLabel}
               </div>
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {BUILDER_COLORS.map((hex) => (
                   <button
                     key={hex}
@@ -1294,12 +1365,24 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                     onClick={() => onChangeConfig({ color: hex })}
                     style={{ backgroundColor: hex }}
                     className={`h-5 w-5 rounded-full border transition cursor-pointer ${
-                      config.color === hex
+                      config.color.toUpperCase() === hex.toUpperCase()
                         ? 'scale-110 border-[var(--color-ink)] ring-2 ring-[var(--color-accent)]'
                         : 'border-black/20 hover:scale-105'
                     }`}
                   />
                 ))}
+                <label
+                  title={t.builder.colorLabel}
+                  className="relative flex h-5 w-5 items-center justify-center overflow-hidden rounded-full border border-dashed border-stone-400 bg-white text-[9px] font-bold text-stone-600 hover:border-stone-700 cursor-pointer"
+                >
+                  +
+                  <input
+                    type="color"
+                    value={/^#[0-9a-fA-F]{6}$/.test(config.color) ? config.color : '#3B424A'}
+                    onChange={(e) => onChangeConfig({ color: e.target.value })}
+                    className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                  />
+                </label>
               </div>
             </div>
           </div>

@@ -1254,6 +1254,88 @@ function drawFurniture(ctx: CanvasRenderingContext2D, item: FurnitureItem) {
       break;
     }
 
+    case 'teacher_desk_sm':
+    case 'teacher_desk_lg':
+    case 'teacher_desk_lectern': {
+      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+      ctx.rotate(item.rotation ?? 0);
+      const hw = item.w / 2;
+      const hh = item.h / 2;
+      ctx.fillStyle = item.color ?? '#9C714A';
+      roundRectPath(ctx, -hw, -hh, item.w, item.h, 5);
+      ctx.fill();
+      ctx.strokeStyle = '#4B3A2A';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      if (item.kind === 'teacher_desk_lg') {
+        ctx.fillStyle = '#27292D';
+        ctx.fillRect(-hw * 0.34, -hh * 0.55, item.w * 0.34, item.h * 0.52);
+        ctx.fillStyle = item.accent ?? '#2E5A88';
+        ctx.beginPath();
+        ctx.arc(hw * 0.68, hh * 0.25, 8, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (item.kind === 'teacher_desk_lectern') {
+        ctx.fillStyle = '#FAF7F0';
+        ctx.fillRect(-16, -10, 32, 20);
+        ctx.strokeStyle = '#6B5540';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(-16, -10, 32, 20);
+      } else {
+        ctx.fillStyle = '#2E5A88';
+        ctx.fillRect(-hw * 0.65, -8, 16, 20);
+      }
+      break;
+    }
+
+    case 'teacher_desk_l': {
+      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+      ctx.rotate(item.rotation ?? 0);
+      const hw = item.w / 2;
+      const hh = item.h / 2;
+      const mainD = item.h * 0.48;
+      const retW = item.w * 0.34;
+      ctx.fillStyle = item.color ?? '#6B4E34';
+      ctx.beginPath();
+      ctx.moveTo(-hw, hh - mainD);
+      ctx.lineTo(hw - retW, hh - mainD);
+      ctx.lineTo(hw - retW, -hh);
+      ctx.lineTo(hw, -hh);
+      ctx.lineTo(hw, hh);
+      ctx.lineTo(-hw, hh);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#38414B';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      // Monitor icon on main span
+      ctx.fillStyle = '#1F2328';
+      ctx.fillRect(-hw * 0.52, hh - mainD * 0.45, 36, 7);
+      break;
+    }
+
+    case 'single_chair':
+    case 'armchair': {
+      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+      ctx.rotate(item.rotation ?? 0);
+      const cw = item.w * 0.72;
+      const ch = item.h * 0.72;
+      ctx.fillStyle = item.color ?? (item.kind === 'armchair' ? '#3B424A' : '#A97F56');
+      roundRectPath(ctx, -cw / 2, -ch / 2, cw, ch, item.kind === 'armchair' ? 8 : 5);
+      ctx.fill();
+      ctx.strokeStyle = '#2A2E33';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      // Backrest bar along -Y edge
+      ctx.fillStyle = item.accent ?? '#2F343A';
+      roundRectPath(ctx, -cw / 2, -ch / 2 - 4, cw, 7, 3);
+      ctx.fill();
+      if (item.kind === 'armchair') {
+        ctx.fillRect(-cw / 2 - 4, -ch * 0.32, 5, ch * 0.68);
+        ctx.fillRect(cw / 2 - 1, -ch * 0.32, 5, ch * 0.68);
+      }
+      break;
+    }
+
     case 'teacher_desk': {
       ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
       ctx.rotate(item.rotation ?? 0);
@@ -1335,34 +1417,49 @@ function drawFurniture(ctx: CanvasRenderingContext2D, item: FurnitureItem) {
       break;
     }
 
-    case 'doorway': {
+    case 'doorway':
+    case 'single_door':
+    case 'iron_door': {
       ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
       ctx.rotate(item.rotation ?? 0);
-      ctx.fillStyle = item.color ?? '#8A6340';
-      ctx.fillRect(-item.w / 2, -5, 8, 10);
-      ctx.fillRect(item.w / 2 - 8, -5, 8, 10);
-      ctx.strokeStyle = item.color ?? '#8A6340';
-      ctx.lineWidth = 3;
+      const isIron = item.kind === 'iron_door';
+      const dCol = item.color ?? (isIron ? '#3B424A' : item.kind === 'single_door' ? '#EFECE6' : '#8A6340');
+      ctx.fillStyle = isIron ? '#1E2328' : '#3C352E';
+      ctx.fillRect(-item.w / 2, -6, 9, 12);
+      ctx.fillRect(item.w / 2 - 9, -6, 9, 12);
+      ctx.strokeStyle = dCol;
+      ctx.lineWidth = isIron ? 5 : 3.5;
       ctx.beginPath();
-      ctx.moveTo(-item.w / 2 + 6, 0);
-      ctx.lineTo(-item.w / 2 + 18, -item.w * 0.44);
+      ctx.moveTo(-item.w / 2 + 7, 0);
+      ctx.lineTo(-item.w / 2 + 22, -item.w * 0.48);
       ctx.stroke();
+      // Subtle architectural swing arc
+      ctx.strokeStyle = isIron ? 'rgba(46,90,136,0.4)' : 'rgba(60,53,46,0.28)';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.arc(-item.w / 2 + 7, 0, item.w * 0.52, -Math.PI * 0.42, 0);
+      ctx.stroke();
+      ctx.setLineDash([]);
       break;
     }
 
-    case 'double_door': {
+    case 'double_door':
+    case 'iron_double_door': {
       ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
       ctx.rotate(item.rotation ?? 0);
-      ctx.fillStyle = item.color ?? '#7A5434';
-      ctx.fillRect(-item.w / 2, -6, 9, 12);
-      ctx.fillRect(item.w / 2 - 9, -6, 9, 12);
-      ctx.strokeStyle = item.color ?? '#7A5434';
-      ctx.lineWidth = 3;
+      const isIron = item.kind === 'iron_double_door';
+      const dCol = item.color ?? (isIron ? '#2E5A88' : '#7A5434');
+      ctx.fillStyle = isIron ? '#181C20' : dCol;
+      ctx.fillRect(-item.w / 2, -7, 10, 14);
+      ctx.fillRect(item.w / 2 - 10, -7, 10, 14);
+      ctx.strokeStyle = dCol;
+      ctx.lineWidth = isIron ? 5 : 3.5;
       ctx.beginPath();
-      ctx.moveTo(-item.w / 2 + 7, 0);
-      ctx.lineTo(-item.w * 0.24, -item.w * 0.28);
-      ctx.moveTo(item.w / 2 - 7, 0);
-      ctx.lineTo(item.w * 0.24, -item.w * 0.28);
+      ctx.moveTo(-item.w / 2 + 8, 0);
+      ctx.lineTo(-item.w * 0.22, -item.w * 0.3);
+      ctx.moveTo(item.w / 2 - 8, 0);
+      ctx.lineTo(item.w * 0.22, -item.w * 0.3);
       ctx.stroke();
       break;
     }
@@ -1382,20 +1479,24 @@ function drawFurniture(ctx: CanvasRenderingContext2D, item: FurnitureItem) {
     case 'step_stairs': {
       ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
       ctx.rotate(item.rotation ?? 0);
-      const count = item.kind === 'tall_stairs' ? 12 : item.kind === 'stairs' ? 7 : 3;
-      ctx.fillStyle = item.color ?? '#DFC7A5';
+      const count = item.kind === 'tall_stairs' ? 16 : item.kind === 'stairs' ? 8 : 3;
+      const rawSt = item.color ?? '#C2BCB2';
+      ctx.fillStyle =
+        rawSt.toUpperCase() === '#DFC7A5' || rawSt.toUpperCase() === '#D6BE99' ? '#C2BCB2' : rawSt;
       ctx.fillRect(-item.w / 2, -item.h / 2, item.w, item.h);
-      ctx.strokeStyle = item.accent ?? '#5B626B';
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = item.accent ?? '#30363C';
+      ctx.lineWidth = 2.5;
       ctx.strokeRect(-item.w / 2, -item.h / 2, item.w, item.h);
       const stepH = item.h / count;
       for (let i = 1; i < count; i++) {
         const yy = -item.h / 2 + i * stepH;
-        ctx.fillStyle = i % 2 === 0 ? 'rgba(0,0,0,0.06)' : 'rgba(255,255,255,0.12)';
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(30,28,25,0.1)' : 'rgba(255,255,255,0.14)';
         ctx.fillRect(-item.w / 2, yy, item.w, stepH);
         ctx.beginPath();
         ctx.moveTo(-item.w / 2, yy);
         ctx.lineTo(item.w / 2, yy);
+        ctx.strokeStyle = 'rgba(48,54,60,0.55)';
+        ctx.lineWidth = 1.4;
         ctx.stroke();
       }
       // Upward direction arrow
