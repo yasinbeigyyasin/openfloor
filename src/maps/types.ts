@@ -4,6 +4,21 @@ export type LightingMood = 'day' | 'sunset' | 'night';
 
 export type WallMaterial = 'solid' | 'brick' | 'glass' | 'hedge' | 'half';
 
+export type WallPlasterSide = 'front' | 'back';
+
+export interface WallPlasterPatch {
+  /** Which face of the wall: 'front' (+local Z, right of x1->x2) or 'back' (-local Z, left) */
+  side: WallPlasterSide;
+  /** Normalized horizontal span along the rendered wall face (0..1, u1 < u2) */
+  u1: number;
+  u2: number;
+  /** Normalized vertical span on the plasterable wall shaft (0..1, v1 < v2; default 0..1 full height) */
+  v1?: number;
+  v2?: number;
+  /** Plaster coat hex color (e.g. '#F4EFE6') */
+  color: string;
+}
+
 export interface WallSegment {
   id: string;
   x1: number;
@@ -22,6 +37,8 @@ export interface WallSegment {
   heightM?: number;
   /** Story level: 0 = ground floor (default), 1 = second floor (+3.0m) */
   level?: 0 | 1;
+  /** Optional partial / one-sided plaster coat regions painted onto this wall */
+  plasters?: WallPlasterPatch[];
 }
 
 export type ZoneKind = 'private' | 'stage' | 'ambient';

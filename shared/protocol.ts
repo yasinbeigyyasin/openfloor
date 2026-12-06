@@ -51,6 +51,14 @@ export interface CustomMapPatch {
     color?: string;
     heightM?: number;
     level?: 0 | 1;
+    plasters?: Array<{
+      side: 'front' | 'back';
+      u1: number;
+      u2: number;
+      v1?: number;
+      v2?: number;
+      color: string;
+    }>;
   }>;
   furniture: Array<{
     id: string;

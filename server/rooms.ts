@@ -543,6 +543,38 @@ function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
             : undefined,
         heightM: typeof w?.heightM === 'number' ? clampFinite(w.heightM, 0.8, 6.5, 2.92) : undefined,
         level: (w?.level === 1 ? 1 : 0) as 0 | 1,
+        ...(Array.isArray(w?.plasters) && w.plasters.length > 0
+          ? {
+              plasters: w.plasters
+                .slice(0, 24)
+                .map((p: Record<string, unknown>) => {
+                  const rawU1 = typeof p?.u1 === 'number' ? clampFinite(p.u1, 0, 1, 0) : 0;
+                  const rawU2 = typeof p?.u2 === 'number' ? clampFinite(p.u2, 0, 1, 0) : 0;
+                  const u1 = Number(Math.min(rawU1, rawU2).toFixed(4));
+                  const u2 = Number(Math.max(rawU1, rawU2).toFixed(4));
+                  const rawV1 = typeof p?.v1 === 'number' ? clampFinite(p.v1, 0, 1, 0) : 0;
+                  const rawV2 = typeof p?.v2 === 'number' ? clampFinite(p.v2, 0, 1, 1) : 1;
+                  const v1 = Number(Math.min(rawV1, rawV2).toFixed(4));
+                  const v2 = Number(Math.max(rawV1, rawV2).toFixed(4));
+                  const color =
+                    typeof p?.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(p.color.trim())
+                      ? p.color.trim()
+                      : '#F4EFE6';
+                  const side = (p?.side === 'back' ? 'back' : 'front') as 'front' | 'back';
+                  return {
+                    side,
+                    u1,
+                    u2,
+                    ...(v1 > 0.001 || v2 < 0.999 ? { v1, v2 } : {}),
+                    color,
+                  };
+                })
+                .filter(
+                  (p: { u1: number; u2: number; v1?: number; v2?: number }) =>
+                    p.u2 - p.u1 >= 0.01 && (p.v2 ?? 1) - (p.v1 ?? 0) >= 0.04,
+                ),
+            }
+          : {}),
       }))
     : [];
 

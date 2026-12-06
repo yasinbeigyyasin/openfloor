@@ -26,6 +26,7 @@ import {
   toCustomMapPatch,
 } from '../../maps';
 import {
+  applyWallPlaster,
   buildAutoSeatsForFurniture,
   buildRoomElements,
   captureRoomResizeSnapshot,
@@ -37,6 +38,9 @@ import {
   hitTestMapElement,
   hitTestRoomCorner2D,
   mergeRoomWalls,
+  pickWallFace2D,
+  removeWallPlaster,
+  resolvePlasterBandV,
   resolveResizableBounds,
   snapCoord,
   snapOpeningToWall,
@@ -2149,5 +2153,134 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(segSnap.kind).toBe('segment');
     expect(segSnap.x).toBe(450);
     expect(segSnap.y).toBe(100);
+  });
+
+  it('supports partial one-sided wall plastering: merge, multi-color trim, scrape, doorway split, corner wrap & 2D face pick', () => {
+    // 1. One-sided plastering keeps front & back strictly independent
+    let plasters = applyWallPlaster(undefined, {
+      side: 'front',
+      u1: 0.1,
+      u2: 0.5,
+      color: '#F4EFE6',
+    });
+    plasters = applyWallPlaster(plasters, {
+      side: 'back',
+      u1: 0.0,
+      u2: 1.0,
+      color: '#CBD8E0',
+    });
+    expect(plasters.length).toBe(2);
+    expect(plasters.find((p) => p.side === 'front')).toMatchObject({ u1: 0.1, u2: 0.5, color: '#F4EFE6' });
+    expect(plasters.find((p) => p.side === 'back')).toMatchObject({ u1: 0, u2: 1, color: '#CBD8E0' });
+
+    // 2. Adjacent / overlapping same-color stroke on front merges cleanly into ONE seamless coat
+    plasters = applyWallPlaster(plasters, {
+      side: 'front',
+      u1: 0.48,
+      u2: 0.85,
+      color: '#f4efe6',
+    });
+    const frontAfterMerge = plasters.filter((p) => p.side === 'front');
+    expect(frontAfterMerge.length).toBe(1);
+    expect(frontAfterMerge[0].u1).toBeCloseTo(0.1, 3);
+    expect(frontAfterMerge[0].u2).toBeCloseTo(0.85, 3);
+
+    // 3. Overpainting a different color right in the middle trims without overlap (zero Z-fighting!)
+    plasters = applyWallPlaster(plasters, {
+      side: 'front',
+      u1: 0.3,
+      u2: 0.6,
+      color: '#D4DFD1',
+    });
+    const frontTri = plasters.filter((p) => p.side === 'front').sort((a, b) => a.u1 - b.u1);
+    expect(frontTri.length).toBe(3);
+    expect(frontTri[0]).toMatchObject({ u1: 0.1, u2: 0.3, color: '#F4EFE6' });
+    expect(frontTri[1]).toMatchObject({ u1: 0.3, u2: 0.6, color: '#D4DFD1' });
+    expect(frontTri[2]).toMatchObject({ u1: 0.6, u2: 0.85, color: '#F4EFE6' });
+
+    // 4. Scraping center back band leaves back split into 2 strips and front untouched
+    const scraped = removeWallPlaster(plasters, 'back', 0.25, 0.75, 0, 1)!;
+    const backStrips = scraped.filter((p) => p.side === 'back').sort((a, b) => a.u1 - b.u1);
+    expect(backStrips.length).toBe(2);
+    expect(backStrips[0]).toMatchObject({ u1: 0, u2: 0.25 });
+    expect(backStrips[1]).toMatchObject({ u1: 0.75, u2: 1 });
+    expect(scraped.filter((p) => p.side === 'front').length).toBe(3);
+
+    // 5. Scraping a custom inner box leaves 4 non-overlapping strips framing bare brick
+    const full = applyWallPlaster(undefined, { side: 'front', u1: 0, u2: 1, color: '#FAF8F4' });
+    const framed = removeWallPlaster(full, 'front', 0.3, 0.7, 0.25, 0.75)!;
+    expect(framed.length).toBe(4);
+    const totalArea = framed.reduce((s, p) => s + (p.u2 - p.u1) * ((p.v2 ?? 1) - (p.v1 ?? 0)), 0);
+    expect(totalArea).toBeCloseTo(1 - 0.4 * 0.5, 3);
+
+    // 6. Cutting a doorway into a plastered brick wall preserves plaster on both remaining halves
+    const wall = {
+      id: 'w_brick',
+      x1: 0,
+      y1: 200,
+      x2: 400,
+      y2: 200,
+      thickness: 20,
+      material: 'brick' as const,
+      occlusionHz: 280,
+      attenuation: 0.1,
+      plasters: [{ side: 'front' as const, u1: 0, u2: 1, color: '#F4EFE6' }],
+    };
+    const cut = splitWallsForDoorway([wall], {
+      id: 'd1',
+      kind: 'doorway',
+      x: 150,
+      y: 190,
+      w: 100,
+      h: 20,
+      solid: false,
+    });
+    expect(cut.didCut).toBe(true);
+    expect(cut.walls.length).toBe(2);
+    expect(cut.walls[0].plasters?.[0]).toMatchObject({ side: 'front', u1: 0, u2: 1, color: '#F4EFE6' });
+    expect(cut.walls[1].plasters?.[0]).toMatchObject({ side: 'front', u1: 0, u2: 1, color: '#F4EFE6' });
+
+    // 7. Equal-height 90° L-corner exposes vertical wall's outer ('front' = West) wrap over winner's end cap
+    const lWalls = [
+      { ...wall, id: 'h', x1: 100, y1: 100, x2: 400, y2: 100, plasters: undefined },
+      { ...wall, id: 'v', x1: 100, y1: 100, x2: 100, y2: 400, plasters: undefined },
+    ];
+    const { joins } = computeWallCornerJoins(lWalls);
+    expect(joins[1].outerWrapStartSide).toBe('front');
+    expect(joins[1].outerWrapStartPx).toBe(20);
+
+    // 8. 2D face picker distinguishes front (+Y for East wall) vs back (-Y) and resolves vertical bands
+    const hitFront = pickWallFace2D([wall], computeWallCornerJoins([wall]).joins, 200, 218, 0);
+    const hitBack = pickWallFace2D([wall], computeWallCornerJoins([wall]).joins, 200, 182, 0);
+    expect(hitFront?.side).toBe('front');
+    expect(hitFront?.u).toBeCloseTo(0.5, 2);
+    expect(hitBack?.side).toBe('back');
+    expect(resolvePlasterBandV('lower', 0.2, 0.8)).toEqual({ v1: 0, v2: 0.45 });
+    expect(resolvePlasterBandV('upper', 0.2, 0.8)).toEqual({ v1: 0.45, v2: 1 });
+
+    // 9. Portable .openfloor.json round-trip + deep clone + hex color sanitization
+    const m = cloneMap(studioMap);
+    m.walls = [
+      {
+        ...wall,
+        plasters: [
+          { side: 'front', u1: 0.15, u2: 0.65, v1: 0, v2: 0.45, color: '#E8DDC9' },
+          { side: 'back', u1: 0, u2: 1, color: 'javascript:alert(1)' },
+        ],
+      },
+    ];
+    const parsed = parseMapFile(serializeMapFile(m));
+    expect(parsed).not.toBeNull();
+    const restored = applyCustomMapPatch(parsed!.patch);
+    expect(restored.walls[0].plasters?.length).toBe(2);
+    expect(restored.walls[0].plasters?.[0]).toMatchObject({
+      side: 'front',
+      u1: 0.15,
+      u2: 0.65,
+      v1: 0,
+      v2: 0.45,
+      color: '#E8DDC9',
+    });
+    expect(restored.walls[0].plasters?.[1].color).toBe('#F4EFE6');
   });
 });

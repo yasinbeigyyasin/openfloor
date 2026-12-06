@@ -6,12 +6,24 @@ import type {
   MapDefinition,
   MapZone,
   WallMaterial,
+  WallPlasterPatch,
+  WallPlasterSide,
   WallSegment,
   ZoneKind,
 } from '../maps/types';
 import { isCircularFurniture } from './geometry';
 
-export type BuildTool = 'select' | 'room' | 'wall' | 'furniture' | 'seat' | 'zone' | 'floor' | 'erase';
+export type BuildTool =
+  | 'select'
+  | 'room'
+  | 'wall'
+  | 'plaster'
+  | 'furniture'
+  | 'seat'
+  | 'zone'
+  | 'floor'
+  | 'erase';
+export type PlasterBand = 'full' | 'lower' | 'upper' | 'custom';
 export type DoorSide = 'south' | 'north' | 'east' | 'west' | 'none';
 export type EraseFilter = 'all' | 'wall' | 'furniture' | 'seat' | 'floor' | 'zone';
 
@@ -543,6 +555,11 @@ export interface WallEndJoin {
   collinearStart: boolean;
   /** True when end connects collinearly to a continuing wall */
   collinearEnd: boolean;
+  /** At an equal-height 90° L-corner, exposed exterior face that wraps over winner's end cap when plastered */
+  outerWrapStartSide?: WallPlasterSide;
+  outerWrapStartPx?: number;
+  outerWrapEndSide?: WallPlasterSide;
+  outerWrapEndPx?: number;
 }
 
 export interface AngledCornerPost {
@@ -849,6 +866,31 @@ export function computeWallCornerJoins(walls: WallSegment[]): {
           // Butting wall: stop strictly flush against winner wall's inner face (zero overlap, zero Z-fighting!)
           ext = signedToCenter - best.w.thickness * 0.5;
           butt = true;
+          // At a clean equal-height 90° L-corner, record exposed outer face so exterior plaster wraps over winner's end cap
+          if (
+            perpNeighbors.length === 1 &&
+            !best.col &&
+            best.w.material !== 'glass' &&
+            best.w.material !== 'hedge' &&
+            Math.abs(defaultWallHeightM(wi) - defaultWallHeightM(best.w)) < 0.08
+          ) {
+            const jInX = best.eJ === 0 ? uxs[best.j] : -uxs[best.j];
+            const jInY = best.eJ === 0 ? uys[best.j] : -uys[best.j];
+            const fnx = -uys[i];
+            const fny = uxs[i];
+            const dFront = fnx * jInX + fny * jInY;
+            const wrapSide: WallPlasterSide | undefined =
+              dFront < -0.5 ? 'front' : dFront > 0.5 ? 'back' : undefined;
+            if (wrapSide) {
+              if (eI === 0) {
+                jRec.outerWrapStartSide = wrapSide;
+                jRec.outerWrapStartPx = best.w.thickness;
+              } else {
+                jRec.outerWrapEndSide = wrapSide;
+                jRec.outerWrapEndPx = best.w.thickness;
+              }
+            }
+          }
         }
       } else if (hitOblique && !selfCol && !butt) {
         // Taper trim cleanly into the cylindrical angled corner pier
@@ -1107,6 +1149,363 @@ export function buildRoomElements(params: BuildRoomParams): {
   return { walls, floor, doorway, zone };
 }
 
+export interface WallPlasterColorPreset {
+  hex: string;
+  nameFa: string;
+  nameEn: string;
+}
+
+export const PLASTER_COLORS: WallPlasterColorPreset[] = [
+  { hex: '#F4EFE6', nameFa: 'گچ سفید گرم', nameEn: 'Warm White' },
+  { hex: '#FAF8F4', nameFa: 'سفید صدفی', nameEn: 'Pure Gypsum' },
+  { hex: '#E8DDC9', nameFa: 'کرم شیری', nameEn: 'Soft Cream' },
+  { hex: '#D8C8AE', nameFa: 'کاهگل روشن', nameEn: 'Sand Plaster' },
+  { hex: '#D2CFC8', nameFa: 'سیمان سفید', nameEn: 'Lime Cement' },
+  { hex: '#D4DFD1', nameFa: 'سبز مریم‌گلی', nameEn: 'Sage Lime' },
+  { hex: '#E8D2C5', nameFa: 'هلویی گچی', nameEn: 'Warm Clay' },
+  { hex: '#CBD8E0', nameFa: 'آبی یخی', nameEn: 'Mist Blue' },
+  { hex: '#B79A7E', nameFa: 'کاهگل سنتی', nameEn: 'Earth Mud' },
+  { hex: '#48525C', nameFa: 'طوسی ذغالی', nameEn: 'Slate Matte' },
+];
+
+export function isWallPlasterable(wall: WallSegment): boolean {
+  return wall.material === 'brick' || wall.material === 'solid' || wall.material === 'half';
+}
+
+/**
+ * Exact plasterable vertical shaft bounds [baseY, topY] in meters for a wall segment,
+ * shared between 3D rendering and 3D face raycasting so coats frame cleanly between plinth/baseboard & cap.
+ */
+export function getWallPlasterVerticalBounds(wall: WallSegment): {
+  baseY: number;
+  topY: number;
+  wallH: number;
+} {
+  const wallH = defaultWallHeightM(wall);
+  if (wall.material === 'brick') {
+    const plinthH = Math.min(0.22, wallH * 0.22);
+    return { baseY: plinthH, topY: wallH, wallH };
+  }
+  if (wall.material === 'solid') {
+    const baseH = Math.min(0.14, wallH * 0.16);
+    return { baseY: baseH, topY: wallH, wallH };
+  }
+  return { baseY: 0, topY: wallH, wallH };
+}
+
+export function resolvePlasterBandV(
+  band: PlasterBand,
+  startV: number,
+  endV: number,
+): { v1: number; v2: number } {
+  if (band === 'full') return { v1: 0, v2: 1 };
+  if (band === 'lower') return { v1: 0, v2: 0.45 };
+  if (band === 'upper') return { v1: 0.45, v2: 1 };
+  const c1 = Math.max(0, Math.min(1, startV));
+  const c2 = Math.max(0, Math.min(1, endV));
+  let v1 = Math.min(c1, c2);
+  let v2 = Math.max(c1, c2);
+  if (v1 <= 0.035) v1 = 0;
+  if (v2 >= 0.965) v2 = 1;
+  if (v2 - v1 < 0.08) {
+    const mid = (v1 + v2) / 2;
+    v1 = Math.max(0, mid - 0.06);
+    v2 = Math.min(1, v1 + 0.12);
+  }
+  return { v1: Number(v1.toFixed(4)), v2: Number(v2.toFixed(4)) };
+}
+
+const PLASTER_EPS = 0.002;
+const MIN_PLASTER_DU = 0.01;
+const MIN_PLASTER_DV = 0.04;
+const MAX_PLASTERS_PER_WALL = 24;
+
+function normalizePlasterRect(p: WallPlasterPatch): WallPlasterPatch {
+  const u1 = Number(Math.max(0, Math.min(1, Math.min(p.u1, p.u2))).toFixed(4));
+  const u2 = Number(Math.max(0, Math.min(1, Math.max(p.u1, p.u2))).toFixed(4));
+  const rv1 = p.v1 ?? 0;
+  const rv2 = p.v2 ?? 1;
+  const v1 = Number(Math.max(0, Math.min(1, Math.min(rv1, rv2))).toFixed(4));
+  const v2 = Number(Math.max(0, Math.min(1, Math.max(rv1, rv2))).toFixed(4));
+  const color = /^#[0-9a-fA-F]{6}$/.test(p.color.trim()) ? p.color.trim().toUpperCase() : '#F4EFE6';
+  return {
+    side: p.side === 'back' ? 'back' : 'front',
+    u1,
+    u2,
+    ...(v1 > 0.001 || v2 < 0.999 ? { v1, v2 } : {}),
+    color,
+  };
+}
+
+/** Splits existing rectangle `a` into 0..4 non-overlapping pieces around cutter rectangle `b`. */
+function subtractPlasterRect(
+  a: WallPlasterPatch,
+  bu1: number,
+  bu2: number,
+  bv1: number,
+  bv2: number,
+): WallPlasterPatch[] {
+  const av1 = a.v1 ?? 0;
+  const av2 = a.v2 ?? 1;
+  const ix1 = Math.max(a.u1, bu1);
+  const ix2 = Math.min(a.u2, bu2);
+  const iy1 = Math.max(av1, bv1);
+  const iy2 = Math.min(av2, bv2);
+  if (ix2 - ix1 <= PLASTER_EPS || iy2 - iy1 <= PLASTER_EPS) {
+    return [a];
+  }
+  const out: WallPlasterPatch[] = [];
+  const push = (u1: number, u2: number, v1: number, v2: number) => {
+    if (u2 - u1 >= MIN_PLASTER_DU && v2 - v1 >= MIN_PLASTER_DV) {
+      out.push(normalizePlasterRect({ side: a.side, u1, u2, v1, v2, color: a.color }));
+    }
+  };
+  // Left & right full-height strips
+  if (ix1 > a.u1 + PLASTER_EPS) push(a.u1, ix1, av1, av2);
+  if (ix2 < a.u2 - PLASTER_EPS) push(ix2, a.u2, av1, av2);
+  // Top & bottom strips spanning the cut width
+  if (iy1 > av1 + PLASTER_EPS) push(ix1, ix2, av1, iy1);
+  if (iy2 < av2 - PLASTER_EPS) push(ix1, ix2, iy2, av2);
+  return out;
+}
+
+/** Greedily merges touching/adjacent same-side, same-color plaster rectangles sharing an exact edge. */
+function mergeAdjacentPlasters(list: WallPlasterPatch[]): WallPlasterPatch[] {
+  const arr = list.map(normalizePlasterRect);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    outer: for (let i = 0; i < arr.length; i++) {
+      const a = arr[i];
+      const av1 = a.v1 ?? 0;
+      const av2 = a.v2 ?? 1;
+      for (let j = i + 1; j < arr.length; j++) {
+        const b = arr[j];
+        if (a.side !== b.side || a.color.toUpperCase() !== b.color.toUpperCase()) continue;
+        const bv1 = b.v1 ?? 0;
+        const bv2 = b.v2 ?? 1;
+        // Horizontal merge (matching vertical span)
+        if (
+          Math.abs(av1 - bv1) <= PLASTER_EPS &&
+          Math.abs(av2 - bv2) <= PLASTER_EPS &&
+          a.u2 >= b.u1 - PLASTER_EPS &&
+          b.u2 >= a.u1 - PLASTER_EPS
+        ) {
+          arr[i] = normalizePlasterRect({
+            side: a.side,
+            u1: Math.min(a.u1, b.u1),
+            u2: Math.max(a.u2, b.u2),
+            v1: Math.min(av1, bv1),
+            v2: Math.max(av2, bv2),
+            color: a.color,
+          });
+          arr.splice(j, 1);
+          changed = true;
+          break outer;
+        }
+        // Vertical merge (matching horizontal span)
+        if (
+          Math.abs(a.u1 - b.u1) <= PLASTER_EPS &&
+          Math.abs(a.u2 - b.u2) <= PLASTER_EPS &&
+          av2 >= bv1 - PLASTER_EPS &&
+          bv2 >= av1 - PLASTER_EPS
+        ) {
+          arr[i] = normalizePlasterRect({
+            side: a.side,
+            u1: Math.min(a.u1, b.u1),
+            u2: Math.max(a.u2, b.u2),
+            v1: Math.min(av1, bv1),
+            v2: Math.max(av2, bv2),
+            color: a.color,
+          });
+          arr.splice(j, 1);
+          changed = true;
+          break outer;
+        }
+      }
+    }
+  }
+  return arr.slice(-MAX_PLASTERS_PER_WALL);
+}
+
+/**
+ * Applies a partial/one-sided plaster patch cleanly without overlapping Z-fighting:
+ * overlapping regions on the same wall face are trimmed, and touching same-color coats merge seamlessly.
+ */
+export function applyWallPlaster(
+  existing: WallPlasterPatch[] | undefined,
+  rawNext: WallPlasterPatch,
+): WallPlasterPatch[] {
+  const next = normalizePlasterRect(rawNext);
+  const nv1 = next.v1 ?? 0;
+  const nv2 = next.v2 ?? 1;
+  if (next.u2 - next.u1 < MIN_PLASTER_DU || nv2 - nv1 < MIN_PLASTER_DV) {
+    return existing ? existing.map((p) => ({ ...p })) : [];
+  }
+  const kept: WallPlasterPatch[] = [];
+  for (const p of existing ?? []) {
+    if (p.side !== next.side) {
+      kept.push(normalizePlasterRect(p));
+    } else {
+      kept.push(...subtractPlasterRect(p, next.u1, next.u2, nv1, nv2));
+    }
+  }
+  kept.push(next);
+  return mergeAdjacentPlasters(kept);
+}
+
+/** Scrapes/removes plaster from the specified [u1..u2] × [v1..v2] region on one side of a wall. */
+export function removeWallPlaster(
+  existing: WallPlasterPatch[] | undefined,
+  side: WallPlasterSide,
+  rawU1: number,
+  rawU2: number,
+  rawV1 = 0,
+  rawV2 = 1,
+): WallPlasterPatch[] | undefined {
+  if (!existing || existing.length === 0) return undefined;
+  const u1 = Math.max(0, Math.min(1, Math.min(rawU1, rawU2)));
+  const u2 = Math.max(0, Math.min(1, Math.max(rawU1, rawU2)));
+  const v1 = Math.max(0, Math.min(1, Math.min(rawV1, rawV2)));
+  const v2 = Math.max(0, Math.min(1, Math.max(rawV1, rawV2)));
+  const out: WallPlasterPatch[] = [];
+  for (const p of existing) {
+    if (p.side !== side) {
+      out.push(normalizePlasterRect(p));
+    } else {
+      out.push(...subtractPlasterRect(p, u1, u2, v1, v2));
+    }
+  }
+  const merged = mergeAdjacentPlasters(out);
+  return merged.length > 0 ? merged : undefined;
+}
+
+/** Remaps wall plaster coordinates when splitting a wall segment into sub-interval [fracStart, fracEnd]. */
+export function remapPlastersForSubSegment(
+  existing: WallPlasterPatch[] | undefined,
+  fracStart: number,
+  fracEnd: number,
+): WallPlasterPatch[] | undefined {
+  if (!existing || existing.length === 0) return undefined;
+  const span = fracEnd - fracStart;
+  if (span <= 1e-4) return undefined;
+  const out: WallPlasterPatch[] = [];
+  for (const p of existing) {
+    const cu1 = Math.max(p.u1, fracStart);
+    const cu2 = Math.min(p.u2, fracEnd);
+    if (cu2 - cu1 <= 1e-4) continue;
+    const nu1 = (cu1 - fracStart) / span;
+    const nu2 = (cu2 - fracStart) / span;
+    if (nu2 - nu1 < MIN_PLASTER_DU) continue;
+    out.push(
+      normalizePlasterRect({
+        side: p.side,
+        u1: nu1,
+        u2: nu2,
+        v1: p.v1,
+        v2: p.v2,
+        color: p.color,
+      }),
+    );
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+export interface WallFacePick {
+  wallId: string;
+  side: WallPlasterSide;
+  /** Normalized horizontal coordinate along effective rendered wall face (0..1) */
+  u: number;
+  /** Normalized vertical coordinate along plasterable wall shaft (0..1) */
+  v: number;
+  /** Effective rendered wall length in map pixels */
+  effLenPx: number;
+}
+
+/** Returns corner-joined effective wall endpoints, unit tangent, and 'front' (+local Z) normal. */
+export function getEffectiveWallFrame(wall: WallSegment, join?: WallEndJoin) {
+  const rdx = wall.x2 - wall.x1;
+  const rdy = wall.y2 - wall.y1;
+  const rawLen = Math.hypot(rdx, rdy);
+  const ux = rawLen > 1e-4 ? rdx / rawLen : 1;
+  const uy = rawLen > 1e-4 ? rdy / rawLen : 0;
+  const extS = join?.extStartPx ?? 0;
+  const extE = join?.extEndPx ?? 0;
+  const effX1 = wall.x1 - ux * extS;
+  const effY1 = wall.y1 - uy * extS;
+  const effX2 = wall.x2 + ux * extE;
+  const effY2 = wall.y2 + uy * extE;
+  const effLenPx = Math.max(4, Math.hypot(effX2 - effX1, effY2 - effY1));
+  // Matches Three.js group.rotation.y = -atan2(rdy, rdx) local +Z world vector (-uy, 0, ux)
+  const frontNx = -uy;
+  const frontNy = ux;
+  return { effX1, effY1, effX2, effY2, effLenPx, ux, uy, frontNx, frontNy };
+}
+
+/** 2D top-down wall-face picker for one-sided plastering (also tracks cleanly past wall ends when locked). */
+export function pickWallFace2D(
+  walls: WallSegment[],
+  joins: WallEndJoin[],
+  mx: number,
+  my: number,
+  level: 0 | 1,
+  maxDistPx = 38,
+  lockWallId?: string,
+  lockSide?: WallPlasterSide,
+): WallFacePick | null {
+  if (lockWallId) {
+    const idx = walls.findIndex((w) => w.id === lockWallId);
+    if (idx < 0) return null;
+    const wl = walls[idx];
+    const f = getEffectiveWallFrame(wl, joins[idx]);
+    const rawU = ((mx - f.effX1) * f.ux + (my - f.effY1) * f.uy) / f.effLenPx;
+    let u = Math.max(0, Math.min(1, rawU));
+    if (u <= 0.025) u = 0;
+    if (u >= 0.975) u = 1;
+    const signed = (mx - f.effX1) * f.frontNx + (my - f.effY1) * f.frontNy;
+    return {
+      wallId: wl.id,
+      side: lockSide ?? (signed >= 0 ? 'front' : 'back'),
+      u,
+      v: 0.5,
+      effLenPx: f.effLenPx,
+    };
+  }
+
+  let best: WallFacePick | null = null;
+  let bestDist = maxDistPx;
+  for (let i = 0; i < walls.length; i++) {
+    const wl = walls[i];
+    if (!isWallPlasterable(wl)) continue;
+    if ((wl.level === 1 ? 1 : 0) !== level) continue;
+    const f = getEffectiveWallFrame(wl, joins[i]);
+    const proj = (mx - f.effX1) * f.ux + (my - f.effY1) * f.uy;
+    const clampedProj = Math.max(0, Math.min(f.effLenPx, proj));
+    const px = f.effX1 + f.ux * clampedProj;
+    const py = f.effY1 + f.uy * clampedProj;
+    const dist = Math.hypot(mx - px, my - py);
+    const halfT = wl.thickness * 0.5;
+    if (dist <= bestDist + halfT * 0.5) {
+      const score = Math.max(0, dist - halfT * 0.5);
+      if (score < bestDist) {
+        bestDist = score;
+        const signed = (mx - f.effX1) * f.frontNx + (my - f.effY1) * f.frontNy;
+        let u = clampedProj / f.effLenPx;
+        if (u <= 0.025) u = 0;
+        if (u >= 0.975) u = 1;
+        best = {
+          wallId: wl.id,
+          side: signed >= 0 ? 'front' : 'back',
+          u,
+          v: 0.5,
+          effLenPx: f.effLenPx,
+        };
+      }
+    }
+  }
+  return best;
+}
+
 /**
  * When a `doorway` is placed near an existing wall, automatically cuts a clean walkable opening
  * into that wall (splitting it into 0..2 collinear segments) and snaps the doorway onto the wall line.
@@ -1155,19 +1554,23 @@ export function splitWallsForDoorway(
 
   const replacement: WallSegment[] = [];
   if (s1 >= 14) {
+    const leftPlasters = remapPlastersForSubSegment(wl.plasters, 0, s1 / len);
     replacement.push({
       ...wl,
       id: makeId('wall'),
       x2: Math.round(wl.x1 + ux * s1),
       y2: Math.round(wl.y1 + uy * s1),
+      plasters: leftPlasters,
     });
   }
   if (len - s2 >= 14) {
+    const rightPlasters = remapPlastersForSubSegment(wl.plasters, s2 / len, 1);
     replacement.push({
       ...wl,
       id: makeId('wall'),
       x1: Math.round(wl.x1 + ux * s2),
       y1: Math.round(wl.y1 + uy * s2),
+      plasters: rightPlasters,
     });
   }
 
