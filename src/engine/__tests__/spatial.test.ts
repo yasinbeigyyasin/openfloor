@@ -1,0 +1,2153 @@
+import { describe, expect, it } from 'vitest';
+import { studioMap } from '../../maps/studioMap';
+import { gardenMap } from '../../maps/gardenMap';
+import {
+  computeAcousticLink,
+  findZoneAt,
+  getFloorElevation,
+  isPointWalkable,
+  LEVEL_HEIGHT_M,
+  raycastWalls,
+  resolveCollisions,
+} from '../geometry';
+import { NavGrid } from '../pathfinding';
+import { FloorRenderer } from '../canvasRenderer';
+import { SpatialAudioEngine } from '../spatialAudio';
+import { DemoAudioController } from '../demoAudio';
+import {
+  applyCustomMapPatch,
+  buildMapFileName,
+  cloneMap,
+  createScratchMap,
+  getMap,
+  MAP_LIST,
+  parseMapFile,
+  serializeMapFile,
+  toCustomMapPatch,
+} from '../../maps';
+import {
+  buildAutoSeatsForFurniture,
+  buildRoomElements,
+  captureRoomResizeSnapshot,
+  computeResizedRect,
+  computeResizedRoomFromSnapshot,
+  computeWallCornerJoins,
+  describeHitTarget,
+  FURNITURE_CATALOG,
+  hitTestMapElement,
+  hitTestRoomCorner2D,
+  mergeRoomWalls,
+  resolveResizableBounds,
+  snapCoord,
+  snapOpeningToWall,
+  snapPointToWallLines,
+  snapToWallAnchor,
+  snapToWallEndpoint,
+  splitWallsForDoorway,
+  splitWallsForWindow,
+  WALL_COLORS,
+  WALL_HEIGHT_PRESETS,
+} from '../builderCatalog';
+import { RoomManager, sanitizeRoomId } from '../../../server/rooms';
+import type { WebSocket } from 'ws';
+
+describe('Spatial acoustics & wall occlusion', () => {
+  it('applies strong low-pass muffling and attenuation behind the central solid acoustic wall', () => {
+    // Wall sits at x = 816, y = 512..796
+    const muffled = computeAcousticLink({
+      map: studioMap,
+      listenerX: 930,
+      listenerY: 660,
+      listenerFacing: 0,
+      listenerZoneId: null,
+      sourceX: 706,
+      sourceY: 660,
+      sourceZoneId: null,
+      maxDistance: 500,
+      wallOcclusionEnabled: true,
+      headTracked: false,
+    });
+
+    const clear = computeAcousticLink({
+      map: studioMap,
+      listenerX: 930,
+      listenerY: 470,
+      listenerFacing: 0,
+      listenerZoneId: null,
+      sourceX: 706,
+      sourceY: 470,
+      sourceZoneId: null,
+      maxDistance: 500,
+      wallOcclusionEnabled: true,
+      headTracked: false,
+    });
+
+    expect(muffled.audible).toBe(true);
+    expect(muffled.relation).toBe('open_muffled');
+    expect(muffled.occludedCount).toBe(1);
+    expect(muffled.filterHz).toBeLessThanOrEqual(600);
+    expect(muffled.gain).toBeLessThan(clear.gain * 0.5);
+
+    expect(clear.relation).toBe('open_clear');
+    expect(clear.occludedCount).toBe(0);
+    expect(clear.filterHz).toBe(20000);
+  });
+
+  it('completely isolates private meeting rooms from the open floor', () => {
+    const insideZone = findZoneAt(studioMap, 340, 340);
+    expect(insideZone?.id).toBe('cypress-room');
+
+    const outsideToInside = computeAcousticLink({
+      map: studioMap,
+      listenerX: 480,
+      listenerY: 490,
+      listenerFacing: 0,
+      listenerZoneId: null,
+      sourceX: 340,
+      sourceY: 340,
+      sourceZoneId: 'cypress-room',
+      maxDistance: 600,
+      wallOcclusionEnabled: true,
+      headTracked: false,
+    });
+    expect(outsideToInside.audible).toBe(false);
+    expect(outsideToInside.gain).toBe(0);
+    expect(outsideToInside.relation).toBe('isolated_private');
+
+    const sameRoom = computeAcousticLink({
+      map: studioMap,
+      listenerX: 210,
+      listenerY: 160,
+      listenerFacing: 0,
+      listenerZoneId: 'cypress-room',
+      sourceX: 420,
+      sourceY: 340,
+      sourceZoneId: 'cypress-room',
+      maxDistance: 200, // Even with tiny open-floor radius, same room stays crisp
+      wallOcclusionEnabled: true,
+      headTracked: false,
+    });
+    expect(sameRoom.audible).toBe(true);
+    expect(sameRoom.relation).toBe('same_private');
+    expect(sameRoom.gain).toBeGreaterThan(0.75);
+  });
+
+  it('broadcasts from the Town Hall stage across the entire open floor with reverb', () => {
+    const stageZone = findZoneAt(studioMap, 1820, 1080);
+    expect(stageZone?.kind).toBe('stage');
+
+    const link = computeAcousticLink({
+      map: studioMap,
+      listenerX: 220,
+      listenerY: 660,
+      listenerFacing: 0,
+      listenerZoneId: null,
+      sourceX: 1820,
+      sourceY: 1080,
+      sourceZoneId: 'townhall-stage',
+      maxDistance: 350,
+      wallOcclusionEnabled: true,
+      headTracked: false,
+    });
+
+    expect(link.audible).toBe(true);
+    expect(link.relation).toBe('stage_broadcast');
+    expect(link.stageReverb).toBe(true);
+    expect(link.gain).toBeGreaterThan(0.5);
+  });
+
+  it('drops gain cleanly to zero at or beyond maxDistance', () => {
+    const far = computeAcousticLink({
+      map: studioMap,
+      listenerX: 900,
+      listenerY: 500,
+      listenerFacing: 0,
+      listenerZoneId: null,
+      sourceX: 1450,
+      sourceY: 500,
+      sourceZoneId: null,
+      maxDistance: 460,
+      wallOcclusionEnabled: true,
+      headTracked: false,
+    });
+    expect(far.audible).toBe(false);
+    expect(far.gain).toBe(0);
+    expect(far.relation).toBe('out_of_range');
+  });
+
+  it('computes intuitive left/right pan hints for screen-aligned and head-tracked modes', () => {
+    const leftScreen = computeAcousticLink({
+      map: studioMap,
+      listenerX: 1000,
+      listenerY: 500,
+      listenerFacing: Math.PI / 2, // facing south
+      listenerZoneId: null,
+      sourceX: 850,
+      sourceY: 500,
+      sourceZoneId: null,
+      maxDistance: 500,
+      wallOcclusionEnabled: false,
+      headTracked: false,
+    });
+    expect(leftScreen.panHint).toBeLessThan(-0.5);
+
+    // Facing south (down), a source to the west (x < listenerX) is to the listener's RIGHT ear!
+    const rightHeadTracked = computeAcousticLink({
+      map: studioMap,
+      listenerX: 1000,
+      listenerY: 500,
+      listenerFacing: Math.PI / 2,
+      listenerZoneId: null,
+      sourceX: 850,
+      sourceY: 500,
+      sourceZoneId: null,
+      maxDistance: 500,
+      wallOcclusionEnabled: false,
+      headTracked: true,
+    });
+    expect(rightHeadTracked.panHint).toBeGreaterThan(0.5);
+  });
+});
+
+describe('Map geometry, spawns, collisions & A* pathfinding', () => {
+  it('ensures default spawns are walkable on both maps', () => {
+    expect(isPointWalkable(studioMap, studioMap.defaultSpawn.x, studioMap.defaultSpawn.y)).toBe(true);
+    expect(isPointWalkable(gardenMap, gardenMap.defaultSpawn.x, gardenMap.defaultSpawn.y)).toBe(true);
+  });
+
+  it('prevents walking straight through a solid wall', () => {
+    // Attempt to place avatar right inside central acoustic wall (x = 816, thickness = 20)
+    const pushed = resolveCollisions(studioMap, 818, 650, 20);
+    expect(Math.abs(pushed.x - 816)).toBeGreaterThanOrEqual(29.5);
+  });
+
+  it('routes A* click-to-walk cleanly through the Cypress Boardroom door without crossing walls', () => {
+    const nav = new NavGrid(studioMap);
+    const start = { x: 960, y: 540 };
+    const goal = { x: 320, y: 390 }; // inside Cypress room
+    const path = nav.findPath(start.x, start.y, goal.x, goal.y);
+
+    expect(path.length).toBeGreaterThan(1);
+    let prev = start;
+    for (const wp of path) {
+      const hits = raycastWalls(studioMap.walls, prev.x, prev.y, wp.x, wp.y);
+      expect(hits.length).toBe(0);
+      prev = wp;
+    }
+  });
+});
+
+describe('Server RoomManager', () => {
+  function mockSocket() {
+    const sent: unknown[] = [];
+    const ws = {
+      readyState: 1,
+      send(data: string) {
+        sent.push(JSON.parse(data));
+      },
+    } as unknown as WebSocket;
+    return { ws, sent };
+  }
+
+  it('sanitizes Persian and Latin room slugs safely', () => {
+    expect(sanitizeRoomId('  My Team Room!  ')).toBe('my-team-room');
+    expect(sanitizeRoomId('اتاق تیم ۱')).toBe('اتاق-تیم-۱');
+    expect(sanitizeRoomId('$$$')).toBe('main-studio');
+  });
+
+  it('routes nearby, zone, and global chat scopes accurately', () => {
+    const mgr = new RoomManager();
+    const a = mockSocket();
+    const b = mockSocket();
+    const c = mockSocket();
+
+    mgr.handleMessage(a.ws, JSON.stringify({
+      type: 'join', roomId: 'alpha', mapId: 'studio', name: 'Ali', color: '#D97757', emoji: '', x: 200, y: 200, micOn: true, camOn: false,
+    }));
+    mgr.handleMessage(b.ws, JSON.stringify({
+      type: 'join', roomId: 'alpha', mapId: 'studio', name: 'Sara', color: '#4A7C59', emoji: '', x: 300, y: 200, micOn: true, camOn: false,
+    }));
+    mgr.handleMessage(c.ws, JSON.stringify({
+      type: 'join', roomId: 'alpha', mapId: 'studio', name: 'Reza', color: '#3B6E8C', emoji: '', x: 1500, y: 900, micOn: false, camOn: false,
+    }));
+
+    a.sent.length = 0;
+    b.sent.length = 0;
+    c.sent.length = 0;
+
+    // Nearby chat from Ali (200,200) -> reaches Ali & Sara (100px away), NOT Reza (>1400px away)
+    mgr.handleMessage(a.ws, JSON.stringify({ type: 'chat', text: 'سلام نزدیک‌ها', scope: 'nearby' }));
+    expect(a.sent.some((m) => (m as { type: string }).type === 'chat')).toBe(true);
+    expect(b.sent.some((m) => (m as { type: string }).type === 'chat')).toBe(true);
+    expect(c.sent.some((m) => (m as { type: string }).type === 'chat')).toBe(false);
+
+    // Disconnect cleanup
+    mgr.handleDisconnect(a.ws);
+    mgr.handleDisconnect(b.ws);
+    mgr.handleDisconnect(c.ws);
+    expect(mgr.getStats()).toEqual({ rooms: 0, peers: 0 });
+  });
+});
+
+describe('Strict Canvas2D renderer & Web Audio runtime invariants', () => {
+  function makeStrictCtx() {
+    const checkNum = (name: string, ...vals: number[]) => {
+      for (const v of vals) {
+        if (typeof v !== 'number' || !Number.isFinite(v)) {
+          throw new Error(`Invalid number in ${name}: ${v}`);
+        }
+      }
+    };
+    return {
+      fillStyle: '#000',
+      strokeStyle: '#000',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      lineDashOffset: 0,
+      globalAlpha: 1,
+      shadowColor: 'transparent',
+      shadowBlur: 0,
+      shadowOffsetX: 0,
+      shadowOffsetY: 0,
+      font: '12px sans-serif',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+      direction: 'ltr',
+      save() {},
+      restore() {},
+      setTransform(a: number, b: number, c: number, d: number, e: number, f: number) {
+        checkNum('setTransform', a, b, c, d, e, f);
+      },
+      translate(x: number, y: number) {
+        checkNum('translate', x, y);
+      },
+      scale(x: number, y: number) {
+        checkNum('scale', x, y);
+      },
+      rotate(a: number) {
+        checkNum('rotate', a);
+      },
+      beginPath() {},
+      closePath() {},
+      clip() {},
+      fill() {},
+      stroke() {},
+      fillRect(x: number, y: number, w: number, h: number) {
+        checkNum('fillRect', x, y, w, h);
+      },
+      strokeRect(x: number, y: number, w: number, h: number) {
+        checkNum('strokeRect', x, y, w, h);
+      },
+      rect(x: number, y: number, w: number, h: number) {
+        checkNum('rect', x, y, w, h);
+      },
+      moveTo(x: number, y: number) {
+        checkNum('moveTo', x, y);
+      },
+      lineTo(x: number, y: number) {
+        checkNum('lineTo', x, y);
+      },
+      quadraticCurveTo(a: number, b: number, c: number, d: number) {
+        checkNum('quadraticCurveTo', a, b, c, d);
+      },
+      arc(x: number, y: number, r: number, sa: number, ea: number) {
+        checkNum('arc', x, y, r, sa, ea);
+        if (r < 0) throw new Error(`Negative arc radius: ${r}`);
+      },
+      ellipse(x: number, y: number, rx: number, ry: number, rot: number, sa: number, ea: number) {
+        checkNum('ellipse', x, y, rx, ry, rot, sa, ea);
+        if (rx < 0 || ry < 0) throw new Error(`Negative ellipse radius: ${rx}, ${ry}`);
+      },
+      setLineDash(arr: number[]) {
+        arr.forEach((v) => checkNum('setLineDash', v));
+      },
+      measureText(s: string) {
+        return { width: String(s).length * 7 };
+      },
+      fillText(_s: string, x: number, y: number) {
+        checkNum('fillText', x, y);
+      },
+      drawImage(_img: unknown, x: number, y: number, w: number, h: number) {
+        checkNum('drawImage', x, y, w, h);
+      },
+      createLinearGradient(x0: number, y0: number, x1: number, y1: number) {
+        checkNum('createLinearGradient', x0, y0, x1, y1);
+        return {
+          addColorStop(o: number) {
+            if (o < 0 || o > 1) throw new Error(`Invalid gradient stop: ${o}`);
+          },
+        };
+      },
+      createRadialGradient(x0: number, y0: number, r0: number, x1: number, y1: number, r1: number) {
+        checkNum('createRadialGradient', x0, y0, r0, x1, y1, r1);
+        if (r0 < 0 || r1 < 0) throw new Error(`Negative radial gradient radius: ${r0}, ${r1}`);
+        return {
+          addColorStop(o: number) {
+            if (o < 0 || o > 1) throw new Error(`Invalid gradient stop: ${o}`);
+          },
+        };
+      },
+    } as unknown as CanvasRenderingContext2D;
+  }
+
+  it('renders both maps in FA and EN with zero negative radii, NaN, or invalid Canvas2D calls', () => {
+    const prevDoc = (globalThis as Record<string, unknown>).document;
+    (globalThis as Record<string, unknown>).document = {
+      createElement(tag: string) {
+        if (tag === 'canvas') {
+          return { width: 0, height: 0, getContext: () => makeStrictCtx() };
+        }
+        return {};
+      },
+    };
+
+    try {
+      const renderer = new FloorRenderer();
+      const ctx = makeStrictCtx();
+
+      for (const map of MAP_LIST) {
+        for (const locale of ['fa', 'en'] as const) {
+          const self = {
+            id: 'self',
+            name: 'یاسین',
+            color: '#D97757',
+            emoji: '🎧',
+            x: map.defaultSpawn.x,
+            y: map.defaultSpawn.y,
+            renderX: map.defaultSpawn.x,
+            renderY: map.defaultSpawn.y,
+            facing: 1.5,
+            renderFacing: 1.5,
+            zoneId: map.zones[0]?.id ?? null,
+            status: 'available' as const,
+            micOn: false,
+            camOn: false,
+            screenOn: false,
+            speaking: true,
+            handRaised: true,
+            sittingSeatId: null,
+            audioLevel: 0.4,
+            videoEl: null,
+          };
+
+          const remotePeer = {
+            id: 'peer-1',
+            name: 'سارا',
+            color: '#4A7C59',
+            emoji: '',
+            x: 706,
+            y: 660,
+            renderX: 706,
+            renderY: 660,
+            facing: 0,
+            renderFacing: 0,
+            zoneId: null,
+            status: 'busy' as const,
+            micOn: true,
+            camOn: false,
+            screenOn: false,
+            speaking: true,
+            handRaised: false,
+            sittingSeatId: map.seats[0]?.id ?? null,
+            audioLevel: 0.6,
+            videoEl: null,
+            link: computeAcousticLink({
+              map,
+              listenerX: 930,
+              listenerY: 660,
+              listenerFacing: 0,
+              listenerZoneId: null,
+              sourceX: 706,
+              sourceY: 660,
+              sourceZoneId: null,
+              maxDistance: 520,
+              wallOcclusionEnabled: true,
+              headTracked: false,
+            }),
+          };
+
+          const demoSources = map.demoSources.map((def) => ({
+            def,
+            speaking: true,
+            audioLevel: 0.5,
+            link: computeAcousticLink({
+              map,
+              listenerX: 930,
+              listenerY: 660,
+              listenerFacing: 0,
+              listenerZoneId: null,
+              sourceX: def.x,
+              sourceY: def.y,
+              sourceZoneId: def.zoneId,
+              maxDistance: 600,
+              wallOcclusionEnabled: true,
+              headTracked: false,
+            }),
+          }));
+
+          expect(() =>
+            renderer.render(ctx, 1280, 720, 2, {
+              map,
+              locale,
+              timeSec: 2.5,
+              camera: { x: self.x, y: self.y, zoom: 0.94 },
+              self,
+              peers: [remotePeer],
+              demoEnabled: true,
+              demoSources,
+              path: [{ x: self.x + 80, y: self.y + 40 }],
+              clickRipple: { x: self.x + 80, y: self.y + 40, startedAt: performance.now() - 100 },
+              reactions: [
+                { id: 'r1', peerId: 'self', emoji: '👋', x: self.x, y: self.y, timestamp: Date.now() - 250 },
+              ],
+              nearestSeat: map.seats[0],
+              hearingRadius: 460,
+              showHearingRing: true,
+              showAcousticRays: true,
+              hoveredPeerId: 'peer-1',
+            }),
+          ).not.toThrow();
+        }
+      }
+    } finally {
+      (globalThis as Record<string, unknown>).document = prevDoc;
+    }
+  });
+
+  it('runs SpatialAudioEngine and every DemoAudioController beacon with valid AudioParams', async () => {
+    const makeParam = (name: string, init = 0) => {
+      const check = (op: string, v: number, t?: number) => {
+        if (!Number.isFinite(v)) throw new Error(`${name}.${op} bad value: ${v}`);
+        if (t !== undefined && (!Number.isFinite(t) || t < 0)) throw new Error(`${name}.${op} bad time: ${t}`);
+        if (op === 'exponentialRampToValueAtTime' && v <= 0) throw new Error(`${name}.expRamp <= 0: ${v}`);
+      };
+      return {
+        value: init,
+        setValueAtTime: (v: number, t: number) => check('setValueAtTime', v, t),
+        linearRampToValueAtTime: (v: number, t: number) => check('linearRampToValueAtTime', v, t),
+        exponentialRampToValueAtTime: (v: number, t: number) => check('exponentialRampToValueAtTime', v, t),
+        setTargetAtTime: (v: number, t: number, tc: number) => {
+          check('setTargetAtTime', v, t);
+          if (!Number.isFinite(tc) || tc < 0) throw new Error(`${name} bad tc: ${tc}`);
+        },
+      };
+    };
+
+    class MockAudioContext {
+      state: AudioContextState = 'running';
+      sampleRate = 48000;
+      currentTime = 1.0;
+      destination = { connect() {}, disconnect() {} };
+      listener = {
+        positionX: makeParam('l.px'),
+        positionY: makeParam('l.py'),
+        positionZ: makeParam('l.pz'),
+        forwardX: makeParam('l.fx'),
+        forwardY: makeParam('l.fy'),
+        forwardZ: makeParam('l.fz', -1),
+        upX: makeParam('l.ux'),
+        upY: makeParam('l.uy', 1),
+        upZ: makeParam('l.uz'),
+      };
+      async resume() {
+        this.state = 'running';
+      }
+      async close() {
+        this.state = 'closed';
+      }
+      createGain() {
+        return { gain: makeParam('gain', 1), connect() {}, disconnect() {} };
+      }
+      createDynamicsCompressor() {
+        return {
+          threshold: makeParam('c.th'),
+          knee: makeParam('c.kn'),
+          ratio: makeParam('c.ra'),
+          attack: makeParam('c.at'),
+          release: makeParam('c.re'),
+          connect() {},
+          disconnect() {},
+        };
+      }
+      createBiquadFilter() {
+        return {
+          type: 'lowpass',
+          frequency: makeParam('f.hz', 350),
+          Q: makeParam('f.q', 1),
+          gain: makeParam('f.gain', 0),
+          connect() {},
+          disconnect() {},
+        };
+      }
+      createPanner() {
+        return {
+          panningModel: 'equalpower',
+          distanceModel: 'inverse',
+          refDistance: 1,
+          maxDistance: 10000,
+          rolloffFactor: 1,
+          coneInnerAngle: 360,
+          coneOuterAngle: 360,
+          positionX: makeParam('p.px'),
+          positionY: makeParam('p.py'),
+          positionZ: makeParam('p.pz'),
+          connect() {},
+          disconnect() {},
+        };
+      }
+      createAnalyser() {
+        return {
+          fftSize: 256,
+          smoothingTimeConstant: 0.8,
+          getFloatTimeDomainData(arr: Float32Array) {
+            arr.fill(0.05);
+          },
+          getByteTimeDomainData(arr: Uint8Array) {
+            arr.fill(134);
+          },
+          connect() {},
+          disconnect() {},
+        };
+      }
+      createConvolver() {
+        return { buffer: null, connect() {}, disconnect() {} };
+      }
+      createBuffer(ch: number, len: number) {
+        const bufs = Array.from({ length: ch }, () => new Float32Array(len));
+        return { getChannelData: (i: number) => bufs[i] };
+      }
+      createBufferSource() {
+        return { buffer: null, loop: false, connect() {}, disconnect() {}, start() {}, stop() {} };
+      }
+      createOscillator() {
+        return { type: 'sine', frequency: makeParam('o.hz', 440), detune: makeParam('o.dt', 0), connect() {}, disconnect() {}, start() {}, stop() {} };
+      }
+    }
+
+    const scheduled: Array<() => void> = [];
+    const prevWin = (globalThis as Record<string, unknown>).window;
+    (globalThis as Record<string, unknown>).window = {
+      AudioContext: MockAudioContext,
+      setInterval: (fn: () => void) => {
+        scheduled.push(fn);
+        return scheduled.length;
+      },
+      clearInterval: () => {},
+      setTimeout: (fn: () => void) => {
+        scheduled.push(fn);
+        return scheduled.length;
+      },
+      clearTimeout: () => {},
+    };
+
+    try {
+      const engine = new SpatialAudioEngine();
+      expect(await engine.resume()).toBe(true);
+      const demo = new DemoAudioController(engine);
+
+      for (const map of MAP_LIST) {
+        scheduled.length = 0;
+        demo.start(map.demoSources);
+        // Trigger first tick of each phrase/crackle/chord scheduler without recursing forever
+        const initialCallbacks = scheduled.splice(0, scheduled.length);
+        for (const cb of initialCallbacks) cb();
+
+        engine.updateListener(map.defaultSpawn.x, map.defaultSpawn.y, 0.5, false);
+        engine.updateListener(map.defaultSpawn.x, map.defaultSpawn.y, 0.5, true);
+
+        for (const ds of map.demoSources) {
+          const link = computeAcousticLink({
+            map,
+            listenerX: map.defaultSpawn.x,
+            listenerY: map.defaultSpawn.y,
+            listenerFacing: 0,
+            listenerZoneId: null,
+            sourceX: ds.x,
+            sourceY: ds.y,
+            sourceZoneId: ds.zoneId,
+            maxDistance: 560,
+            wallOcclusionEnabled: true,
+            headTracked: false,
+          });
+          demo.updateSpatial(ds.id, link);
+          expect(demo.getLevel(ds.id)).toBeGreaterThanOrEqual(0);
+        }
+        demo.stop();
+      }
+
+      engine.playUiCue('enter_private');
+      engine.playUiCue('leave_private');
+      engine.playUiCue('enter_stage');
+      engine.playUiCue('wave');
+      engine.dispose();
+    } finally {
+      (globalThis as Record<string, unknown>).window = prevWin;
+    }
+  });
+});
+
+describe('3D World Builder, custom map patches & multiplayer sync', () => {
+  it('registers classroom & blank templates, keeps all preset spawns walkable, and reaches all seats & demos', () => {
+    expect(MAP_LIST.map((m) => m.id)).toEqual(['classroom', 'studio', 'garden', 'blank']);
+    for (const m of MAP_LIST) {
+      expect(isPointWalkable(m, m.defaultSpawn.x, m.defaultSpawn.y)).toBe(true);
+      const grid = new NavGrid(m);
+      for (const ds of m.demoSources) {
+        const path = grid.findPath(m.defaultSpawn.x, m.defaultSpawn.y, ds.x, ds.y);
+        expect(path.length).toBeGreaterThan(0);
+      }
+      for (const s of m.seats) {
+        const path = grid.findPath(m.defaultSpawn.x, m.defaultSpawn.y, s.x, s.y);
+        expect(path.length).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('models exact 5m x 3m classroom dimensions, acoustics (raised east teacher step, glass window & corridor muffling, yard privacy) and auto-paired desk seats', () => {
+    const cls = getMap('classroom');
+    const ppm = cls.pxPerMeter ?? 44;
+    expect(ppm).toBe(200);
+    const mainFloor = cls.floors.find((f) => f.id === 'fl_class_main')!;
+    expect(mainFloor.w / ppm).toBeCloseTo(5.0, 5);
+    expect(mainFloor.h / ppm).toBeCloseTo(3.0, 5);
+    const stepFloor = cls.floors.find((f) => f.id === 'fl_teacher_step')!;
+    expect(stepFloor.w / ppm).toBeCloseTo(1.25, 5);
+    expect(stepFloor.h / ppm).toBeCloseTo(3.0, 5);
+
+    // Teacher on raised East step-up platform broadcasts to West-wall student (~4.6m away)
+    const teacherLink = computeAcousticLink({
+      map: cls,
+      listenerX: 572,
+      listenerY: 859,
+      listenerFacing: 0,
+      listenerZoneId: null,
+      sourceX: 1446,
+      sourceY: 656,
+      sourceZoneId: 'zone_board',
+      maxDistance: 3000,
+      wallOcclusionEnabled: true,
+      headTracked: false,
+    });
+    expect(teacherLink.audible).toBe(true);
+    expect(teacherLink.relation).toBe('stage_broadcast');
+    expect(teacherLink.distanceMeters).toBeGreaterThan(4.0);
+    expect(teacherLink.distanceMeters).toBeLessThan(5.0);
+
+    // Standing by the teacher desk OR class door MUST clearly hear seated students across the 5x3m room!
+    const studentFromTeacherDesk = computeAcousticLink({
+      map: cls,
+      listenerX: 1390,
+      listenerY: 468,
+      listenerFacing: Math.PI,
+      listenerZoneId: 'zone_board',
+      sourceX: 572,
+      sourceY: 713,
+      sourceZoneId: null,
+      maxDistance: 3000,
+      wallOcclusionEnabled: true,
+      headTracked: true,
+    });
+    expect(studentFromTeacherDesk.audible).toBe(true);
+    expect(studentFromTeacherDesk.relation).toBe('open_clear');
+    expect(studentFromTeacherDesk.gain).toBeGreaterThan(0.62);
+    expect(studentFromTeacherDesk.roomReverb).toBeGreaterThan(0.18);
+
+    const studentFromDoorInside = computeAcousticLink({
+      map: cls,
+      listenerX: 1169,
+      listenerY: 912,
+      listenerFacing: -Math.PI / 2,
+      listenerZoneId: null,
+      sourceX: 714,
+      sourceY: 421,
+      sourceZoneId: null,
+      maxDistance: 3000,
+      wallOcclusionEnabled: true,
+      headTracked: false,
+    });
+    expect(studentFromDoorInside.audible).toBe(true);
+    expect(studentFromDoorInside.relation).toBe('open_clear');
+    expect(studentFromDoorInside.gain).toBeGreaterThan(0.68);
+
+    // Standing just outside the OPEN class door diffracts student audio smoothly around the doorway!
+    const studentFromOutsideOpenDoor = computeAcousticLink({
+      map: cls,
+      listenerX: 1169,
+      listenerY: 1080,
+      listenerFacing: -Math.PI / 2,
+      listenerZoneId: null,
+      sourceX: 714,
+      sourceY: 421,
+      sourceZoneId: null,
+      maxDistance: 3000,
+      wallOcclusionEnabled: true,
+      headTracked: false,
+    });
+    expect(studentFromOutsideOpenDoor.audible).toBe(true);
+    expect(studentFromOutsideOpenDoor.diffracted).toBe(true);
+    expect(studentFromOutsideOpenDoor.filterHz).toBeGreaterThan(2800);
+    expect(studentFromOutsideOpenDoor.gain).toBeGreaterThan(0.42);
+    expect(studentFromOutsideOpenDoor.virtualSourceX).toBeGreaterThan(714);
+
+    // Teacher voice spills warmly down the open hallway, and is strongly muffled behind the solid East wall
+    const teacherFromHall = computeAcousticLink({
+      map: cls,
+      listenerX: 680,
+      listenerY: 1140,
+      listenerFacing: -Math.PI / 2,
+      listenerZoneId: null,
+      sourceX: 1446,
+      sourceY: 656,
+      sourceZoneId: 'zone_board',
+      maxDistance: 3000,
+      wallOcclusionEnabled: true,
+      headTracked: false,
+    });
+    expect(teacherFromHall.relation).toBe('open_muffled');
+    expect(teacherFromHall.diffracted).toBe(true);
+    expect(teacherFromHall.filterHz).toBeLessThan(5500);
+
+    const teacherFromEastYard = computeAcousticLink({
+      map: cls,
+      listenerX: 1680,
+      listenerY: 656,
+      listenerFacing: Math.PI,
+      listenerZoneId: null,
+      sourceX: 1446,
+      sourceY: 656,
+      sourceZoneId: 'zone_board',
+      maxDistance: 3000,
+      wallOcclusionEnabled: true,
+      headTracked: false,
+    });
+    expect(teacherFromEastYard.relation).toBe('open_muffled');
+    expect(teacherFromEastYard.diffracted).toBe(false);
+    expect(teacherFromEastYard.filterHz).toBeCloseTo(520, 0);
+
+    // Voice coming through the north framed glass window is lightly muffled (1150 Hz)
+    const winLink = computeAcousticLink({
+      map: cls,
+      listenerX: 700,
+      listenerY: 420,
+      listenerFacing: -Math.PI / 2,
+      listenerZoneId: null,
+      sourceX: 700,
+      sourceY: 250,
+      sourceZoneId: null,
+      maxDistance: 1200,
+      wallOcclusionEnabled: true,
+      headTracked: false,
+    });
+    expect(winLink.occludedCount).toBe(1);
+    expect(winLink.filterHz).toBeCloseTo(1150, 0);
+
+    // Voice from south hallway behind solid classroom wall is strongly muffled (520 Hz)
+    const hallLink = computeAcousticLink({
+      map: cls,
+      listenerX: 760,
+      listenerY: 860,
+      listenerFacing: 0,
+      listenerZoneId: null,
+      sourceX: 760,
+      sourceY: 1120,
+      sourceZoneId: null,
+      maxDistance: 1200,
+      wallOcclusionEnabled: true,
+      headTracked: false,
+    });
+    expect(hallLink.occludedCount).toBe(1);
+    expect(hallLink.filterHz).toBeCloseTo(520, 0);
+
+    // Outdoor courtyard study nook is acoustically isolated from the open floor
+    const yardLink = computeAcousticLink({
+      map: cls,
+      listenerX: 1420,
+      listenerY: 420,
+      listenerFacing: 0,
+      listenerZoneId: null,
+      sourceX: 1772,
+      sourceY: 240,
+      sourceZoneId: 'zone_yard_group',
+      maxDistance: 1200,
+      wallOcclusionEnabled: true,
+      headTracked: false,
+    });
+    expect(yardLink.audible).toBe(false);
+    expect(yardLink.relation).toBe('isolated_private');
+
+    // Auto-paired seats rotate accurately around school_desk center
+    const seats = buildAutoSeatsForFurniture({
+      id: 'd1',
+      kind: 'school_desk',
+      x: 500,
+      y: 400,
+      w: 128,
+      h: 48,
+      rotation: Math.PI / 2,
+      solid: true,
+    });
+    expect(seats).toHaveLength(2);
+    // Rotated +90 deg: seats move to west (-x) side of center (564, 424), facing east (0 rad)
+    expect(seats[0].x).toBeLessThan(564);
+    expect(seats[0].facing).toBeCloseTo(0, 4);
+
+    // Preserves school furniture kinds, pxPerMeter & window wall ids across CustomMapPatch round-trip
+    const patched = applyCustomMapPatch(toCustomMapPatch(cls));
+    expect(patched.pxPerMeter).toBe(200);
+    expect(patched.furniture.some((f) => f.kind === 'chalkboard')).toBe(true);
+    expect(patched.furniture.some((f) => f.kind === 'single_desk')).toBe(true);
+    expect(patched.furniture.some((f) => f.kind === 'teacher_desk')).toBe(true);
+    expect(patched.furniture.some((f) => f.kind === 'basketball_hoop')).toBe(true);
+    expect(patched.walls.filter((w) => w.id.startsWith('win_'))).toHaveLength(2);
+  });
+
+  it('round-trips CustomMapPatch with lighting mood, clamps out-of-range fields, and refreshes demo zoneIds', () => {
+    const base = cloneMap(getMap('studio'));
+    base.zones = [];
+    const bot = base.demoSources[0];
+    base.lighting = 'night';
+    base.walls.push({
+      id: 'custom_wall_1',
+      x1: 600,
+      y1: 500,
+      x2: 800,
+      y2: 500,
+      thickness: 16,
+      material: 'glass',
+      occlusionHz: 1150,
+      attenuation: 0.52,
+    });
+    base.zones.push({
+      id: 'z_custom',
+      nameFa: 'اتاق فکر',
+      nameEn: 'Think Tank',
+      kind: 'private',
+      x: bot.x - 100,
+      y: bot.y - 100,
+      w: 200,
+      h: 200,
+      color: 'rgba(74, 124, 89, 0.08)',
+      borderColor: 'rgba(74, 124, 89, 0.5)',
+    });
+
+    const patch = toCustomMapPatch(base);
+    const applied = applyCustomMapPatch(patch);
+    expect(applied.lighting).toBe('night');
+    expect(applied.walls.some((w) => w.id === 'custom_wall_1' && w.material === 'glass')).toBe(true);
+    expect(applied.demoSources[0].zoneId).toBe('z_custom');
+
+    // Drawing a custom wall immediately triggers acoustic wall occlusion
+    const link = computeAcousticLink({
+      map: applied,
+      listenerX: 700,
+      listenerY: 440,
+      listenerFacing: 0,
+      listenerZoneId: null,
+      sourceX: 700,
+      sourceY: 560,
+      sourceZoneId: null,
+      maxDistance: 480,
+      wallOcclusionEnabled: true,
+      headTracked: false,
+    });
+    expect(link.occludedCount).toBe(1);
+    expect(link.filterHz).toBeCloseTo(1150, 0);
+  });
+
+  it('handles hitTestMapElement priority and protects outer perimeter walls and base floor', () => {
+    const m = cloneMap(getMap('blank'));
+    // Outer wall must not be erasable
+    const outerHit = hitTestMapElement(m, 64, 500);
+    expect(outerHit?.kind === 'wall' && outerHit.id.includes('outer_')).toBe(false);
+
+    // Base floor (index 0) must not be hit
+    expect(hitTestMapElement(m, 1700, 1100)).toBeNull();
+
+    // Custom furniture and grid snapping
+    expect(snapCoord(100, true)).toBe(96);
+    expect(snapCoord(100, false)).toBe(100);
+    m.furniture.push({
+      id: 'lamp_test',
+      kind: 'lamp',
+      x: 1500,
+      y: 900,
+      w: 28,
+      h: 28,
+      solid: true,
+    });
+    expect(hitTestMapElement(m, 1505, 902)).toEqual({ kind: 'furniture', id: 'lamp_test' });
+  });
+
+  it('respects 90-degree rotation for rectangular furniture collisions', () => {
+    const m = cloneMap(getMap('blank'));
+    m.furniture = [
+      {
+        id: 'rot_sofa',
+        kind: 'sofa',
+        x: 930,
+        y: 673,
+        w: 140,
+        h: 54,
+        rotation: Math.PI / 2,
+        solid: true,
+      },
+    ];
+    // Rotated 90° around center (1000, 700) -> spans x: 973..1027, y: 630..770
+    // Point at (945, 700) would collide if unrotated, but is free when rotated!
+    const freePos = resolveCollisions(m, 945, 700);
+    expect(freePos.x).toBeCloseTo(945, 1);
+    // Point at (1000, 760) IS inside rotated span -> pushed south beyond 770!
+    const pushed = resolveCollisions(m, 1000, 760);
+    expect(pushed.y).toBeGreaterThan(775);
+  });
+
+  it('syncs update_map live over RoomManager, sends customMap in welcome, clears on change_map, and preserves screenTrackId', () => {
+    const makeFakeWs = () => {
+      const sent: Array<Record<string, unknown>> = [];
+      const ws = {
+        readyState: 1,
+        send(data: string) {
+          sent.push(JSON.parse(data) as Record<string, unknown>);
+        },
+      } as unknown as WebSocket;
+      return { ws, sent };
+    };
+
+    const rm = new RoomManager();
+    const a = makeFakeWs();
+    const b = makeFakeWs();
+    const c = makeFakeWs();
+
+    rm.handleMessage(
+      a.ws,
+      JSON.stringify({
+        type: 'join',
+        roomId: 'builder-room',
+        mapId: 'blank',
+        name: 'یاسین',
+        color: '#D97757',
+        emoji: '',
+        x: 1000,
+        y: 650,
+        micOn: false,
+        camOn: false,
+      }),
+    );
+    rm.handleMessage(
+      b.ws,
+      JSON.stringify({
+        type: 'join',
+        roomId: 'builder-room',
+        mapId: 'studio',
+        name: 'سارا',
+        color: '#4A7C59',
+        emoji: '',
+        x: 1050,
+        y: 650,
+        micOn: false,
+        camOn: false,
+      }),
+    );
+
+    const bWelcome = b.sent.find((m) => m.type === 'welcome');
+    expect(bWelcome?.mapId).toBe('blank');
+    expect(bWelcome?.customMap).toBeNull();
+
+    // Update map from A with sunset mood + 650 bogus walls (must clamp to 600!)
+    const patch = toCustomMapPatch(getMap('blank'));
+    patch.lighting = 'sunset';
+    patch.walls = Array.from({ length: 650 }, (_, i) => ({
+      id: `w_${i}`,
+      x1: 100,
+      y1: 100,
+      x2: 200,
+      y2: 100,
+      thickness: 14,
+      material: 'solid' as const,
+      occlusionHz: 520,
+      attenuation: 0.34,
+    }));
+
+    rm.handleMessage(a.ws, JSON.stringify({ type: 'update_map', customMap: patch }));
+    const bUpdated = b.sent.find((m) => m.type === 'map_updated') as
+      | { customMap: { lighting: string; walls: unknown[] }; byName: string }
+      | undefined;
+    expect(bUpdated).toBeDefined();
+    expect(bUpdated?.customMap.lighting).toBe('sunset');
+    expect(bUpdated?.customMap.walls.length).toBe(600);
+
+    // Late joiner C receives customMap directly inside welcome
+    rm.handleMessage(
+      c.ws,
+      JSON.stringify({
+        type: 'join',
+        roomId: 'builder-room',
+        mapId: 'studio',
+        name: 'علی',
+        color: '#3B6E8C',
+        emoji: '',
+        x: 960,
+        y: 650,
+        micOn: false,
+        camOn: false,
+      }),
+    );
+    const cWelcome = c.sent.find((m) => m.type === 'welcome') as
+      | { customMap?: { lighting: string } | null }
+      | undefined;
+    expect(cWelcome?.customMap?.lighting).toBe('sunset');
+
+    // Signal relay preserves screenTrackId
+    const bId = bWelcome?.selfId as string;
+    rm.handleMessage(
+      a.ws,
+      JSON.stringify({
+        type: 'signal',
+        targetId: bId,
+        payload: { description: { type: 'offer', sdp: 'v=0' }, screenTrackId: 'scr-track-42' },
+      }),
+    );
+    const bSig = b.sent.find((m) => m.type === 'signal') as
+      | { payload?: { screenTrackId?: string } }
+      | undefined;
+    expect(bSig?.payload?.screenTrackId).toBe('scr-track-42');
+
+    // Switching map clears customMap
+    rm.handleMessage(a.ws, JSON.stringify({ type: 'change_map', mapId: 'garden' }));
+    const d = makeFakeWs();
+    rm.handleMessage(
+      d.ws,
+      JSON.stringify({
+        type: 'join',
+        roomId: 'builder-room',
+        mapId: 'studio',
+        name: 'نازنین',
+        color: '#7A5C8E',
+        emoji: '',
+        x: 900,
+        y: 650,
+        micOn: false,
+        camOn: false,
+      }),
+    );
+    const dWelcome = d.sent.find((m) => m.type === 'welcome');
+    expect(dWelcome?.mapId).toBe('garden');
+    expect(dWelcome?.customMap).toBeNull();
+  });
+
+  it('creates clean scratch maps, builds full rooms, and auto-cuts walls on doorway placement', () => {
+    const empty = createScratchMap({
+      title: 'مدرسه من',
+      layout: 'empty',
+      ground: 'grass',
+      lighting: 'day',
+      includeTestBot: false,
+    });
+    expect(empty.id).toBe('blank');
+    expect(empty.walls).toHaveLength(0);
+    expect(empty.furniture).toHaveLength(0);
+    expect(empty.seats).toHaveLength(0);
+    expect(empty.zones).toHaveLength(0);
+    expect(empty.demoSources).toHaveLength(0);
+    expect(empty.floors).toHaveLength(1);
+
+    const lot = createScratchMap({ layout: 'fenced_lot', ground: 'stone', lighting: 'sunset' });
+    expect(lot.walls.length).toBe(5); // 4 sides w/ south gate opening
+    expect(lot.lighting).toBe('sunset');
+
+    const shell = createScratchMap({ layout: 'single_shell', ground: 'grass', lighting: 'day', includeTestBot: true });
+    expect(shell.walls.some((w) => w.id.startsWith('win_'))).toBe(true);
+    expect(shell.furniture.some((f) => f.kind === 'doorway')).toBe(true);
+    expect(shell.demoSources).toHaveLength(1);
+
+    // Build a full classroom with south open doorway & north framed windows
+    const built = buildRoomElements({
+      x: 400,
+      y: 300,
+      w: 560,
+      h: 360,
+      wallMaterial: 'solid',
+      floorPresetIdx: 0,
+      doorSide: 'south',
+      withDoorFrame: true,
+      withWindows: true,
+      withPrivateZone: true,
+      roomName: 'کلاس ۱۰۱',
+    });
+    expect(built.doorway?.kind).toBe('doorway');
+    expect(built.walls.filter((w) => w.id.startsWith('win_')).length).toBe(2);
+    expect(built.zone?.kind).toBe('private');
+    expect(built.zone?.nameFa).toBe('کلاس ۱۰۱');
+
+    // South door gap should allow a clear acoustic ray straight through the middle
+    const roomMap = cloneMap(empty);
+    roomMap.floors.push(built.floor);
+    roomMap.walls.push(...built.walls);
+    const doorRay = raycastWalls(roomMap.walls, 680, 560, 680, 760);
+    expect(doorRay.length).toBe(0);
+
+    // Placing an open doorway onto a solid west wall auto-cuts a walkable opening
+    const cutRes = splitWallsForDoorway(roomMap.walls, {
+      id: 'd_cut',
+      kind: 'doorway',
+      x: 400 - 52,
+      y: 480 - 10,
+      w: 104,
+      h: 20,
+      rotation: 0,
+      solid: false,
+    });
+    expect(cutRes.didCut).toBe(true);
+    expect(Math.abs(Math.abs(cutRes.door.rotation ?? 0) - Math.PI / 2)).toBeLessThan(0.01);
+    roomMap.walls = cutRes.walls;
+    expect(raycastWalls(roomMap.walls, 320, 480, 480, 480).length).toBe(0);
+    // Solid portion above the doorway still blocks sound
+    expect(raycastWalls(roomMap.walls, 320, 340, 480, 340).length).toBe(1);
+
+    // Blank map allows selecting/erasing any wall (no locked outer walls)
+    const wallHit = hitTestMapElement(roomMap, 400, 340);
+    expect(wallHit?.kind).toBe('wall');
+
+    // Patch round-trip keeps empty arrays clean
+    const roundTripped = applyCustomMapPatch(toCustomMapPatch(empty));
+    expect(roundTripped.walls).toHaveLength(0);
+    expect(roundTripped.furniture).toHaveLength(0);
+  });
+
+  it('supports limitless open world coords, fast windowed NavGrid, auto-cut windows, stairs/platforms & erase filters', () => {
+    const open = createScratchMap({ layout: 'empty', ground: 'grass', lighting: 'day' });
+    expect(open.width).toBeGreaterThanOrEqual(16000);
+    expect(open.height).toBeGreaterThanOrEqual(16000);
+    expect(open.defaultSpawn.x).toBe(open.width / 2);
+    expect(open.defaultSpawn.y).toBe(open.height / 2);
+
+    // Build a solid wall far away from origin (at x=12000, y=11000) & verify windowed A* routes around it fast
+    open.walls.push({
+      id: 'far_w1',
+      x1: 12000,
+      y1: 10800,
+      x2: 12000,
+      y2: 11200,
+      thickness: 16,
+      material: 'solid',
+      occlusionHz: 520,
+      attenuation: 0.34,
+    });
+    const t0 = performance.now();
+    const nav = new NavGrid(open);
+    const path = nav.findPath(11880, 11000, 12120, 11000);
+    const elapsed = performance.now() - t0;
+    expect(path.length).toBeGreaterThan(1);
+    expect(elapsed).toBeLessThan(250);
+
+    // Corner magnet snapping
+    const mag = snapToWallEndpoint(open.walls, 12012, 10808, 22);
+    expect(mag.snapped).toBe(true);
+    expect(mag.x).toBe(12000);
+    expect(mag.y).toBe(10800);
+
+    // Preview-align a double door directly onto the vertical wall
+    const alignedDoor = snapOpeningToWall(open.walls, {
+      id: 'dd1',
+      kind: 'double_door',
+      x: 12016 - 78,
+      y: 11000 - 11,
+      w: 156,
+      h: 22,
+      rotation: 0,
+      solid: false,
+    });
+    expect(alignedDoor.snapped).toBe(true);
+    expect(Math.abs(Math.abs(alignedDoor.item.rotation ?? 0) - Math.PI / 2)).toBeLessThan(0.01);
+
+    // Auto-cut a framed glass window right into a solid wall
+    const winCut = splitWallsForWindow(open.walls, {
+      id: 'wf1',
+      kind: 'window_frame',
+      x: 12000 - 84,
+      y: 11000 - 8,
+      w: 168,
+      h: 16,
+      rotation: 0,
+      solid: false,
+    });
+    expect(winCut.didCut).toBe(true);
+    expect(winCut.windowWall.id.startsWith('win_u')).toBe(true);
+    expect(winCut.walls.length).toBe(3);
+
+    // Standalone window in open grass creates a framed win_u_* wall
+    const winFree = splitWallsForWindow(winCut.walls, {
+      id: 'wf2',
+      kind: 'window_frame',
+      x: 9000,
+      y: 9000,
+      w: 168,
+      h: 16,
+      rotation: 0,
+      solid: false,
+    });
+    expect(winFree.didCut).toBe(false);
+    expect(winFree.walls.length).toBe(4);
+
+    // Add all 7 new architectural elements & verify desk on top of raised platform picks desk FIRST
+    open.walls = winFree.walls;
+    open.furniture.push(
+      { id: 'plat1', kind: 'platform', x: 8000, y: 8000, w: 224, h: 192, solid: false },
+      { id: 'st1', kind: 'stairs', x: 8040, y: 7824, w: 112, h: 176, solid: false },
+      { id: 'ss1', kind: 'step_stairs', x: 8300, y: 8000, w: 144, h: 72, solid: false },
+      { id: 'pil1', kind: 'pillar', x: 8200, y: 8160, w: 34, h: 34, solid: true },
+      { id: 'rail1', kind: 'railing', x: 8000, y: 8184, w: 128, h: 14, solid: true },
+      { id: 'dd2', kind: 'double_door', x: 8500, y: 8000, w: 156, h: 22, solid: false },
+      { id: 'desk_top', kind: 'single_desk', x: 8060, y: 8060, w: 68, h: 46, solid: true },
+    );
+    open.floors.push({ id: 'fl_custom', x: 7900, y: 7900, w: 500, h: 400, surface: 'oak', color: '#E8D5BC' });
+
+    const topHit = hitTestMapElement(open, 8094, 8083, 'all');
+    expect(topHit).toEqual({ kind: 'furniture', id: 'desk_top' });
+    expect(describeHitTarget(open, topHit, 'fa')).toContain('میز تک‌نفره');
+
+    // Erase filter 'floor' skips the desk & platform to target ONLY the custom floor patch
+    const floorOnlyHit = hitTestMapElement(open, 8094, 8083, 'floor');
+    expect(floorOnlyHit).toEqual({ kind: 'floor', index: 1 });
+
+    // Erase filter 'wall' ignores furniture & picks far window wall
+    const wallOnlyHit = hitTestMapElement(open, 12000, 11000, 'wall');
+    expect(wallOnlyHit?.kind).toBe('wall');
+    expect(describeHitTarget(open, wallOnlyHit, 'fa')).toBe('پنجره قاب‌دار');
+
+    // Round-trip all new architectural kinds & far coordinates through applyCustomMapPatch
+    const rt = applyCustomMapPatch(toCustomMapPatch(open));
+    expect(rt.furniture.map((f) => f.kind)).toContain('stairs');
+    expect(rt.furniture.map((f) => f.kind)).toContain('step_stairs');
+    expect(rt.furniture.map((f) => f.kind)).toContain('platform');
+    expect(rt.furniture.map((f) => f.kind)).toContain('double_door');
+    expect(rt.furniture.map((f) => f.kind)).toContain('pillar');
+    expect(rt.furniture.map((f) => f.kind)).toContain('railing');
+    expect(rt.walls.some((w) => w.x1 === 12000)).toBe(true);
+  });
+
+  it('supports walkable 2nd floor, tall stairs, roofs, sports props, custom wall colors/heights & v2 map download/reload', () => {
+    const campus = createScratchMap({
+      title: 'مدرسه دو طبقه',
+      layout: 'empty',
+      ground: 'grass',
+      lighting: 'sunset',
+      includeTestBot: false,
+    });
+
+    // Build a 1st-floor room & a 2nd-floor room with custom terracotta wall color and 3.6m height
+    const f1Room = buildRoomElements({
+      x: 8000,
+      y: 8000,
+      w: 400,
+      h: 320,
+      wallMaterial: 'solid',
+      wallColor: '#F4EFE6',
+      wallHeightM: 2.92,
+      floorPresetIdx: 0,
+      doorSide: 'south',
+      withDoorFrame: true,
+      withWindows: false,
+      withPrivateZone: false,
+      roomName: 'F1',
+      level: 0,
+    });
+    const f2Room = buildRoomElements({
+      x: 8000,
+      y: 8000,
+      w: 400,
+      h: 320,
+      wallMaterial: 'solid',
+      wallColor: '#C8785A',
+      wallHeightM: 3.6,
+      floorPresetIdx: 1,
+      doorSide: 'south',
+      withDoorFrame: true,
+      withWindows: true,
+      withPrivateZone: false,
+      roomName: 'F2',
+      level: 1,
+    });
+    campus.floors.push(f1Room.floor, f2Room.floor);
+    campus.walls.push(...f1Room.walls, ...f2Room.walls);
+
+    // Add a full interior partition ONLY on Floor 2 & a desk ONLY on Floor 2
+    campus.walls.push({
+      id: 'w_f2_mid',
+      x1: 8200,
+      y1: 8010,
+      x2: 8200,
+      y2: 8310,
+      thickness: 16,
+      material: 'solid',
+      color: '#4E6B82',
+      heightM: 4.8,
+      level: 1,
+      occlusionHz: 520,
+      attenuation: 0.34,
+    });
+    campus.furniture.push(
+      { id: 'desk_f2', kind: 'single_desk', x: 8060, y: 8100, w: 68, h: 46, solid: true, level: 1 },
+      { id: 'ts_1', kind: 'tall_stairs', x: 8420, y: 8000, w: 120, h: 320, solid: false },
+      { id: 'roof_1', kind: 'roof_slab', x: 8000, y: 8000, w: 400, h: 320, solid: false, level: 1 },
+      { id: 'can_1', kind: 'canopy', x: 7600, y: 8000, w: 256, h: 192, solid: false },
+      { id: 'goal_1', kind: 'soccer_goal', x: 7500, y: 8500, w: 192, h: 72, solid: false },
+      { id: 'vb_1', kind: 'volleyball_net', x: 8000, y: 8600, w: 288, h: 22, solid: true },
+    );
+
+    // 1. Elevation logic: standing under the 2nd-floor slab on ground floor stays at 0m!
+    expect(getFloorElevation(campus, 8150, 8150, 0)).toBe(0);
+    // Climbing tall_stairs linearly ascends from 0 -> LEVEL_HEIGHT_M (3.0m)
+    const stairMid = getFloorElevation(campus, 8480, 8160, 1.0);
+    expect(stairMid).toBeCloseTo(LEVEL_HEIGHT_M * 0.5, 1);
+    const stairTop = getFloorElevation(campus, 8480, 8310, 2.5);
+    expect(stairTop).toBeGreaterThan(2.8);
+    // Once elevated near top of stairs (>= 1.85m), stepping onto the 2nd-floor slab lands at 3.0m!
+    expect(getFloorElevation(campus, 8150, 8150, 2.9)).toBe(LEVEL_HEIGHT_M);
+    // Walking back down tall_stairs descends from 3.0m smoothly
+    expect(getFloorElevation(campus, 8480, 8080, 2.8)).toBeLessThan(1.2);
+
+    // 2. Multi-level collision isolation: Floor-2 wall/desk does NOT block Floor-1 avatars!
+    expect(isPointWalkable(campus, 8200, 8160, 20, 0)).toBe(true);
+    expect(isPointWalkable(campus, 8200, 8160, 20, 1)).toBe(false);
+    expect(isPointWalkable(campus, 8094, 8123, 20, 0)).toBe(true);
+    expect(isPointWalkable(campus, 8094, 8123, 20, 1)).toBe(false);
+    const resF1 = resolveCollisions(campus, 8200, 8160, 20, 0);
+    expect(resF1.x).toBe(8200);
+    const resF2 = resolveCollisions(campus, 8200, 8160, 20, 1);
+    expect(Math.abs(resF2.x - 8200)).toBeGreaterThan(10);
+
+    // 3. Window auto-cut on Floor 2 preserves wall color, heightM & level without touching Floor 1!
+    const cut = splitWallsForWindow(campus.walls, {
+      id: 'wf_f2',
+      kind: 'window_frame',
+      x: 8200 - 84,
+      y: 8160 - 8,
+      w: 168,
+      h: 16,
+      rotation: Math.PI / 2,
+      solid: false,
+      level: 1,
+    });
+    expect(cut.didCut).toBe(true);
+    expect(cut.windowWall.level).toBe(1);
+    expect(cut.windowWall.color).toBe('#4E6B82');
+    expect(cut.windowWall.heightM).toBe(4.8);
+    campus.walls = cut.walls;
+
+    // 4. Preferred-level hit test picks Floor-2 item on Floor 2
+    expect(hitTestMapElement(campus, 8094, 8123, 'furniture', 1)).toEqual({
+      kind: 'furniture',
+      id: 'desk_f2',
+    });
+
+    // 5. Catalog exports & presets sanity
+    expect(FURNITURE_CATALOG.length).toBeGreaterThanOrEqual(42);
+    expect(WALL_COLORS.length).toBe(12);
+    expect(WALL_HEIGHT_PRESETS.length).toBe(4);
+
+    // 6. Portable v2 .openfloor.json serialize / parse + legacy raw patch compatibility
+    const fileName = buildMapFileName('My School 2F');
+    expect(fileName).toMatch(/^my-school-2f-.*\.openfloor\.json$/i);
+
+    const exported = serializeMapFile(campus, 'My School 2F');
+    const parsedV2 = parseMapFile(exported);
+    expect(parsedV2).not.toBeNull();
+    expect(parsedV2!.title).toBe('My School 2F');
+    expect(parsedV2!.stats.hasSecondFloor).toBe(true);
+    const reloaded = applyCustomMapPatch(parsedV2!.patch);
+    expect(reloaded.lighting).toBe('sunset');
+    expect(reloaded.floors.some((fl) => fl.level === 1)).toBe(true);
+    expect(reloaded.walls.some((w) => w.level === 1 && w.color === '#4E6B82' && w.heightM === 4.8)).toBe(true);
+    for (const kind of ['tall_stairs', 'roof_slab', 'canopy', 'soccer_goal', 'volleyball_net'] as const) {
+      expect(reloaded.furniture.some((f) => f.kind === kind)).toBe(true);
+    }
+
+    // Legacy raw CustomMapPatch still imports seamlessly
+    const legacyRaw = JSON.stringify(toCustomMapPatch(campus));
+    const parsedLegacy = parseMapFile(legacyRaw);
+    expect(parsedLegacy).not.toBeNull();
+    expect(parsedLegacy!.stats.hasSecondFloor).toBe(true);
+
+    // Invalid JSON rejected cleanly
+    expect(parseMapFile('{broken json')).toBeNull();
+    expect(parseMapFile(JSON.stringify({ hello: 'world' }))).toBeNull();
+
+    // 7. Server RoomManager sanitizes wall level, color & clamps heightM
+    const rm = new RoomManager();
+    const fakeWs = { readyState: 1, send: () => {} } as unknown as WebSocket;
+    rm.handleMessage(
+      fakeWs,
+      JSON.stringify({
+        type: 'join',
+        roomId: 'school-2f',
+        name: 'Yasin',
+        color: '#D97757',
+        emoji: '',
+        mapId: 'blank',
+        micOn: false,
+        camOn: false,
+      }),
+    );
+    const dirtyPatch = toCustomMapPatch(campus);
+    dirtyPatch.walls.push({
+      id: 'w_bad',
+      x1: 8100,
+      y1: 8100,
+      x2: 8200,
+      y2: 8100,
+      thickness: 16,
+      material: 'solid',
+      color: 'javascript:alert(1)',
+      heightM: 99,
+      level: 1,
+      occlusionHz: 520,
+      attenuation: 0.34,
+    });
+    rm.handleMessage(fakeWs, JSON.stringify({ type: 'update_map', customMap: dirtyPatch }));
+    const roomWs2 = {
+      readyState: 1,
+      sent: [] as string[],
+      send(s: string) {
+        this.sent.push(s);
+      },
+    };
+    rm.handleMessage(
+      roomWs2 as unknown as WebSocket,
+      JSON.stringify({
+        type: 'join',
+        roomId: 'school-2f',
+        name: 'Guest',
+        color: '#4A7C59',
+        emoji: '',
+        mapId: 'blank',
+        micOn: false,
+        camOn: false,
+      }),
+    );
+    const welcome = JSON.parse(roomWs2.sent[0]);
+    const sanitizedBad = welcome.customMap.walls.find((w: { id: string }) => w.id === 'w_bad');
+    expect(sanitizedBad.color).toBeUndefined();
+    expect(sanitizedBad.heightM).toBe(6.5);
+    expect(sanitizedBad.level).toBe(1);
+    const sanitizedGood = welcome.customMap.walls.find((w: { color?: string }) => w.color === '#4E6B82');
+    expect(sanitizedGood).toBeTruthy();
+    expect(sanitizedGood.heightM).toBe(4.8);
+  });
+
+  it('supports heavy acoustic brick walls with strong sound blocking, room/cut preservation, sync & file export', () => {
+    const base = createScratchMap({
+      title: 'مدرسه آجری',
+      layout: 'empty',
+      ground: 'grass',
+      lighting: 'day',
+    });
+
+    // Compare direct vs solid plaster vs single brick vs double brick wall at 2.5m (110px)
+    const linkParams = {
+      listenerX: 8000,
+      listenerY: 8000,
+      listenerFacing: 0,
+      listenerZoneId: null,
+      sourceX: 8110,
+      sourceY: 8000,
+      sourceZoneId: null,
+      maxDistance: 560,
+      wallOcclusionEnabled: true,
+      headTracked: false,
+    };
+
+    const openLink = computeAcousticLink({ map: base, ...linkParams });
+
+    const withSolid = cloneMap(base);
+    withSolid.walls.push({
+      id: 'ws',
+      x1: 8055,
+      y1: 7800,
+      x2: 8055,
+      y2: 8200,
+      thickness: 16,
+      material: 'solid',
+      occlusionHz: 520,
+      attenuation: 0.34,
+    });
+    const solidLink = computeAcousticLink({ map: withSolid, ...linkParams });
+
+    const withBrick = cloneMap(base);
+    withBrick.walls.push({
+      id: 'wb1',
+      x1: 8055,
+      y1: 7800,
+      x2: 8055,
+      y2: 8200,
+      thickness: 20,
+      material: 'brick',
+      color: '#D8A47F',
+      heightM: 3.2,
+      occlusionHz: 280,
+      attenuation: 0.1,
+    });
+    const brickLink = computeAcousticLink({ map: withBrick, ...linkParams });
+
+    expect(brickLink.filterHz).toBe(280);
+    expect(brickLink.filterHz).toBeLessThan(solidLink.filterHz);
+    expect(brickLink.gain).toBeLessThan(solidLink.gain * 0.4);
+    expect(brickLink.gain).toBeCloseTo(openLink.gain * 0.1, 3);
+    expect(describeHitTarget(withBrick, { kind: 'wall', id: 'wb1' }, 'fa')).toContain('آجری');
+
+    // Two brick walls reduce volume to ~1% -> completely silent!
+    const withTwoBricks = cloneMap(withBrick);
+    withTwoBricks.walls.push({
+      id: 'wb2',
+      x1: 8075,
+      y1: 7800,
+      x2: 8075,
+      y2: 8200,
+      thickness: 20,
+      material: 'brick',
+      occlusionHz: 280,
+      attenuation: 0.1,
+    });
+    const doubleBrickLink = computeAcousticLink({ map: withTwoBricks, ...linkParams });
+    expect(doubleBrickLink.audible).toBe(false);
+
+    // Room builder + doorway & window auto-cut preserve flanking brick walls
+    const room = buildRoomElements({
+      x: 8200,
+      y: 8000,
+      w: 360,
+      h: 280,
+      wallMaterial: 'brick',
+      wallColor: '#A84E3A',
+      wallHeightM: 3.0,
+      floorPresetIdx: 0,
+      doorSide: 'south',
+      withDoorFrame: true,
+      withWindows: true,
+      withPrivateZone: false,
+      roomName: 'Brick Class',
+    });
+    expect(room.walls.some((w) => w.material === 'brick' && w.attenuation === 0.1)).toBe(true);
+    const afterCut = splitWallsForDoorway(room.walls, {
+      id: 'd_cut',
+      kind: 'doorway',
+      x: 8200 - 52,
+      y: 8140 - 10,
+      w: 104,
+      h: 20,
+      rotation: Math.PI / 2,
+      solid: false,
+    });
+    expect(afterCut.walls.filter((w) => w.material === 'brick').length).toBeGreaterThanOrEqual(5);
+
+    // File export/import + server RoomManager round-trip keep material === 'brick'
+    withBrick.walls.push(...afterCut.walls);
+    const parsed = parseMapFile(serializeMapFile(withBrick, 'Brick School'));
+    expect(parsed).not.toBeNull();
+    const restored = applyCustomMapPatch(parsed!.patch);
+    const wb = restored.walls.find((w) => w.id === 'wb1');
+    expect(wb?.material).toBe('brick');
+    expect(wb?.color).toBe('#D8A47F');
+    expect(wb?.occlusionHz).toBe(280);
+    expect(wb?.attenuation).toBe(0.1);
+
+    const rm = new RoomManager();
+    const ws1 = { readyState: 1, send: () => {} } as unknown as WebSocket;
+    rm.handleMessage(
+      ws1,
+      JSON.stringify({
+        type: 'join',
+        roomId: 'brick-school',
+        name: 'Yasin',
+        color: '#D97757',
+        emoji: '',
+        mapId: 'blank',
+        micOn: false,
+        camOn: false,
+      }),
+    );
+    rm.handleMessage(ws1, JSON.stringify({ type: 'update_map', customMap: toCustomMapPatch(withBrick) }));
+    const ws2 = { readyState: 1, sent: [] as string[], send(s: string) { this.sent.push(s); } };
+    rm.handleMessage(
+      ws2 as unknown as WebSocket,
+      JSON.stringify({
+        type: 'join',
+        roomId: 'brick-school',
+        name: 'Ali',
+        color: '#4A7C59',
+        emoji: '',
+        mapId: 'blank',
+        micOn: false,
+        camOn: false,
+      }),
+    );
+    const welcome = JSON.parse(ws2.sent[0]);
+    const syncedBrick = welcome.customMap.walls.find((w: { id: string }) => w.id === 'wb1');
+    expect(syncedBrick?.material).toBe('brick');
+    expect(syncedBrick?.occlusionHz).toBe(280);
+    expect(syncedBrick?.attenuation).toBe(0.1);
+  });
+
+  it('resizes a complete room by dragging any corner while preserving doors, brick windows, wall mounts & zone', () => {
+    const map = createScratchMap({
+      title: 'Corner Resize Test',
+      layout: 'empty',
+      ground: 'grass',
+      lighting: 'day',
+    });
+    const built = buildRoomElements({
+      x: 8000,
+      y: 8000,
+      w: 400,
+      h: 320,
+      wallMaterial: 'brick',
+      wallColor: '#A84E3A',
+      wallHeightM: 3.1,
+      floorPresetIdx: 0,
+      doorSide: 'south',
+      withDoorFrame: true,
+      withWindows: true,
+      withPrivateZone: true,
+      roomName: 'کلاس ۱۰۱',
+    });
+    map.floors.push(built.floor);
+    map.walls.push(...built.walls);
+    if (built.doorway) map.furniture.push(built.doorway);
+    if (built.zone) map.zones.push(built.zone);
+
+    // Mount a chalkboard on the east wall (x = 8400)
+    map.furniture.push({
+      id: 'board_e',
+      kind: 'chalkboard',
+      x: 8400 - 12 - 60,
+      y: 8160 - 6,
+      w: 120,
+      h: 12,
+      rotation: Math.PI / 2,
+      solid: false,
+    });
+
+    // Brick room with withWindows enabled should generate a framed glass window opposite the door
+    const origWin = built.walls.find((w) => w.id.startsWith('win_'));
+    expect(origWin).toBeTruthy();
+    const origWinLen = Math.hypot(origWin!.x2 - origWin!.x1, origWin!.y2 - origWin!.y1);
+    const origDoorW = built.doorway!.w;
+
+    // Resizable room resolves whether selecting floor, zone, OR any perimeter wall
+    const byFloor = resolveResizableBounds(map, { kind: 'floor', index: 1 });
+    const byZone = resolveResizableBounds(map, { kind: 'zone', id: built.zone!.id });
+    const byWall = resolveResizableBounds(map, { kind: 'wall', id: built.walls[0].id });
+    expect(byFloor?.kind).toBe('room');
+    expect(byZone?.floorIndex).toBe(1);
+    expect(byWall?.floorIndex).toBe(1);
+
+    // Corner hit-testing picks exact corner
+    expect(hitTestRoomCorner2D(byFloor!.rect, 8405, 8315, 24)).toBe('se');
+    expect(hitTestRoomCorner2D(byFloor!.rect, 7996, 8004, 24)).toBe('nw');
+    expect(hitTestRoomCorner2D(byFloor!.rect, 8200, 8160, 24)).toBeNull();
+
+    const snap = captureRoomResizeSnapshot(map, byFloor!);
+    expect(snap).not.toBeNull();
+
+    // Drag SE corner from (8400, 8320) -> (8720, 8480): NW corner stays strictly pinned at (8000, 8000)
+    const biggerRect = computeResizedRect(snap!.origRect, 'se', 8720, 8480);
+    expect(biggerRect).toEqual({ x: 8000, y: 8000, w: 720, h: 480, level: 0 });
+    const bigRes = computeResizedRoomFromSnapshot(snap!, biggerRect);
+    expect(bigRes.floor?.w).toBe(720);
+    expect(bigRes.floor?.h).toBe(480);
+    expect(bigRes.zone?.w).toBe(704);
+    expect(bigRes.zone?.h).toBe(464);
+
+    // Door preserves its realistic walkable width & centers cleanly along expanded South wall (y = 8480)
+    const movedDoor = bigRes.furniture.find((f) => f.id === built.doorway!.id)!;
+    expect(movedDoor.w).toBe(origDoorW);
+    expect(Math.round(movedDoor.x + movedDoor.w / 2)).toBe(8360);
+    expect(Math.round(movedDoor.y + movedDoor.h / 2)).toBe(8480);
+
+    // Brick window preserves realistic width along expanded North wall (y = 8000)
+    const movedWin = bigRes.roomWalls.find((w) => w.id === origWin!.id)!;
+    expect(Math.hypot(movedWin.x2 - movedWin.x1, movedWin.y2 - movedWin.y1)).toBeCloseTo(origWinLen, 0);
+    expect(movedWin.y1).toBe(8000);
+
+    // East wall reaches x = 8720 from y = 8000 to y = 8480 with zero gap
+    const eastWall = bigRes.roomWalls.find((w) => w.x1 === 8720 && w.x2 === 8720);
+    expect(eastWall).toBeTruthy();
+    expect(Math.min(eastWall!.y1, eastWall!.y2)).toBe(8000);
+    expect(Math.max(eastWall!.y1, eastWall!.y2)).toBe(8480);
+
+    // Chalkboard mounted on east wall tracks east wall shift (8400 -> 8720)
+    const movedBoard = bigRes.furniture.find((f) => f.id === 'board_e')!;
+    expect(Math.round(movedBoard.x + movedBoard.w / 2)).toBe(8720 - 12);
+
+    // Lossless drag: shrink small then expand back to original restores exact door & window width
+    const tinyRect = computeResizedRect(snap!.origRect, 'nw', 8380, 8300, { minW: 96, minH: 96 });
+    expect(tinyRect).toEqual({ x: 8304, y: 8224, w: 96, h: 96, level: 0 });
+    const restored = computeResizedRoomFromSnapshot(snap!, snap!.origRect);
+    expect(restored.furniture.find((f) => f.id === built.doorway!.id)!.w).toBe(origDoorW);
+    const restoredWin = restored.roomWalls.find((w) => w.id === origWin!.id)!;
+    expect(Math.hypot(restoredWin.x2 - restoredWin.x1, restoredWin.y2 - restoredWin.y1)).toBeCloseTo(origWinLen, 0);
+  });
+
+  it('automatically opens dividing walls when drawing rooms edge-to-edge, overlapping, or across standalone walls while keeping co-exterior walls closed', () => {
+    const map = createScratchMap({
+      title: 'Merged Rooms Test',
+      layout: 'empty',
+      ground: 'grass',
+      lighting: 'day',
+    });
+
+    // Room A: (8000..8300, 8000..8300) brick with door on West (x = 8000)
+    const roomA = buildRoomElements({
+      x: 8000,
+      y: 8000,
+      w: 300,
+      h: 300,
+      wallMaterial: 'brick',
+      floorPresetIdx: 0,
+      doorSide: 'west',
+      withDoorFrame: true,
+      withWindows: false,
+      withPrivateZone: false,
+    });
+    map.floors.push(roomA.floor);
+    map.walls.push(...roomA.walls);
+    if (roomA.doorway) map.furniture.push(roomA.doorway);
+
+    // 1. Touching edge-to-edge Room B: (8300..8600, 8050..8250) on Room A's East wall (x = 8300)
+    const roomB = buildRoomElements({
+      x: 8300,
+      y: 8050,
+      w: 300,
+      h: 200,
+      wallMaterial: 'brick',
+      floorPresetIdx: 0,
+      doorSide: 'west', // door sits on the opened wall -> must NOT spawn floating door frame!
+      withDoorFrame: true,
+      withWindows: false,
+      withPrivateZone: false,
+    });
+    const mergeAB = mergeRoomWalls({
+      existingWalls: map.walls,
+      existingFloors: map.floors,
+      existingFurniture: map.furniture,
+      newRoomRect: { x: 8300, y: 8050, w: 300, h: 200, level: 0 },
+      newRoomWalls: roomB.walls,
+      newRoomDoorway: roomB.doorway,
+    });
+    expect(mergeAB.openedCount).toBeGreaterThanOrEqual(1);
+    expect(mergeAB.keepNewDoorway).toBe(false);
+    map.walls = [...mergeAB.existingWalls, ...mergeAB.newRoomWalls];
+    map.furniture = mergeAB.existingFurniture;
+    map.floors.push(roomB.floor);
+
+    // Center passage between A (8150, 8150) and B (8450, 8150) is now completely unobstructed!
+    expect(raycastWalls(map.walls, 8150, 8150, 8450, 8150).length).toBe(0);
+    // Flanking stubs at (8300, 8000..8050) and (8300, 8250..8300) remain intact!
+    expect(raycastWalls(map.walls, 8150, 8025, 8450, 8025).length).toBe(1);
+    expect(raycastWalls(map.walls, 8150, 8275, 8450, 8275).length).toBe(1);
+    // Room B's outer East wall (x = 8600) remains intact!
+    expect(raycastWalls(map.walls, 8450, 8150, 8700, 8150).length).toBe(1);
+
+    // 2. Same-height overlapping extension: Room C (8500..8800, 8050..8250) overlaps Room B by 100px
+    const roomC = buildRoomElements({
+      x: 8500,
+      y: 8050,
+      w: 300,
+      h: 200,
+      wallMaterial: 'brick',
+      floorPresetIdx: 0,
+      doorSide: 'east',
+      withDoorFrame: true,
+      withWindows: false,
+      withPrivateZone: false,
+    });
+    const mergeC = mergeRoomWalls({
+      existingWalls: map.walls,
+      existingFloors: map.floors,
+      existingFurniture: map.furniture,
+      newRoomRect: { x: 8500, y: 8050, w: 300, h: 200, level: 0 },
+      newRoomWalls: roomC.walls,
+      newRoomDoorway: roomC.doorway,
+    });
+    expect(mergeC.openedCount).toBeGreaterThanOrEqual(1);
+    expect(mergeC.keepNewDoorway).toBe(true); // East exterior door preserved!
+    map.walls = [...mergeC.existingWalls, ...mergeC.newRoomWalls];
+    map.floors.push(roomC.floor);
+
+    // Passage straight from Room A -> Room B -> Room C is totally open!
+    expect(raycastWalls(map.walls, 8150, 8150, 8720, 8150).length).toBe(0);
+    // Co-exterior North wall (y = 8050) at overlap x = 8550 stays CLOSED with exactly 1 wall (no hole, no duplicate)!
+    expect(raycastWalls(map.walls, 8550, 8000, 8550, 8120).length).toBe(1);
+    // Co-exterior South wall (y = 8250) at overlap x = 8550 stays CLOSED with exactly 1 wall!
+    expect(raycastWalls(map.walls, 8550, 8200, 8550, 8320).length).toBe(1);
+
+    // 3. Floor 2 room directly above Room A NEVER opens Floor 1 walls
+    const f2Room = buildRoomElements({
+      x: 8000,
+      y: 8000,
+      w: 300,
+      h: 300,
+      wallMaterial: 'solid',
+      level: 1,
+      floorPresetIdx: 0,
+      doorSide: 'none',
+      withDoorFrame: false,
+      withWindows: false,
+      withPrivateZone: false,
+    });
+    const mergeF2 = mergeRoomWalls({
+      existingWalls: map.walls,
+      existingFloors: map.floors,
+      existingFurniture: map.furniture,
+      newRoomRect: { x: 8000, y: 8000, w: 300, h: 300, level: 1 },
+      newRoomWalls: f2Room.walls,
+    });
+    expect(mergeF2.openedCount).toBe(0);
+    expect(mergeF2.newRoomWalls.length).toBe(4);
+
+    // 4. Standalone courtyard wall touched by a room opens cleanly at the contact span
+    const soloWall = {
+      id: 'solo_brick',
+      x1: 7000,
+      y1: 7000,
+      x2: 7800,
+      y2: 7000,
+      thickness: 20,
+      material: 'brick' as const,
+      occlusionHz: 280,
+      attenuation: 0.1,
+    };
+    const alcove = buildRoomElements({
+      x: 7200,
+      y: 7000,
+      w: 300,
+      h: 220,
+      wallMaterial: 'brick',
+      floorPresetIdx: 0,
+      doorSide: 'none',
+      withDoorFrame: false,
+      withWindows: false,
+      withPrivateZone: false,
+    });
+    const mergeSolo = mergeRoomWalls({
+      existingWalls: [soloWall],
+      existingFloors: [map.floors[0]],
+      existingFurniture: [],
+      newRoomRect: { x: 7200, y: 7000, w: 300, h: 220, level: 0 },
+      newRoomWalls: alcove.walls,
+    });
+    const soloAll = [...mergeSolo.existingWalls, ...mergeSolo.newRoomWalls];
+    expect(mergeSolo.openedCount).toBe(1);
+    expect(raycastWalls(soloAll, 7350, 6950, 7350, 7100).length).toBe(0); // opened into alcove!
+    expect(raycastWalls(soloAll, 7100, 6950, 7100, 7100).length).toBe(1); // left stub kept!
+    expect(raycastWalls(soloAll, 7650, 6950, 7650, 7100).length).toBe(1); // right stub kept!
+
+    // 5. Large decorative stone patio (no wall touched) keeps all 4 walls of a room drawn inside it
+    const patioFloor = {
+      id: 'fl_patio',
+      x: 9000,
+      y: 9000,
+      w: 1200,
+      h: 1200,
+      surface: 'stone' as const,
+      color: '#C7C1B8',
+    };
+    const booth = buildRoomElements({
+      x: 9300,
+      y: 9300,
+      w: 240,
+      h: 200,
+      wallMaterial: 'brick',
+      floorPresetIdx: 0,
+      doorSide: 'none',
+      withDoorFrame: false,
+      withWindows: false,
+      withPrivateZone: false,
+    });
+    const mergePatio = mergeRoomWalls({
+      existingWalls: [],
+      existingFloors: [map.floors[0], patioFloor],
+      existingFurniture: [],
+      newRoomRect: { x: 9300, y: 9300, w: 240, h: 200, level: 0 },
+      newRoomWalls: booth.walls,
+    });
+    expect(mergePatio.openedCount).toBe(0);
+    expect(mergePatio.newRoomWalls.length).toBe(4);
+  });
+
+  it('keeps merged open passage aligned when resizing, closes newly exposed corner stub, and opens walls when dragged onto another room', () => {
+    const map = createScratchMap({
+      title: 'Resize + Merge',
+      layout: 'empty',
+      ground: 'grass',
+      lighting: 'day',
+    });
+
+    // Build Room 1 (8000..8300, 8000..8300) and adjacent merged Room 2 (8300..8600, 8000..8300)
+    const r1 = buildRoomElements({
+      x: 8000, y: 8000, w: 300, h: 300,
+      wallMaterial: 'brick', floorPresetIdx: 0,
+      doorSide: 'none', withDoorFrame: false, withWindows: false, withPrivateZone: false,
+    });
+    const r2 = buildRoomElements({
+      x: 8300, y: 8000, w: 300, h: 300,
+      wallMaterial: 'brick', floorPresetIdx: 0,
+      doorSide: 'none', withDoorFrame: false, withWindows: false, withPrivateZone: false,
+    });
+    map.floors.push(r1.floor);
+    map.walls.push(...r1.walls);
+    const m12 = mergeRoomWalls({
+      existingWalls: map.walls,
+      existingFloors: map.floors,
+      existingFurniture: [],
+      newRoomRect: { x: 8300, y: 8000, w: 300, h: 300, level: 0 },
+      newRoomWalls: r2.walls,
+    });
+    map.walls = [...m12.existingWalls, ...m12.newRoomWalls];
+    map.floors.push(r2.floor);
+
+    // Separate Room 3 to the east: (8720..9000, 8000..8300)
+    const r3 = buildRoomElements({
+      x: 8720, y: 8000, w: 280, h: 300,
+      wallMaterial: 'brick', floorPresetIdx: 0,
+      doorSide: 'none', withDoorFrame: false, withWindows: false, withPrivateZone: false,
+    });
+    map.floors.push(r3.floor);
+    map.walls.push(...r3.walls);
+
+    // Wall-line magnet snap pulls cursor near x = 8720 right onto Room 3's west wall
+    const snapped = snapPointToWallLines(map.walls, 8710, 8450, 18, 0);
+    expect(snapped.snappedX).toBe(true);
+    expect(snapped.x).toBe(8720);
+
+    // Drag Room 2's SE corner from (8600, 8300) -> (8720, 8460):
+    //   1) Touches Room 3's west wall at x = 8720 -> opens between Room 2 & Room 3!
+    //   2) Extends south past Room 1 (y = 8300..8460) -> seals exposed west stub (8300, 8300..8460)!
+    //   3) Passage between Room 1 & Room 2 (x = 8300, y = 8000..8300) remains WIDE OPEN!
+    const info2 = resolveResizableBounds(map, { kind: 'floor', index: 2 })!;
+    const snap2 = captureRoomResizeSnapshot(map, info2)!;
+    const resizedRect = computeResizedRect(snap2.origRect, 'se', 8720, 8460);
+    const resized = computeResizedRoomFromSnapshot(snap2, resizedRect);
+    const mergedFinal = mergeRoomWalls({
+      existingWalls: resized.foreignWalls,
+      existingFloors: map.floors,
+      existingFurniture: resized.furniture,
+      newRoomRect: resizedRect,
+      newRoomWalls: resized.roomWalls,
+      ignoreFloorIndex: snap2.floorIndex,
+      ignoreCollinearWallIds: snap2.preExistingTouchedWallIds,
+    });
+    const allWalls = [...mergedFinal.existingWalls, ...mergedFinal.newRoomWalls];
+
+    expect(mergedFinal.openedCount).toBeGreaterThanOrEqual(1);
+    expect(raycastWalls(allWalls, 8150, 8150, 8860, 8150).length).toBe(0); // R1 -> R2 -> R3 all open!
+    expect(raycastWalls(allWalls, 8200, 8380, 8400, 8380).length).toBe(1); // exposed west corner stub sealed!
+    expect(raycastWalls(allWalls, 8650, 8380, 8800, 8380).length).toBe(1); // Room 2 east lower stub sealed!
+  });
+
+  it('joins wall corners cleanly with zero exterior notch, zero Z-fighting overlap, T-junctions, 45° posts & anchor snap', () => {
+    const mkBrick = (id: string, x1: number, y1: number, x2: number, y2: number, extra: Record<string, unknown> = {}) => ({
+      id,
+      x1,
+      y1,
+      x2,
+      y2,
+      thickness: 20,
+      material: 'brick' as const,
+      occlusionHz: 280,
+      attenuation: 0.1,
+      ...extra,
+    });
+
+    // 1. Exact 90° L-corner of two 20px brick walls meeting at (100, 100)
+    const lWalls = [
+      mkBrick('h', 100, 100, 400, 100),
+      mkBrick('v', 100, 100, 100, 400),
+    ];
+    const { joins: lj, angledPosts: lp } = computeWallCornerJoins(lWalls);
+    expect(lp.length).toBe(0);
+    // Horizontal wins outer corner (+10px to x=90); vertical butts strictly flush (-10px to y=110)
+    expect(lj[0].extStartPx).toBe(10);
+    expect(lj[0].buttStart).toBe(false);
+    expect(lj[0].extEndPx).toBe(0); // free end untouched!
+    expect(lj[1].extStartPx).toBe(-10);
+    expect(lj[1].buttStart).toBe(true);
+    expect(lj[1].extEndPx).toBe(0);
+
+    // 2. Hand-drawn L-corner stopped visually against the outer face (y=110 instead of y=100) -> STILL flush!
+    const faceWalls = [
+      mkBrick('h', 100, 100, 400, 100),
+      mkBrick('v', 100, 110, 100, 400),
+    ];
+    const { joins: fj } = computeWallCornerJoins(faceWalls);
+    expect(fj[0].extStartPx).toBe(10); // extends to x=90
+    expect(fj[1].extStartPx).toBe(0); // stays right at y=110 (wall h's exact south face!)
+    expect(fj[1].buttStart).toBe(true);
+
+    // 3. T-junction: vertical stem meets midpoint of continuous horizontal wall
+    const tWalls = [
+      mkBrick('top', 0, 100, 600, 100),
+      mkBrick('stem', 300, 100, 300, 400),
+    ];
+    const { joins: tj } = computeWallCornerJoins(tWalls);
+    expect(tj[0].extStartPx).toBe(0);
+    expect(tj[0].extEndPx).toBe(0);
+    expect(tj[1].extStartPx).toBe(-10);
+    expect(tj[1].buttStart).toBe(true);
+
+    // 4. Taller vertical wall beats shorter horizontal half-wall at corner
+    const diffH = [
+      { id: 'low', x1: 100, y1: 100, x2: 400, y2: 100, thickness: 16, material: 'half' as const, occlusionHz: 2400, attenuation: 0.78 },
+      mkBrick('tall', 100, 100, 100, 400, { heightM: 3.6 }),
+    ];
+    const { joins: hj } = computeWallCornerJoins(diffH);
+    expect(hj[1].extStartPx).toBe(8); // tall vertical wins (+16/2)
+    expect(hj[0].extStartPx).toBe(-10); // short horizontal butts (-20/2)
+    expect(hj[0].buttStart).toBe(true);
+
+    // 5. Collinear continuation closes small 4px micro-gap & suppresses seam bump
+    const colWalls = [
+      mkBrick('c1', 0, 100, 200, 100),
+      mkBrick('c2', 204, 100, 400, 100),
+    ];
+    const { joins: cj } = computeWallCornerJoins(colWalls);
+    expect(cj[0].collinearEnd).toBe(true);
+    expect(cj[1].collinearStart).toBe(true);
+    expect(cj[0].extEndPx).toBeCloseTo(2, 3);
+    expect(cj[1].extStartPx).toBeCloseTo(2, 3);
+
+    // 6. 45° oblique corner spawns 1 matching cylindrical pier post
+    const diagWalls = [
+      mkBrick('d1', 100, 100, 300, 100),
+      mkBrick('d2', 300, 100, 440, 240),
+    ];
+    const { angledPosts: dp } = computeWallCornerJoins(diagWalls);
+    expect(dp.length).toBe(1);
+    expect(dp[0].x).toBe(300);
+    expect(dp[0].y).toBe(100);
+    expect(dp[0].material).toBe('brick');
+
+    // 7. Story isolation: Floor 2 wall at identical corner never joins Floor 1 wall
+    const lvlWalls = [
+      mkBrick('f1', 100, 100, 400, 100, { level: 0 }),
+      mkBrick('f2', 100, 100, 100, 400, { level: 1 }),
+    ];
+    const { joins: sj } = computeWallCornerJoins(lvlWalls);
+    expect(sj[0].extStartPx).toBe(0);
+    expect(sj[1].extStartPx).toBe(0);
+
+    // 8. Enhanced snapToWallAnchor snaps to exact endpoint AND T-junction segment centerline
+    const epSnap = snapToWallAnchor(tWalls, 14, 110, 28, 20, 0);
+    expect(epSnap.snapped).toBe(true);
+    expect(epSnap.kind).toBe('endpoint');
+    expect(epSnap.x).toBe(0);
+    expect(epSnap.y).toBe(100);
+
+    const segSnap = snapToWallAnchor(tWalls, 450, 114, 28, 20, 0);
+    expect(segSnap.snapped).toBe(true);
+    expect(segSnap.kind).toBe('segment');
+    expect(segSnap.x).toBe(450);
+    expect(segSnap.y).toBe(100);
+  });
+});

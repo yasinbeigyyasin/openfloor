@@ -1,0 +1,300 @@
+import React, { useEffect, useState } from 'react';
+import { Building2, Globe, GraduationCap, Hammer, Keyboard, Radio, Trees, X } from 'lucide-react';
+import type { MapId } from '../../shared/protocol';
+import { MAP_LIST } from '../maps';
+import { PX_PER_METER } from '../engine/geometry';
+import { toFaDigits, type Locale, type Translations } from '../i18n/translations';
+
+export interface SpaceSettings {
+  masterVolume: number;
+  hearingRadius: number;
+  headTracked: boolean;
+  wallOcclusion: boolean;
+  showHearingRing: boolean;
+  showAcousticRays: boolean;
+  showMiniMap: boolean;
+  selectedMicId: string;
+}
+
+interface SettingsModalProps {
+  locale: Locale;
+  t: Translations;
+  open: boolean;
+  settings: SpaceSettings;
+  currentMapId: MapId;
+  hasTurn: boolean;
+  onChange: (patch: Partial<SpaceSettings>) => void;
+  onSelectMic: (deviceId: string) => void;
+  onSwitchMap: (mapId: MapId) => void;
+  onClose: () => void;
+}
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  locale,
+  t,
+  open,
+  settings,
+  currentMapId,
+  hasTurn,
+  onChange,
+  onSelectMic,
+  onSwitchMap,
+  onClose,
+}) => {
+  const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
+
+  useEffect(() => {
+    if (!open || !navigator.mediaDevices?.enumerateDevices) return;
+    navigator.mediaDevices
+      .enumerateDevices()
+      .then((list) => setMics(list.filter((d) => d.kind === 'audioinput')))
+      .catch(() => {});
+  }, [open]);
+
+  if (!open) return null;
+
+  const meters = Math.round((settings.hearingRadius / PX_PER_METER) * 10) / 10;
+  const volPct = Math.round(settings.masterVolume * 100);
+
+  return (
+    <div
+      dir={t.dir}
+      onClick={onClose}
+      className="fixed inset-0 z-50 bg-[#1c1917]/35 backdrop-blur-xs flex items-center justify-center p-4"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-lg max-h-[86vh] glass-strong rounded-3xl flex flex-col overflow-hidden animate-toast-in"
+      >
+        <div className="px-5 py-4 border-b border-[#1c1917]/10 flex items-center justify-between">
+          <h2 className="text-base font-bold text-[#1c1917]">{t.settings.title}</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-8 h-8 rounded-xl hover:bg-[#1c1917]/8 flex items-center justify-center text-[#5c554c] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto soft-scroll p-5 flex flex-col gap-5">
+          {/* Audio section */}
+          <section className="flex flex-col gap-3">
+            <h3 className="text-xs font-bold text-[#6b655d] flex items-center gap-1.5">
+              <Radio className="w-3.5 h-3.5 text-[#d97757]" />
+              <span>{t.settings.audioSection}</span>
+            </h3>
+
+            {mics.length > 0 && (
+              <div className="flex flex-col gap-1">
+                <label className="text-xs font-medium text-[#3a342e]">{t.settings.micDevice}</label>
+                <select
+                  value={settings.selectedMicId}
+                  onChange={(e) => onSelectMic(e.target.value)}
+                  className="rounded-xl bg-white border border-[#1c1917]/14 px-3 py-2 text-xs text-[#1c1917] focus:outline-none focus:border-[#d97757]"
+                >
+                  <option value="">{t.settings.defaultDevice}</option>
+                  {mics.map((m, idx) => (
+                    <option key={m.deviceId || idx} value={m.deviceId}>
+                      {m.label || `Microphone ${idx + 1}`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="flex flex-col gap-1.5">
+              <div className="flex justify-between text-xs font-medium text-[#3a342e]">
+                <span>{t.settings.speakerVolume}</span>
+                <span className="font-semibold text-[#1c1917]">
+                  {locale === 'fa' ? `${toFaDigits(volPct)}٪` : `${volPct}%`}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={1.4}
+                step={0.05}
+                value={settings.masterVolume}
+                onChange={(e) => onChange({ masterVolume: Number(e.target.value) })}
+                className="studio-slider w-full"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <div className="flex justify-between text-xs font-medium text-[#3a342e]">
+                <span>{t.settings.hearingRadius}</span>
+                <span className="font-semibold text-[#1c1917]">
+                  {locale === 'fa' ? `${toFaDigits(meters)} متر` : `${meters}m`}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={352}
+                max={1100}
+                step={22}
+                value={settings.hearingRadius}
+                onChange={(e) => onChange({ hearingRadius: Number(e.target.value) })}
+                className="studio-slider w-full"
+              />
+            </div>
+
+            <ToggleRow
+              label={t.settings.wallOcclusion}
+              desc={t.settings.wallOcclusionDesc}
+              checked={settings.wallOcclusion}
+              onChange={(v) => onChange({ wallOcclusion: v })}
+            />
+            <ToggleRow
+              label={t.settings.headTracking}
+              desc={t.settings.headTrackingDesc}
+              checked={settings.headTracked}
+              onChange={(v) => onChange({ headTracked: v })}
+            />
+          </section>
+
+          <hr className="border-[#1c1917]/8" />
+
+          {/* Visual overlays */}
+          <section className="flex flex-col gap-3">
+            <h3 className="text-xs font-bold text-[#6b655d]">{t.settings.visualSection}</h3>
+            <ToggleRow
+              label={t.settings.showHearingRing}
+              checked={settings.showHearingRing}
+              onChange={(v) => onChange({ showHearingRing: v })}
+            />
+            <ToggleRow
+              label={t.settings.showAcousticRays}
+              desc={t.settings.showAcousticRaysDesc}
+              checked={settings.showAcousticRays}
+              onChange={(v) => onChange({ showAcousticRays: v })}
+            />
+            <ToggleRow
+              label={t.settings.showMiniMap}
+              checked={settings.showMiniMap}
+              onChange={(v) => onChange({ showMiniMap: v })}
+            />
+          </section>
+
+          <hr className="border-[#1c1917]/8" />
+
+          {/* Map switcher */}
+          <section className="flex flex-col gap-2.5">
+            <div>
+              <h3 className="text-xs font-bold text-[#6b655d]">{t.settings.spaceSection}</h3>
+              <p className="text-[11px] text-[#7a7268] mt-0.5">{t.settings.switchMapDesc}</p>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {MAP_LIST.map((m) => {
+                const active = m.id === currentMapId;
+                const Icon =
+                  m.id === 'classroom'
+                    ? GraduationCap
+                    : m.id === 'studio'
+                      ? Building2
+                      : m.id === 'garden'
+                        ? Trees
+                        : Hammer;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => onSwitchMap(m.id)}
+                    className={`rounded-2xl p-3 border text-start flex items-center gap-2.5 transition cursor-pointer ${
+                      active
+                        ? 'bg-[#1c1917] text-[#fffcf7] border-[#1c1917]'
+                        : 'bg-white/80 text-[#1c1917] border-[#1c1917]/10 hover:bg-white'
+                    }`}
+                  >
+                    <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#d97757]' : 'text-[#6b655d]'}`} />
+                    <span className="text-xs font-semibold truncate">{t.maps[m.id].name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          <hr className="border-[#1c1917]/8" />
+
+          {/* Shortcuts */}
+          <section className="flex flex-col gap-2">
+            <h3 className="text-xs font-bold text-[#6b655d] flex items-center gap-1.5">
+              <Keyboard className="w-3.5 h-3.5" />
+              <span>{t.settings.shortcutsTitle}</span>
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+              <ShortcutRow k="WASD / ↑↓←→" label={t.settings.shortcutMove} />
+              <ShortcutRow k="M" label={t.settings.shortcutMic} />
+              <ShortcutRow k="Space" label={t.settings.shortcutPtt} />
+              <ShortcutRow k="V" label={t.settings.shortcutCam} />
+              <ShortcutRow k="H" label={t.settings.shortcutHand} />
+              <ShortcutRow k="E" label={t.settings.shortcutSit} />
+              <ShortcutRow k="1 – 6" label={t.settings.shortcutReact} />
+              <ShortcutRow k="Click" label={t.settings.shortcutClick} />
+            </div>
+          </section>
+
+          {/* Network info */}
+          <div className="rounded-2xl bg-[#f3ede2] border border-[#1c1917]/8 p-3 flex items-center gap-2.5 text-[11px] text-[#524b43]">
+            <Globe className={`w-4 h-4 shrink-0 ${hasTurn ? 'text-[#3fa46b]' : 'text-[#4a7c59]'}`} />
+            <div>
+              <div className="font-semibold text-[#1c1917]">{t.settings.networkTitle}</div>
+              <div>{hasTurn ? t.settings.turnReady : t.settings.stunOnly}</div>
+            </div>
+          </div>
+        </div>
+
+        <div className="px-5 py-3 border-t border-[#1c1917]/10 flex justify-end bg-[#faf6f0]/70">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-xl bg-[#1c1917] hover:bg-[#2f2a27] text-[#fffcf7] text-xs font-semibold transition cursor-pointer"
+          >
+            {t.settings.close}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const ToggleRow: React.FC<{
+  label: string;
+  desc?: string;
+  checked: boolean;
+  onChange: (val: boolean) => void;
+}> = ({ label, desc, checked, onChange }) => (
+  <label className="flex items-start justify-between gap-3 cursor-pointer">
+    <div className="min-w-0">
+      <div className="text-xs font-medium text-[#1c1917]">{label}</div>
+      {desc && <div className="text-[10.5px] text-[#6b655d] mt-0.5 leading-snug">{desc}</div>}
+    </div>
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      onClick={() => onChange(!checked)}
+      className={`relative w-10 h-6 rounded-full shrink-0 transition-colors cursor-pointer ${
+        checked ? 'bg-[#d97757]' : 'bg-[#1c1917]/18'
+      }`}
+    >
+      <span
+        className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white shadow-xs transition-transform ${
+          checked ? 'translate-x-4' : 'translate-x-0'
+        }`}
+      />
+    </button>
+  </label>
+);
+
+const ShortcutRow: React.FC<{ k: string; label: string }> = ({ k, label }) => (
+  <div className="flex items-center justify-between gap-2 rounded-xl bg-white/75 border border-[#1c1917]/8 px-2.5 py-1.5">
+    <span className="text-[#4a443c] truncate">{label}</span>
+    <kbd
+      dir="ltr"
+      className="px-1.5 py-0.5 rounded-md bg-[#efe9de] text-[#1c1917] font-mono text-[10px] font-semibold shrink-0"
+    >
+      {k}
+    </kbd>
+  </div>
+);

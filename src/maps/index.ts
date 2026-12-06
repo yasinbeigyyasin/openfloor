@@ -1,0 +1,508 @@
+import type { CustomMapPatch, LightingMood, MapId } from '../../shared/protocol';
+import type {
+  FloorRegion,
+  FloorSurfaceType,
+  FurnitureItem,
+  FurnitureKind,
+  MapDefinition,
+  MapZone,
+  SeatPoint,
+  WallSegment,
+} from './types';
+import { studioMap } from './studioMap';
+import { classroomMap } from './classroomMap';
+import { gardenMap } from './gardenMap';
+import { blankMap } from './blankMap';
+
+export const MAPS: Record<MapId, MapDefinition> = {
+  studio: studioMap,
+  classroom: classroomMap,
+  garden: gardenMap,
+  blank: blankMap,
+};
+
+export const MAP_LIST: MapDefinition[] = [classroomMap, studioMap, gardenMap, blankMap];
+
+export function getMap(id: MapId): MapDefinition {
+  return MAPS[id] ?? studioMap;
+}
+
+export function cloneMap(map: MapDefinition): MapDefinition {
+  return {
+    ...map,
+    lighting: map.lighting ?? 'day',
+    outerBounds: { ...map.outerBounds },
+    defaultSpawn: { ...map.defaultSpawn },
+    floors: map.floors.map((f, i) => ({ ...f, id: f.id ?? `fl_${i}` })),
+    zones: map.zones.map((z) => ({
+      ...z,
+      labelPos: z.labelPos ? { ...z.labelPos } : undefined,
+    })),
+    walls: map.walls.map((w) => ({ ...w })),
+    furniture: map.furniture.map((it) => ({ ...it })),
+    seats: map.seats.map((s) => ({ ...s })),
+    windows: map.windows.map((w) => ({ ...w })),
+    demoSources: map.demoSources.map((d) => ({ ...d })),
+    hints: map.hints.map((h) => ({ ...h })),
+  };
+}
+
+export function toCustomMapPatch(map: MapDefinition): CustomMapPatch {
+  return {
+    baseMapId: map.id,
+    nameFa: map.nameFa,
+    nameEn: map.nameEn,
+    lighting: map.lighting ?? 'day',
+    background: map.background,
+    floors: map.floors.map((f, i) => ({ ...f, id: f.id ?? `fl_${i}` })),
+    zones: map.zones.map((z) => ({ ...z })),
+    walls: map.walls.map((w) => ({ ...w })),
+    furniture: map.furniture.map((it) => ({
+      id: it.id,
+      kind: it.kind,
+      x: it.x,
+      y: it.y,
+      w: it.w,
+      h: it.h,
+      rotation: it.rotation,
+      color: it.color,
+      accent: it.accent,
+      solid: it.solid,
+      ...(it.level === 1 ? { level: 1 as const } : {}),
+    })),
+    seats: map.seats.map((s) => ({ ...s })),
+  };
+}
+
+export interface ExportedMapEnvelope {
+  format: 'openfloor-map';
+  version: 2;
+  title: string;
+  exportedAt: string;
+  patch: CustomMapPatch;
+}
+
+export interface ParsedMapFile {
+  title: string;
+  patch: CustomMapPatch;
+  stats: {
+    walls: number;
+    furniture: number;
+    seats: number;
+    floors: number;
+    hasSecondFloor: boolean;
+  };
+}
+
+/** Wraps the current map into a clean portable `.openfloor.json` file string */
+export function serializeMapFile(map: MapDefinition, customTitle?: string): string {
+  const title = (customTitle?.trim() || map.nameFa || map.nameEn || 'openfloor-map').slice(0, 60);
+  const patch = toCustomMapPatch(map);
+  if (customTitle?.trim()) {
+    patch.nameFa = title;
+    patch.nameEn = title;
+  }
+  const envelope: ExportedMapEnvelope = {
+    format: 'openfloor-map',
+    version: 2,
+    title,
+    exportedAt: new Date().toISOString(),
+    patch,
+  };
+  return JSON.stringify(envelope, null, 2);
+}
+
+/** Builds a tidy cross-platform download filename for a saved map */
+export function buildMapFileName(title?: string): string {
+  const raw = (title ?? '').trim();
+  const slug = raw
+    .replace(/[\\/:*?"<>|]+/g, '')
+    .replace(/\s+/g, '-')
+    .slice(0, 42);
+  const stamp = new Date().toISOString().slice(0, 10);
+  return `${slug || 'my-school'}-${stamp}.openfloor.json`;
+}
+
+/** Parses both v2 `.openfloor.json` envelopes and legacy raw `CustomMapPatch` JSON files */
+export function parseMapFile(rawText: string): ParsedMapFile | null {
+  try {
+    const parsed = JSON.parse(rawText) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return null;
+
+    const candidate =
+      parsed.format === 'openfloor-map' && parsed.patch && typeof parsed.patch === 'object'
+        ? (parsed.patch as Record<string, unknown>)
+        : parsed;
+
+    if (!Array.isArray(candidate.walls) && !Array.isArray(candidate.furniture) && !Array.isArray(candidate.floors)) {
+      return null;
+    }
+
+    const rawBase = candidate.baseMapId;
+    const baseMapId: MapId =
+      rawBase === 'classroom' || rawBase === 'garden' || rawBase === 'blank'
+        ? rawBase
+        : 'studio';
+
+    const patch: CustomMapPatch = {
+      baseMapId,
+      nameFa: typeof candidate.nameFa === 'string' && candidate.nameFa.trim() ? candidate.nameFa.slice(0, 48) : 'مپ بارگذاری‌شده',
+      nameEn: typeof candidate.nameEn === 'string' && candidate.nameEn.trim() ? candidate.nameEn.slice(0, 48) : 'Imported Map',
+      lighting: candidate.lighting === 'sunset' || candidate.lighting === 'night' ? candidate.lighting : 'day',
+      background: typeof candidate.background === 'string' ? candidate.background : '#DDE4D4',
+      floors: Array.isArray(candidate.floors) ? (candidate.floors as CustomMapPatch['floors']) : [],
+      zones: Array.isArray(candidate.zones) ? (candidate.zones as CustomMapPatch['zones']) : [],
+      walls: Array.isArray(candidate.walls) ? (candidate.walls as CustomMapPatch['walls']) : [],
+      furniture: Array.isArray(candidate.furniture) ? (candidate.furniture as CustomMapPatch['furniture']) : [],
+      seats: Array.isArray(candidate.seats) ? (candidate.seats as CustomMapPatch['seats']) : [],
+    };
+
+    const title =
+      typeof parsed.title === 'string' && parsed.title.trim()
+        ? parsed.title.trim().slice(0, 60)
+        : patch.nameFa || patch.nameEn;
+
+    const normalized = applyCustomMapPatch(patch);
+    const hasSecondFloor =
+      normalized.floors.some((f) => f.level === 1) ||
+      normalized.walls.some((w) => w.level === 1) ||
+      normalized.furniture.some((f) => f.level === 1 || f.kind === 'tall_stairs');
+
+    return {
+      title,
+      patch: toCustomMapPatch(normalized),
+      stats: {
+        walls: normalized.walls.length,
+        furniture: normalized.furniture.length,
+        seats: normalized.seats.length,
+        floors: Math.max(0, normalized.floors.length - 1),
+        hasSecondFloor,
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+const VALID_SURFACES = new Set<FloorSurfaceType>([
+  'oak', 'terrazzo', 'carpet', 'cafe_tile', 'stone', 'grass', 'gravel', 'stage_wood', 'water',
+]);
+const VALID_FURNITURE = new Set<FurnitureKind>([
+  'rect_table', 'round_table', 'desk', 'sofa', 'pouf', 'plant', 'tree',
+  'bookshelf', 'counter', 'vinyl', 'fountain', 'firepit', 'rug', 'screen',
+  'podium', 'umbrella_table', 'bench', 'planter', 'lamp',
+  'school_desk', 'single_desk', 'teacher_desk', 'chalkboard', 'locker',
+  'noticeboard', 'lab_table', 'water_cooler', 'trash_bin',
+  'doorway', 'double_door', 'window_frame', 'stairs', 'tall_stairs', 'step_stairs',
+  'platform', 'roof_slab', 'canopy', 'pillar', 'railing',
+  'basketball_hoop', 'soccer_goal', 'volleyball_net',
+]);
+const VALID_MOODS = new Set<LightingMood>(['day', 'sunset', 'night']);
+
+export function applyCustomMapPatch(patch: CustomMapPatch): MapDefinition {
+  const base = cloneMap(getMap(patch.baseMapId));
+  base.nameFa = (patch.nameFa || base.nameFa).slice(0, 48);
+  base.nameEn = (patch.nameEn || base.nameEn).slice(0, 48);
+  base.lighting = VALID_MOODS.has(patch.lighting) ? patch.lighting : 'day';
+  if (typeof patch.background === 'string' && /^#[0-9a-fA-F]{6}$/.test(patch.background)) {
+    base.background = patch.background;
+  }
+
+  const floors = (patch.floors ?? []).slice(0, 250);
+  base.floors = (floors.length > 0 ? floors : base.floors).map((f, i): FloorRegion => ({
+    id: typeof f.id === 'string' ? f.id.slice(0, 48) : `fl_${i}`,
+    x: clamp(f.x, 0, base.width),
+    y: clamp(f.y, 0, base.height),
+    w: clamp(f.w, 16, base.width),
+    h: clamp(f.h, 16, base.height),
+    surface: VALID_SURFACES.has(f.surface as FloorSurfaceType)
+      ? (f.surface as FloorSurfaceType)
+      : 'oak',
+    color: typeof f.color === 'string' ? f.color.slice(0, 32) : '#F1E6D6',
+    accentColor: typeof f.accentColor === 'string' ? f.accentColor.slice(0, 32) : undefined,
+    rounded: typeof f.rounded === 'number' && Number.isFinite(f.rounded) ? clamp(f.rounded, 0, 200) : undefined,
+    level: f.level === 1 ? 1 : undefined,
+  }));
+
+  base.zones = (patch.zones ?? []).slice(0, 100).map((z, i): MapZone => ({
+    id: typeof z.id === 'string' ? z.id.slice(0, 48) : `zone_${i}`,
+    nameFa: String(z.nameFa || 'اتاق خصوصی').slice(0, 36),
+    nameEn: String(z.nameEn || 'Private Room').slice(0, 36),
+    kind: z.kind === 'stage' ? 'stage' : z.kind === 'ambient' ? 'ambient' : 'private',
+    x: clamp(z.x, 0, base.width),
+    y: clamp(z.y, 0, base.height),
+    w: clamp(z.w, 32, base.width),
+    h: clamp(z.h, 32, base.height),
+    color: typeof z.color === 'string' ? z.color.slice(0, 48) : 'rgba(74, 124, 89, 0.08)',
+    borderColor: typeof z.borderColor === 'string' ? z.borderColor.slice(0, 48) : 'rgba(74, 124, 89, 0.5)',
+    labelPos: z.labelPos
+      ? { x: clamp(z.labelPos.x, 0, base.width), y: clamp(z.labelPos.y, 0, base.height) }
+      : { x: clamp(z.x + z.w / 2, 0, base.width), y: clamp(z.y + 26, 0, base.height) },
+    rounded: typeof z.rounded === 'number' && Number.isFinite(z.rounded) ? clamp(z.rounded, 0, 200) : undefined,
+  }));
+
+  base.walls = (patch.walls ?? []).slice(0, 600).map((w, i): WallSegment => ({
+    id: typeof w.id === 'string' ? w.id.slice(0, 48) : `wall_${i}`,
+    x1: clamp(w.x1, 0, base.width),
+    y1: clamp(w.y1, 0, base.height),
+    x2: clamp(w.x2, 0, base.width),
+    y2: clamp(w.y2, 0, base.height),
+    thickness: clamp(w.thickness, 6, 40),
+    material:
+      w.material === 'brick' || w.material === 'glass' || w.material === 'hedge' || w.material === 'half'
+        ? w.material
+        : 'solid',
+    occlusionHz: clamp(w.occlusionHz, 260, 12000),
+    attenuation: clamp(w.attenuation, 0.1, 1),
+    color:
+      typeof w.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(w.color.trim())
+        ? w.color.trim()
+        : undefined,
+    heightM: typeof w.heightM === 'number' && Number.isFinite(w.heightM) ? clamp(w.heightM, 0.8, 6.5) : undefined,
+    level: w.level === 1 ? 1 : undefined,
+  }));
+
+  base.furniture = (patch.furniture ?? []).slice(0, 800).map((it, i): FurnitureItem => ({
+    id: typeof it.id === 'string' ? it.id.slice(0, 48) : `f_${i}`,
+    kind: VALID_FURNITURE.has(it.kind as FurnitureKind)
+      ? (it.kind as FurnitureKind)
+      : 'round_table',
+    x: clamp(it.x, 0, base.width),
+    y: clamp(it.y, 0, base.height),
+    w: clamp(it.w, 8, 2400),
+    h: clamp(it.h, 8, 2400),
+    rotation: typeof it.rotation === 'number' && Number.isFinite(it.rotation) ? it.rotation : 0,
+    color: typeof it.color === 'string' ? it.color.slice(0, 32) : undefined,
+    accent: typeof it.accent === 'string' ? it.accent.slice(0, 32) : undefined,
+    solid: Boolean(it.solid),
+    level: it.level === 1 ? 1 : undefined,
+  }));
+
+  base.seats = (patch.seats ?? []).slice(0, 400).map((s, i): SeatPoint => ({
+    id: typeof s.id === 'string' ? s.id.slice(0, 48) : `seat_${i}`,
+    x: clamp(s.x, 0, base.width),
+    y: clamp(s.y, 0, base.height),
+    facing: typeof s.facing === 'number' && Number.isFinite(s.facing) ? s.facing : 0,
+    color: typeof s.color === 'string' ? s.color.slice(0, 32) : '#46423D',
+    style:
+      s.style === 'stool' || s.style === 'lounge' || s.style === 'cushion' || s.style === 'wood'
+        ? s.style
+        : 'office',
+    level: s.level === 1 ? 1 : undefined,
+  }));
+
+  // Refresh demo source zoneId assignments against newly drawn zones
+  base.demoSources = base.demoSources.map((ds) => {
+    const matched = base.zones.find(
+      (z) => ds.x >= z.x && ds.x <= z.x + z.w && ds.y >= z.y && ds.y <= z.y + z.h,
+    );
+    return { ...ds, zoneId: matched ? matched.id : null };
+  });
+
+  // Clear static preset text hints once user starts building on a blank map
+  if (
+    patch.baseMapId === 'blank' &&
+    (base.walls.length > 0 || base.furniture.length > 0 || base.floors.length > 1 || base.zones.length > 0)
+  ) {
+    base.hints = [];
+  }
+
+  return base;
+}
+
+export type ScratchLayout = 'empty' | 'fenced_lot' | 'single_shell';
+export type ScratchGround = 'grass' | 'terrazzo' | 'stone' | 'oak';
+
+export interface ScratchMapOptions {
+  title?: string;
+  layout: ScratchLayout;
+  ground: ScratchGround;
+  lighting: LightingMood;
+  includeTestBot?: boolean;
+}
+
+const SCRATCH_GROUNDS: Record<
+  ScratchGround,
+  { surface: FloorSurfaceType; color: string; accent: string; bg: string }
+> = {
+  grass: { surface: 'grass', color: '#D8E3C6', accent: '#C5D4AE', bg: '#DDE3D2' },
+  terrazzo: { surface: 'terrazzo', color: '#F3EFE5', accent: '#DFD6C7', bg: '#E7E1D6' },
+  stone: { surface: 'stone', color: '#E2DBD0', accent: '#CCC3B3', bg: '#DCD5C9' },
+  oak: { surface: 'oak', color: '#F1E6D6', accent: '#E3D3BC', bg: '#E7DFD3' },
+};
+
+/**
+ * Generates a brand-new customizable map from zero (0 clutter) ready for full school design.
+ */
+export function createScratchMap(opts: ScratchMapOptions): MapDefinition {
+  const g = SCRATCH_GROUNDS[opts.ground] ?? SCRATCH_GROUNDS.grass;
+  const cleanTitle = opts.title?.trim().slice(0, 32);
+  const map = cloneMap(blankMap);
+  map.nameFa = cleanTitle || 'مدرسه سفارشی من';
+  map.nameEn = cleanTitle || 'My Custom School';
+  map.lighting = opts.lighting;
+  map.background = g.bg;
+  const cx = map.defaultSpawn.x;
+  const cy = map.defaultSpawn.y;
+  map.floors = [
+    {
+      id: 'base-floor',
+      x: 0,
+      y: 0,
+      w: map.width,
+      h: map.height,
+      surface: g.surface,
+      color: g.color,
+      accentColor: g.accent,
+    },
+  ];
+  map.walls = [];
+  map.furniture = [];
+  map.seats = [];
+  map.zones = [];
+  map.windows = [];
+  map.hints = [];
+  map.demoSources = opts.includeTestBot
+    ? [
+        {
+          id: 'demo-test-voice',
+          kind: 'bot_voice_a',
+          nameFa: 'ربات تست صدا',
+          nameEn: 'Audio Test Bot',
+          roleFa: 'دورش دیوار بکش و خفگی صدا رو تست کن',
+          roleEn: 'Build walls around to test acoustics',
+          x: cx - 224,
+          y: cy,
+          color: '#3B6E8C',
+          emoji: '🎧',
+          isPerson: true,
+          facing: 0,
+          zoneId: null,
+          maxDistance: 640,
+        },
+      ]
+    : [];
+
+  const solid = (id: string, x1: number, y1: number, x2: number, y2: number, thickness = 18): WallSegment => ({
+    id,
+    x1,
+    y1,
+    x2,
+    y2,
+    thickness,
+    material: 'solid',
+    occlusionHz: 520,
+    attenuation: 0.34,
+  });
+
+  if (opts.layout === 'fenced_lot') {
+    // Generous school yard perimeter wall centered on the limitless open world (fully editable/erasable!)
+    const lw = 2400;
+    const lh = 1600;
+    const lx = cx - lw / 2;
+    const ly = cy - lh / 2;
+    map.walls.push(
+      solid('lot_n', lx, ly, lx + lw, ly),
+      solid('lot_w', lx, ly, lx, ly + lh),
+      solid('lot_e', lx + lw, ly, lx + lw, ly + lh),
+      solid('lot_s1', lx, ly + lh, cx - 128, ly + lh),
+      solid('lot_s2', cx + 128, ly + lh, lx + lw, ly + lh),
+    );
+  } else if (opts.layout === 'single_shell') {
+    // One clean, completely unfurnished classroom shell centered in the limitless open world
+    const rw = 896;
+    const rh = 544;
+    const rx = cx - rw / 2;
+    const ry = cy - rh / 2;
+    map.floors.push({
+      id: 'shell_fl',
+      x: rx,
+      y: ry,
+      w: rw,
+      h: rh,
+      surface: 'terrazzo',
+      color: '#F4F0E6',
+      accentColor: '#DFD6C7',
+    });
+    map.walls.push(
+      // North wall split with 2 glass classroom windows
+      solid('sh_n1', rx, ry, rx + 128, ry, 16),
+      { id: 'win_sh_1', x1: rx + 128, y1: ry, x2: rx + 352, y2: ry, thickness: 12, material: 'glass', occlusionHz: 1150, attenuation: 0.52 },
+      solid('sh_n2', rx + 352, ry, rx + 544, ry, 16),
+      { id: 'win_sh_2', x1: rx + 544, y1: ry, x2: rx + 768, y2: ry, thickness: 12, material: 'glass', occlusionHz: 1150, attenuation: 0.52 },
+      solid('sh_n3', rx + 768, ry, rx + rw, ry, 16),
+      // West & East walls
+      solid('sh_w', rx, ry, rx, ry + rh, 16),
+      solid('sh_e', rx + rw, ry, rx + rw, ry + rh, 16),
+      // South wall with wide doorway opening
+      solid('sh_s1', rx, ry + rh, rx + 512, ry + rh, 16),
+      solid('sh_s2', rx + 640, ry + rh, rx + rw, ry + rh, 16),
+    );
+    map.furniture.push({
+      id: 'sh_door',
+      kind: 'doorway',
+      x: rx + 512,
+      y: ry + rh - 10,
+      w: 128,
+      h: 20,
+      rotation: 0,
+      color: '#8A6340',
+      solid: false,
+    });
+    map.defaultSpawn = { x: cx, y: cy };
+  }
+
+  return map;
+}
+
+export interface SavedLocalWorld {
+  id: string;
+  title: string;
+  savedAt: number;
+  patch: CustomMapPatch;
+}
+
+const STORAGE_KEY = 'openfloor:saved-worlds:v1';
+
+export function listSavedWorlds(): SavedLocalWorld[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveWorldLocally(title: string, map: MapDefinition): SavedLocalWorld[] {
+  const list = listSavedWorlds();
+  const entry: SavedLocalWorld = {
+    id: `w_${Date.now().toString(36)}`,
+    title: title.trim().slice(0, 40) || map.nameFa,
+    savedAt: Date.now(),
+    patch: toCustomMapPatch(map),
+  };
+  const next = [entry, ...list].slice(0, 12);
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore quota errors
+  }
+  return next;
+}
+
+export function deleteSavedWorld(id: string): SavedLocalWorld[] {
+  const next = listSavedWorlds().filter((w) => w.id !== id);
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+function clamp(v: number, min: number, max: number): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return min;
+  return Math.max(min, Math.min(max, v));
+}

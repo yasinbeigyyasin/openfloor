@@ -1,0 +1,1505 @@
+import React, { useRef, useState } from 'react';
+import {
+  Armchair,
+  BrickWall,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Download,
+  Eraser,
+  Eye,
+  EyeOff,
+  FilePlus2,
+  FolderOpen,
+  Grid3x3,
+  LayoutGrid,
+  Layers,
+  Minus,
+  Moon,
+  MousePointer2,
+  Plus,
+  Redo2,
+  RotateCw,
+  Save,
+  Sofa,
+  SquareDashed,
+  Sun,
+  Sunrise,
+  Trash2,
+  Undo2,
+  Upload,
+  X,
+} from 'lucide-react';
+import type { LightingMood, MapId } from '../../shared/protocol';
+import type { Locale, Translations } from '../i18n/translations';
+import type { SavedLocalWorld } from '../maps';
+import type { FurnitureKind, SeatPoint, WallMaterial } from '../maps/types';
+import {
+  BUILDER_COLORS,
+  FLOOR_PRESETS,
+  FURNITURE_CATALOG,
+  WALL_COLORS,
+  WALL_HEIGHT_PRESETS,
+  WALL_PRESETS,
+  ZONE_STYLE_PRESETS,
+  type BuildTool,
+  type DoorSide,
+  type EraseFilter,
+  type FurniturePreset,
+  type HitTarget,
+} from '../engine/builderCatalog';
+
+export interface BuilderConfig {
+  tool: BuildTool;
+  buildLevel: 0 | 1;
+  showUpperFloor: boolean;
+  wallMaterial: WallMaterial;
+  wallColor: string; // '' = auto preset color, or #rrggbb
+  wallHeightM: number; // 0.8..6.5 m
+  wallFramedWindow: boolean;
+  wallAngleSnap: boolean;
+  wallChain: boolean;
+  furnitureKind: FurnitureKind;
+  color: string;
+  rotationRad: number;
+  seatStyle: Extract<NonNullable<SeatPoint['style']>, 'office' | 'stool' | 'wood'>;
+  zoneKind: 'private' | 'stage';
+  zoneName: string;
+  zoneStyleIdx: number;
+  floorPresetIdx: number;
+  roomDoorSide: DoorSide;
+  roomWithDoorFrame: boolean;
+  roomWithWindows: boolean;
+  roomWithPrivateZone: boolean;
+  roomAutoMerge: boolean;
+  roomName: string;
+  snapGrid: boolean;
+  snapStep: 0 | 16 | 32 | 64;
+  autoSeats: boolean;
+  eraseFilter: EraseFilter;
+}
+
+interface WorldBuilderPanelProps {
+  t: Translations;
+  locale: Locale;
+  config: BuilderConfig;
+  lighting: LightingMood;
+  baseMapId: MapId;
+  mapTitle: string;
+  mapStats: { walls: number; furniture: number; seats: number; zones: number };
+  selectedTarget: HitTarget | null;
+  selectedLabel?: string | null;
+  selectedRoomDims?: { wM: string; hM: string; isFullRoom: boolean } | null;
+  selectedWallColor?: string;
+  selectedWallHeightM?: number;
+  canUndo: boolean;
+  canRedo: boolean;
+  savedWorlds: SavedLocalWorld[];
+  onChangeConfig: (patch: Partial<BuilderConfig>) => void;
+  onChangeMapTitle: (title: string) => void;
+  onRotate: () => void;
+  onUndo: () => void;
+  onRedo: () => void;
+  onDeleteSelected: () => void;
+  onDuplicateSelected: () => void;
+  onResizeSelected: (dw: number, dh: number) => void;
+  onRecolorSelected: (color: string) => void;
+  onChangeSelectedWallMaterial: (material: WallMaterial, framedWindow?: boolean) => void;
+  onChangeSelectedWallHeight: (heightM: number) => void;
+  onChangeLighting: (mood: LightingMood) => void;
+  onLoadTemplate: (mapId: MapId) => void;
+  onOpenScratchModal: () => void;
+  onClearInterior: () => void;
+  onClearAllZero: () => void;
+  onSaveWorld: (name: string) => void;
+  onLoadSavedWorld: (entry: SavedLocalWorld) => void;
+  onDeleteSavedWorld: (id: string) => void;
+  onExportJson: () => void;
+  onImportJson: (text: string, fileName?: string) => void;
+  onClose: () => void;
+}
+
+export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
+  t,
+  locale,
+  config,
+  lighting,
+  baseMapId,
+  mapTitle,
+  mapStats,
+  selectedTarget,
+  selectedLabel,
+  selectedRoomDims,
+  selectedWallColor,
+  selectedWallHeightM,
+  canUndo,
+  canRedo,
+  savedWorlds,
+  onChangeConfig,
+  onChangeMapTitle,
+  onRotate,
+  onUndo,
+  onRedo,
+  onDeleteSelected,
+  onDuplicateSelected,
+  onResizeSelected,
+  onRecolorSelected,
+  onChangeSelectedWallMaterial,
+  onChangeSelectedWallHeight,
+  onChangeLighting,
+  onLoadTemplate,
+  onOpenScratchModal,
+  onClearInterior,
+  onClearAllZero,
+  onSaveWorld,
+  onLoadSavedWorld,
+  onDeleteSavedWorld,
+  onExportJson,
+  onImportJson,
+  onClose,
+}) => {
+  const [furnCat, setFurnCat] = useState<FurniturePreset['category']>('arch');
+  const [worldsOpen, setWorldsOpen] = useState(false);
+  const [worldName, setWorldName] = useState('');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const tools: Array<{ id: BuildTool; label: string; icon: React.ReactNode }> = [
+    { id: 'select', label: t.builder.toolSelect, icon: <MousePointer2 className="h-3.5 w-3.5" /> },
+    { id: 'room', label: t.builder.toolRoom, icon: <LayoutGrid className="h-3.5 w-3.5" /> },
+    { id: 'wall', label: t.builder.toolWall, icon: <BrickWall className="h-3.5 w-3.5" /> },
+    { id: 'furniture', label: t.builder.toolFurniture, icon: <Sofa className="h-3.5 w-3.5" /> },
+    { id: 'seat', label: t.builder.toolSeat, icon: <Armchair className="h-3.5 w-3.5" /> },
+    { id: 'floor', label: t.builder.toolFloor, icon: <Layers className="h-3.5 w-3.5" /> },
+    { id: 'zone', label: t.builder.toolZone, icon: <SquareDashed className="h-3.5 w-3.5" /> },
+    { id: 'erase', label: t.builder.toolErase, icon: <Eraser className="h-3.5 w-3.5" /> },
+  ];
+
+  const activeHint =
+    config.tool === 'select'
+      ? t.builder.hintSelect
+      : config.tool === 'room'
+        ? t.builder.hintRoom
+        : config.tool === 'wall'
+          ? t.builder.hintWall
+          : config.tool === 'furniture'
+            ? t.builder.hintFurniture
+            : config.tool === 'seat'
+              ? t.builder.hintSeat
+              : config.tool === 'zone'
+                ? t.builder.hintZone
+                : config.tool === 'floor'
+                  ? t.builder.hintFloor
+                  : t.builder.hintErase;
+
+  const filteredFurniture = FURNITURE_CATALOG.filter((it) => it.category === furnCat);
+  const rotDeg = Math.round((((config.rotationRad * 180) / Math.PI) % 360 + 360) % 360);
+
+  return (
+    <aside
+      className={`pointer-events-auto fixed top-16 z-30 flex max-h-[calc(100dvh-10.5rem)] w-[min(328px,calc(100vw-1.25rem))] flex-col overflow-hidden rounded-2xl glass-strong shadow-2xl ${
+        locale === 'fa' ? 'right-3 sm:right-4' : 'left-3 sm:left-4'
+      }`}
+    >
+      {/* Header */}
+      <div className="flex items-center justify-between border-b border-[var(--color-border)] px-3.5 py-2.5">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5">
+            <span className="h-2 w-2 rounded-full bg-[var(--color-accent)] animate-pulse" />
+            <h2 className="truncate text-sm font-bold text-[var(--color-ink)]">{t.builder.title}</h2>
+          </div>
+          <p className="truncate text-[10.5px] text-[var(--color-ink-muted)]">
+            {baseMapId === 'blank' ? t.builder.openWorldBadge : t.builder.subtitle}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="inline-flex h-8 items-center gap-1 rounded-xl bg-[var(--color-accent)] px-2.5 text-xs font-semibold text-white shadow-sm hover:opacity-95"
+        >
+          <Check className="h-3.5 w-3.5" />
+          <span>{t.builder.doneBtn}</span>
+        </button>
+      </div>
+
+      {/* Primary action bar: Undo / Redo / Grid Snap / Rotate */}
+      <div className="flex items-center justify-between gap-1 border-b border-[var(--color-border)] bg-black/[0.025] px-2.5 py-1.5">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={onUndo}
+            disabled={!canUndo}
+            title={`${t.builder.undo} (Ctrl+Z)`}
+            className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--color-border)] bg-white/80 text-[var(--color-ink)] disabled:opacity-35 hover:bg-white cursor-pointer"
+          >
+            <Undo2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onRedo}
+            disabled={!canRedo}
+            title={`${t.builder.redo} (Ctrl+Y)`}
+            className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--color-border)] bg-white/80 text-[var(--color-ink)] disabled:opacity-35 hover:bg-white cursor-pointer"
+          >
+            <Redo2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onOpenScratchModal}
+            title={t.builder.scratchModalTitle}
+            className="inline-flex h-7 items-center gap-1 rounded-lg bg-[#1c1917] px-2 text-[10.5px] font-semibold text-white hover:bg-[#2f2a27] cursor-pointer"
+          >
+            <FilePlus2 className="h-3 w-3 text-[#f0a583]" />
+            <span>{t.builder.newScratchBtn}</span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={onRotate}
+            title={t.builder.rotate}
+            className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--color-border)] bg-white/80 px-2 text-[11px] font-medium text-[var(--color-ink)] hover:bg-white cursor-pointer"
+          >
+            <RotateCw className="h-3 w-3" />
+            <span className="tabular-nums">{rotDeg}°</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const order: Array<0 | 16 | 32 | 64> = [0, 16, 32, 64];
+              const next = order[(order.indexOf(config.snapStep) + 1) % order.length];
+              onChangeConfig({ snapStep: next, snapGrid: next > 0 });
+            }}
+            title={t.builder.gridSnap}
+            className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[10.5px] font-semibold transition cursor-pointer ${
+              config.snapGrid && config.snapStep > 0
+                ? 'border-[var(--color-ink)] bg-[var(--color-ink)] text-white'
+                : 'border-[var(--color-border)] bg-white/80 text-[var(--color-ink-muted)] hover:bg-white'
+            }`}
+          >
+            <Grid3x3 className="h-3 w-3" />
+            <span className="tabular-nums">
+              {config.snapStep > 0 ? config.snapStep : t.builder.snapFree}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* Active Floor Switcher (Floor 1 / Floor 2 +3m + Cutaway View Toggle) */}
+      <div className="flex items-center gap-1 border-b border-[var(--color-border)] bg-[#f4ede2]/75 px-2.5 py-1.5">
+        <button
+          type="button"
+          onClick={() => onChangeConfig({ buildLevel: 0 })}
+          className={`flex-1 rounded-lg py-1 text-[10.5px] font-bold transition cursor-pointer ${
+            config.buildLevel === 0
+              ? 'bg-[var(--color-ink)] text-white shadow-xs'
+              : 'bg-white/75 text-[var(--color-ink-muted)] hover:bg-white hover:text-[var(--color-ink)]'
+          }`}
+        >
+          {t.builder.floor1Btn}
+        </button>
+        <button
+          type="button"
+          onClick={() => onChangeConfig({ buildLevel: 1, showUpperFloor: true })}
+          className={`flex-1 rounded-lg py-1 text-[10.5px] font-bold transition cursor-pointer ${
+            config.buildLevel === 1
+              ? 'bg-[var(--color-accent)] text-white shadow-xs'
+              : 'bg-white/75 text-[var(--color-ink-muted)] hover:bg-white hover:text-[var(--color-ink)]'
+          }`}
+        >
+          {t.builder.floor2Btn}
+        </button>
+        {config.buildLevel === 0 && (
+          <button
+            type="button"
+            onClick={() => onChangeConfig({ showUpperFloor: !config.showUpperFloor })}
+            title={config.showUpperFloor ? t.builder.toggleUpperHide : t.builder.toggleUpperShow}
+            className={`inline-flex h-6.5 items-center gap-1 rounded-lg border px-1.5 text-[10px] font-semibold transition cursor-pointer ${
+              config.showUpperFloor
+                ? 'border-[var(--color-border)] bg-white/85 text-[var(--color-ink)]'
+                : 'border-amber-400 bg-amber-100 text-amber-900'
+            }`}
+          >
+            {config.showUpperFloor ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+          </button>
+        )}
+      </div>
+
+      {/* Tool strip (4×2 crisp layout incl. Draw Full Room tool) */}
+      <div className="grid grid-cols-4 gap-1 border-b border-[var(--color-border)] p-2">
+        {tools.map((tool) => {
+          const active = config.tool === tool.id;
+          const isErase = tool.id === 'erase';
+          return (
+            <button
+              key={tool.id}
+              type="button"
+              onClick={() => onChangeConfig({ tool: tool.id })}
+              className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-semibold transition cursor-pointer ${
+                active
+                  ? isErase
+                    ? 'bg-red-600 text-white shadow-sm'
+                    : 'bg-[var(--color-ink)] text-white shadow-sm'
+                  : 'text-[var(--color-ink-muted)] hover:bg-black/5 hover:text-[var(--color-ink)]'
+              }`}
+            >
+              {tool.icon}
+              <span className="max-w-full truncate px-0.5">{tool.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Scrollable contextual inspector */}
+      <div className="soft-scroll flex-1 space-y-3 overflow-y-auto px-3 py-2.5 text-xs">
+        {/* Contextual Hint */}
+        <div className="rounded-xl bg-[var(--color-accent)]/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-[var(--color-ink)]">
+          {activeHint}
+        </div>
+
+        {/* SELECT tool */}
+        {config.tool === 'select' && selectedTarget && (
+          <div className="space-y-2 rounded-xl border border-[var(--color-border)] bg-white/75 p-2.5">
+            <div className="flex items-center justify-between">
+              <span className="truncate font-semibold text-[var(--color-ink)]">
+                {selectedLabel ||
+                  (selectedTarget.kind === 'furniture'
+                    ? t.builder.toolFurniture
+                    : selectedTarget.kind === 'wall'
+                      ? t.builder.toolWall
+                      : selectedTarget.kind === 'seat'
+                        ? t.builder.toolSeat
+                        : selectedTarget.kind === 'zone'
+                          ? t.builder.toolZone
+                          : t.builder.toolFloor)}
+              </span>
+              <div className="flex items-center gap-1">
+                {(selectedTarget.kind === 'furniture' || selectedTarget.kind === 'seat') && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={onRotate}
+                      title={t.builder.rotate}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--color-border)] bg-white px-2 py-1 text-[11px] font-medium hover:bg-black/5 cursor-pointer"
+                    >
+                      <RotateCw className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onDuplicateSelected}
+                      title={`${t.builder.duplicateBtn} (Ctrl+D)`}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--color-border)] bg-white px-2 py-1 text-[11px] font-medium hover:bg-black/5 cursor-pointer"
+                    >
+                      <Copy className="h-3 w-3" />
+                      <span>{t.builder.duplicateBtn}</span>
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={onDeleteSelected}
+                  className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-red-700 cursor-pointer"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  <span>{t.builder.toolErase}</span>
+                </button>
+              </div>
+            </div>
+
+            {selectedRoomDims?.isFullRoom && (
+              <div className="rounded-lg border border-orange-200 bg-orange-50/90 px-2 py-1.5 text-[10.5px] leading-snug text-orange-950">
+                <div className="flex items-center justify-between font-bold">
+                  <span>⤢ {t.builder.roomFullLabel}</span>
+                  <span className="tabular-nums text-orange-700" dir="ltr">
+                    {selectedRoomDims.wM} × {selectedRoomDims.hM} m
+                  </span>
+                </div>
+                <div className="mt-0.5 text-[9.5px] text-orange-900/80">
+                  {t.builder.roomCornerBadge}
+                </div>
+              </div>
+            )}
+
+            {(selectedTarget.kind === 'furniture' ||
+              selectedTarget.kind === 'zone' ||
+              selectedTarget.kind === 'floor' ||
+              Boolean(selectedRoomDims?.isFullRoom)) && (
+              <div className="grid grid-cols-2 gap-1.5">
+                <div className="flex items-center justify-between rounded-lg border border-[var(--color-border)] bg-white/90 px-2 py-1">
+                  <span className="text-[10.5px] text-[var(--color-ink-muted)]">
+                    {t.builder.resizeWidth}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => onResizeSelected(-16, 0)}
+                      className="flex h-5 w-5 items-center justify-center rounded bg-black/5 hover:bg-black/10 cursor-pointer"
+                    >
+                      <Minus className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onResizeSelected(16, 0)}
+                      className="flex h-5 w-5 items-center justify-center rounded bg-black/5 hover:bg-black/10 cursor-pointer"
+                    >
+                      <Plus className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between rounded-lg border border-[var(--color-border)] bg-white/90 px-2 py-1">
+                  <span className="text-[10.5px] text-[var(--color-ink-muted)]">
+                    {t.builder.resizeDepth}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => onResizeSelected(0, -16)}
+                      className="flex h-5 w-5 items-center justify-center rounded bg-black/5 hover:bg-black/10 cursor-pointer"
+                    >
+                      <Minus className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onResizeSelected(0, 16)}
+                      className="flex h-5 w-5 items-center justify-center rounded bg-black/5 hover:bg-black/10 cursor-pointer"
+                    >
+                      <Plus className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {selectedTarget.kind === 'wall' && (
+              <div className="space-y-2">
+                <div>
+                  <div className="mb-1 text-[10.5px] text-[var(--color-ink-muted)]">
+                    {t.builder.wallMaterial}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    {WALL_PRESETS.map((wp) => (
+                      <button
+                        key={wp.material}
+                        type="button"
+                        onClick={() => onChangeSelectedWallMaterial(wp.material, false)}
+                        className={`flex items-center gap-1.5 rounded-lg border border-[var(--color-border)] bg-white px-2 py-1 text-[10px] font-medium hover:bg-black/5 cursor-pointer ${
+                          wp.material === 'brick' ? 'col-span-2 justify-center font-semibold' : ''
+                        }`}
+                      >
+                        <span
+                          className="h-3 w-3 shrink-0 rounded-sm border border-black/15"
+                          style={
+                            wp.material === 'brick'
+                              ? {
+                                  backgroundColor: wp.swatch,
+                                  backgroundImage:
+                                    'repeating-linear-gradient(0deg, transparent 0 3px, rgba(235,225,212,0.7) 3px 4px)',
+                                }
+                              : { backgroundColor: wp.swatch }
+                          }
+                        />
+                        <span className="truncate">{locale === 'fa' ? wp.nameFa : wp.nameEn}</span>
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => onChangeSelectedWallMaterial('glass', true)}
+                      className="col-span-2 flex items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border)] bg-[#eef6f9] px-2 py-1 text-[10px] font-semibold text-[#234d5b] hover:bg-[#e1f0f5] cursor-pointer"
+                    >
+                      <span>🪟</span>
+                      <span>{t.builder.framedWindowLabel}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Selected wall height presets + fine +/- */}
+                <div>
+                  <div className="mb-1 flex items-center justify-between text-[10.5px] text-[var(--color-ink-muted)]">
+                    <span>{t.builder.wallHeightLabel}</span>
+                    <span className="font-mono font-bold text-[var(--color-ink)]">
+                      {(selectedWallHeightM ?? 2.92).toFixed(1)}m
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeSelectedWallHeight(
+                          Math.max(0.8, Number(((selectedWallHeightM ?? 2.92) - 0.3).toFixed(2))),
+                        )
+                      }
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-[var(--color-border)] bg-white hover:bg-black/5 cursor-pointer"
+                    >
+                      <Minus className="h-3 w-3" />
+                    </button>
+                    <div className="grid flex-1 grid-cols-4 gap-1">
+                      {WALL_HEIGHT_PRESETS.map((hp) => {
+                        const active = Math.abs((selectedWallHeightM ?? 2.92) - hp.value) < 0.12;
+                        return (
+                          <button
+                            key={hp.value}
+                            type="button"
+                            onClick={() => onChangeSelectedWallHeight(hp.value)}
+                            className={`rounded-lg border py-1 text-[9.5px] font-semibold tabular-nums cursor-pointer ${
+                              active
+                                ? 'border-[var(--color-ink)] bg-[var(--color-ink)] text-white'
+                                : 'border-[var(--color-border)] bg-white text-[var(--color-ink)] hover:bg-black/5'
+                            }`}
+                          >
+                            {hp.value.toFixed(1)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeSelectedWallHeight(
+                          Math.min(6.5, Number(((selectedWallHeightM ?? 2.92) + 0.3).toFixed(2))),
+                        )
+                      }
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-[var(--color-border)] bg-white hover:bg-black/5 cursor-pointer"
+                    >
+                      <Plus className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Selected wall color swatches */}
+                <div>
+                  <div className="mb-1 flex items-center justify-between text-[10.5px] text-[var(--color-ink-muted)]">
+                    <span>{t.builder.wallColorLabel}</span>
+                    {selectedWallColor && (
+                      <button
+                        type="button"
+                        onClick={() => onRecolorSelected('')}
+                        className="text-[9.5px] font-semibold text-[var(--color-accent)] hover:underline cursor-pointer"
+                      >
+                        {t.builder.wallColorAuto}
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {WALL_COLORS.map((hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        onClick={() => onRecolorSelected(hex)}
+                        style={{ backgroundColor: hex }}
+                        className={`h-5 w-5 rounded-full border shadow-xs transition hover:scale-110 cursor-pointer ${
+                          selectedWallColor === hex
+                            ? 'scale-110 border-[var(--color-ink)] ring-2 ring-[var(--color-accent)]'
+                            : 'border-black/20'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {(selectedTarget.kind === 'furniture' || selectedTarget.kind === 'seat') && (
+              <div>
+                <div className="mb-1.5 text-[10.5px] text-[var(--color-ink-muted)]">
+                  {t.builder.colorLabel}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {BUILDER_COLORS.map((hex) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      onClick={() => onRecolorSelected(hex)}
+                      style={{ backgroundColor: hex }}
+                      className="h-5 w-5 rounded-full border border-black/20 shadow-xs transition hover:scale-110 cursor-pointer"
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ROOM tool (1-drag complete classroom/room builder!) */}
+        {config.tool === 'room' && (
+          <div className="space-y-2.5">
+            <div>
+              <div className="mb-1 text-[10.5px] font-semibold text-[var(--color-ink-muted)]">
+                {t.builder.roomDoorSide}
+              </div>
+              <div className="grid grid-cols-5 gap-1">
+                {(
+                  [
+                    ['south', t.builder.doorSouth],
+                    ['north', t.builder.doorNorth],
+                    ['east', t.builder.doorEast],
+                    ['west', t.builder.doorWest],
+                    ['none', t.builder.doorNone],
+                  ] as const
+                ).map(([side, label]) => (
+                  <button
+                    key={side}
+                    type="button"
+                    onClick={() => onChangeConfig({ roomDoorSide: side })}
+                    className={`rounded-lg border py-1 text-[10px] font-semibold transition cursor-pointer ${
+                      config.roomDoorSide === side
+                        ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-white'
+                        : 'border-[var(--color-border)] bg-white/80 text-[var(--color-ink)] hover:bg-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5 rounded-xl border border-[var(--color-border)] bg-white/75 p-2">
+              {config.roomDoorSide !== 'none' && (
+                <label className="flex items-center gap-2 text-[11px] font-medium text-[var(--color-ink)] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={config.roomWithDoorFrame}
+                    onChange={(e) => onChangeConfig({ roomWithDoorFrame: e.target.checked })}
+                    className="accent-[var(--color-accent)] h-3.5 w-3.5 rounded"
+                  />
+                  <span>{t.builder.roomWithDoorFrame}</span>
+                </label>
+              )}
+              <label className="flex items-center gap-2 text-[11px] font-medium text-[var(--color-ink)] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={config.roomWithWindows}
+                  onChange={(e) => onChangeConfig({ roomWithWindows: e.target.checked })}
+                  className="accent-[var(--color-accent)] h-3.5 w-3.5 rounded"
+                />
+                <span>{t.builder.roomWithWindows}</span>
+              </label>
+              <label className="flex items-center gap-2 text-[11px] font-medium text-[var(--color-ink)] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={config.roomWithPrivateZone}
+                  onChange={(e) => onChangeConfig({ roomWithPrivateZone: e.target.checked })}
+                  className="accent-[var(--color-accent)] h-3.5 w-3.5 rounded"
+                />
+                <span>{t.builder.roomWithPrivateZone}</span>
+              </label>
+              <label className="flex items-center gap-2 text-[11px] font-semibold text-emerald-800 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={config.roomAutoMerge}
+                  onChange={(e) => onChangeConfig({ roomAutoMerge: e.target.checked })}
+                  className="accent-emerald-600 h-3.5 w-3.5 rounded"
+                />
+                <span>↔ {t.builder.roomAutoMerge}</span>
+              </label>
+              {config.roomWithPrivateZone && (
+                <input
+                  type="text"
+                  maxLength={28}
+                  value={config.roomName}
+                  onChange={(e) => onChangeConfig({ roomName: e.target.value })}
+                  placeholder={locale === 'fa' ? 'مثلاً کلاس ۱۰۱، دفتر مدیر...' : 'e.g. Room 101, Library...'}
+                  className="mt-1 w-full rounded-lg border border-[var(--color-border)] bg-white px-2 py-1 text-[11px] outline-none focus:border-[var(--color-accent)]"
+                />
+              )}
+            </div>
+
+            <div>
+              <div className="mb-1 text-[10.5px] font-semibold text-[var(--color-ink-muted)]">
+                {t.builder.wallMaterial}
+              </div>
+              <div className="grid grid-cols-2 gap-1">
+                {WALL_PRESETS.map((wp) => (
+                  <button
+                    key={wp.material}
+                    type="button"
+                    onClick={() => onChangeConfig({ wallMaterial: wp.material })}
+                    className={`flex items-center gap-1.5 rounded-lg border px-2 py-1.5 text-start text-[10.5px] transition cursor-pointer ${
+                      wp.material === 'brick' ? 'col-span-2' : ''
+                    } ${
+                      config.wallMaterial === wp.material
+                        ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/12 font-semibold'
+                        : 'border-[var(--color-border)] bg-white/80 hover:bg-white'
+                    }`}
+                  >
+                    <span
+                      className="h-4 w-4 shrink-0 rounded border border-black/15"
+                      style={
+                        wp.material === 'brick'
+                          ? {
+                              backgroundColor: wp.swatch,
+                              backgroundImage:
+                                'repeating-linear-gradient(0deg, transparent 0 3px, rgba(235,225,212,0.7) 3px 4px)',
+                            }
+                          : { backgroundColor: wp.swatch }
+                      }
+                    />
+                    <span className="truncate">{locale === 'fa' ? wp.nameFa : wp.nameEn}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Wall color & height for new rooms */}
+            <div className="space-y-1.5 rounded-xl border border-[var(--color-border)] bg-white/75 p-2">
+              <div className="flex items-center justify-between text-[10px] font-semibold text-[var(--color-ink-muted)]">
+                <span>{t.builder.wallHeightLabel}</span>
+                <span className="font-mono text-[var(--color-ink)]">{config.wallHeightM.toFixed(1)}m</span>
+              </div>
+              <div className="grid grid-cols-4 gap-1">
+                {WALL_HEIGHT_PRESETS.map((hp) => (
+                  <button
+                    key={hp.value}
+                    type="button"
+                    onClick={() => onChangeConfig({ wallHeightM: hp.value })}
+                    className={`rounded-lg border py-1 text-[9.5px] font-semibold tabular-nums cursor-pointer ${
+                      Math.abs(config.wallHeightM - hp.value) < 0.12
+                        ? 'border-[var(--color-ink)] bg-[var(--color-ink)] text-white'
+                        : 'border-[var(--color-border)] bg-white text-[var(--color-ink)]'
+                    }`}
+                  >
+                    {locale === 'fa' ? hp.labelFa : hp.labelEn}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center justify-between pt-0.5 text-[10px] font-semibold text-[var(--color-ink-muted)]">
+                <span>{t.builder.wallColorLabel}</span>
+                {config.wallColor && (
+                  <button
+                    type="button"
+                    onClick={() => onChangeConfig({ wallColor: '' })}
+                    className="text-[9.5px] text-[var(--color-accent)] hover:underline cursor-pointer"
+                  >
+                    {t.builder.wallColorAuto}
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {WALL_COLORS.map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    onClick={() => onChangeConfig({ wallColor: hex })}
+                    style={{ backgroundColor: hex }}
+                    className={`h-4.5 w-4.5 rounded-full border transition cursor-pointer ${
+                      config.wallColor === hex
+                        ? 'scale-110 border-[var(--color-ink)] ring-2 ring-[var(--color-accent)]'
+                        : 'border-black/20 hover:scale-105'
+                    }`}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-1 text-[10.5px] font-semibold text-[var(--color-ink-muted)]">
+                {t.builder.roomFloorLabel}
+              </div>
+              <div className="grid grid-cols-2 gap-1">
+                {FLOOR_PRESETS.slice(0, 8).map((fp, idx) => (
+                  <button
+                    key={`${fp.surface}-${idx}`}
+                    type="button"
+                    onClick={() => onChangeConfig({ floorPresetIdx: idx })}
+                    className={`flex items-center gap-1.5 rounded-lg border p-1 text-start text-[10.5px] transition cursor-pointer ${
+                      config.floorPresetIdx === idx
+                        ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/12 font-semibold'
+                        : 'border-[var(--color-border)] bg-white/80 hover:bg-white'
+                    }`}
+                  >
+                    <span
+                      className="h-4 w-4 shrink-0 rounded border border-black/15"
+                      style={{ background: `linear-gradient(135deg, ${fp.color} 55%, ${fp.accentColor} 55%)` }}
+                    />
+                    <span className="truncate">{locale === 'fa' ? fp.nameFa : fp.nameEn}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* WALL tool */}
+        {config.tool === 'wall' && (
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-semibold text-[var(--color-ink-muted)]">
+              {t.builder.wallMaterial}
+            </div>
+            <div className="grid grid-cols-1 gap-1.5">
+              {WALL_PRESETS.map((wp) => {
+                const active = config.wallMaterial === wp.material;
+                return (
+                  <button
+                    key={wp.material}
+                    type="button"
+                    onClick={() => onChangeConfig({ wallMaterial: wp.material })}
+                    className={`flex items-center gap-2.5 rounded-xl border p-2 text-start transition cursor-pointer ${
+                      active
+                        ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/10'
+                        : 'border-[var(--color-border)] bg-white/70 hover:bg-white'
+                    }`}
+                  >
+                    <span
+                      className="h-7 w-7 shrink-0 rounded-lg border border-black/15 shadow-inner"
+                      style={
+                        wp.material === 'brick'
+                          ? {
+                              backgroundColor: wp.swatch,
+                              backgroundImage:
+                                'repeating-linear-gradient(0deg, transparent 0 5px, rgba(235,225,212,0.72) 5px 6.5px), repeating-linear-gradient(90deg, transparent 0 11px, rgba(235,225,212,0.5) 11px 12.5px)',
+                            }
+                          : { backgroundColor: wp.swatch }
+                      }
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold text-[var(--color-ink)]">
+                        {locale === 'fa' ? wp.nameFa : wp.nameEn}
+                      </div>
+                      <div className="text-[10.5px] text-[var(--color-ink-muted)]">
+                        {locale === 'fa' ? wp.descFa : wp.descEn}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+            {config.wallMaterial === 'glass' && (
+              <label className="flex items-center gap-2 rounded-xl border border-[var(--color-border)] bg-white/85 px-2.5 py-2 text-[11px] font-medium text-[var(--color-ink)] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={config.wallFramedWindow}
+                  onChange={(e) => onChangeConfig({ wallFramedWindow: e.target.checked })}
+                  className="accent-[var(--color-accent)] h-3.5 w-3.5 rounded"
+                />
+                <span>{t.builder.framedWindowLabel}</span>
+              </label>
+            )}
+            {/* Wall height & color customization */}
+            <div className="space-y-1.5 rounded-xl border border-[var(--color-border)] bg-white/80 p-2">
+              <div className="flex items-center justify-between text-[10.5px] font-semibold text-[var(--color-ink-muted)]">
+                <span>{t.builder.wallHeightLabel}</span>
+                <span className="font-mono font-bold text-[var(--color-ink)]">
+                  {config.wallHeightM.toFixed(1)}m
+                </span>
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeConfig({
+                      wallHeightM: Math.max(0.8, Number((config.wallHeightM - 0.3).toFixed(2))),
+                    })
+                  }
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-[var(--color-border)] bg-white hover:bg-black/5 cursor-pointer"
+                >
+                  <Minus className="h-3 w-3" />
+                </button>
+                <div className="grid flex-1 grid-cols-4 gap-1">
+                  {WALL_HEIGHT_PRESETS.map((hp) => (
+                    <button
+                      key={hp.value}
+                      type="button"
+                      onClick={() => onChangeConfig({ wallHeightM: hp.value })}
+                      className={`rounded-lg border py-1 text-[9.5px] font-semibold tabular-nums cursor-pointer ${
+                        Math.abs(config.wallHeightM - hp.value) < 0.12
+                          ? 'border-[var(--color-ink)] bg-[var(--color-ink)] text-white'
+                          : 'border-[var(--color-border)] bg-white text-[var(--color-ink)]'
+                      }`}
+                    >
+                      {hp.value.toFixed(1)}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeConfig({
+                      wallHeightM: Math.min(6.5, Number((config.wallHeightM + 0.3).toFixed(2))),
+                    })
+                  }
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-[var(--color-border)] bg-white hover:bg-black/5 cursor-pointer"
+                >
+                  <Plus className="h-3 w-3" />
+                </button>
+              </div>
+              <div className="flex items-center justify-between pt-0.5 text-[10.5px] font-semibold text-[var(--color-ink-muted)]">
+                <span>{t.builder.wallColorLabel}</span>
+                {config.wallColor && (
+                  <button
+                    type="button"
+                    onClick={() => onChangeConfig({ wallColor: '' })}
+                    className="text-[10px] text-[var(--color-accent)] hover:underline cursor-pointer"
+                  >
+                    {t.builder.wallColorAuto}
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {WALL_COLORS.map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    onClick={() => onChangeConfig({ wallColor: hex })}
+                    style={{ backgroundColor: hex }}
+                    className={`h-5 w-5 rounded-full border transition cursor-pointer ${
+                      config.wallColor === hex
+                        ? 'scale-110 border-[var(--color-ink)] ring-2 ring-[var(--color-accent)]'
+                        : 'border-black/20 hover:scale-105'
+                    }`}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5 rounded-xl border border-[var(--color-border)] bg-white/75 p-2">
+              <label className="flex items-center gap-2 text-[11px] font-medium text-[var(--color-ink)] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={config.wallAngleSnap}
+                  onChange={(e) => onChangeConfig({ wallAngleSnap: e.target.checked })}
+                  className="accent-[var(--color-accent)] h-3.5 w-3.5 rounded"
+                />
+                <span>{t.builder.wallAngleSnapLabel}</span>
+              </label>
+              <label className="flex items-center gap-2 text-[11px] font-medium text-[var(--color-ink)] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={config.wallChain}
+                  onChange={(e) => onChangeConfig({ wallChain: e.target.checked })}
+                  className="accent-[var(--color-accent)] h-3.5 w-3.5 rounded"
+                />
+                <span>{t.builder.wallChainLabel}</span>
+              </label>
+            </div>
+          </div>
+        )}
+
+        {/* ERASE tool — Layer filter pills */}
+        {config.tool === 'erase' && (
+          <div className="space-y-2 rounded-xl border border-red-200 bg-red-50/75 p-2.5">
+            <div className="text-[10.5px] font-semibold text-red-900">
+              {t.builder.eraseFilterLabel}
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              {(
+                [
+                  ['all', t.builder.eraseAll],
+                  ['wall', t.builder.toolWall],
+                  ['furniture', t.builder.toolFurniture],
+                  ['seat', t.builder.toolSeat],
+                  ['floor', t.builder.toolFloor],
+                  ['zone', t.builder.toolZone],
+                ] as const
+              ).map(([fId, label]) => {
+                const active = config.eraseFilter === fId;
+                return (
+                  <button
+                    key={fId}
+                    type="button"
+                    onClick={() => onChangeConfig({ eraseFilter: fId })}
+                    className={`rounded-lg border py-1.5 text-[10.5px] font-semibold transition cursor-pointer ${
+                      active
+                        ? 'border-red-600 bg-red-600 text-white shadow-xs'
+                        : 'border-red-200/80 bg-white/90 text-red-950 hover:bg-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* FURNITURE tool */}
+        {config.tool === 'furniture' && (
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-3 gap-1 rounded-xl bg-black/5 p-1">
+              {(
+                [
+                  ['arch', t.builder.catArch],
+                  ['school', t.builder.catSchool],
+                  ['tables', t.builder.catTables],
+                  ['seating', t.builder.catSeating],
+                  ['nature', t.builder.catNature],
+                  ['decor', t.builder.catDecor],
+                ] as const
+              ).map(([cat, label]) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setFurnCat(cat)}
+                  className={`rounded-lg py-1 text-[10px] font-semibold transition cursor-pointer ${
+                    furnCat === cat
+                      ? 'bg-white text-[var(--color-ink)] shadow-xs'
+                      : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {furnCat === 'school' && (
+              <label className="flex items-center gap-2 rounded-xl border border-[var(--color-border)] bg-white/80 px-2.5 py-1.5 text-[11px] font-medium text-[var(--color-ink)] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={config.autoSeats}
+                  onChange={(e) => onChangeConfig({ autoSeats: e.target.checked })}
+                  className="accent-[var(--color-accent)] h-3.5 w-3.5 rounded"
+                />
+                <span>{t.builder.autoSeatsLabel}</span>
+              </label>
+            )}
+
+            <div className="grid grid-cols-2 gap-1.5">
+              {filteredFurniture.map((preset) => {
+                const active = config.furnitureKind === preset.kind;
+                return (
+                  <button
+                    key={preset.kind}
+                    type="button"
+                    onClick={() =>
+                      onChangeConfig({
+                        furnitureKind: preset.kind,
+                        color: preset.defaultColor,
+                      })
+                    }
+                    className={`flex items-center gap-2 rounded-xl border px-2 py-2 text-start transition cursor-pointer ${
+                      active
+                        ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/12 font-semibold text-[var(--color-ink)]'
+                        : 'border-[var(--color-border)] bg-white/75 text-[var(--color-ink)] hover:bg-white'
+                    }`}
+                  >
+                    <span className="text-base leading-none">{preset.icon}</span>
+                    <span className="truncate text-[10.5px]">
+                      {locale === 'fa' ? preset.nameFa : preset.nameEn}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {(config.furnitureKind === 'doorway' || config.furnitureKind === 'double_door') && (
+              <div className="rounded-xl border border-[#4a7c59]/30 bg-[#4a7c59]/10 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-[#2d5239]">
+                🚪 {t.builder.doorAutoCutTip}
+              </div>
+            )}
+
+            {config.furnitureKind === 'window_frame' && (
+              <div className="rounded-xl border border-[#3b6e8c]/30 bg-[#3b6e8c]/10 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-[#214559]">
+                🪟 {t.builder.windowAutoCutTip}
+              </div>
+            )}
+
+            {(config.furnitureKind === 'stairs' ||
+              config.furnitureKind === 'step_stairs' ||
+              config.furnitureKind === 'platform') && (
+              <div className="rounded-xl border border-[#b68a5c]/35 bg-[#f7efe3] px-2.5 py-1.5 text-[10.5px] leading-relaxed text-[#5e4228]">
+                🪜 {t.builder.stairsWalkTip}
+              </div>
+            )}
+
+            {config.furnitureKind === 'tall_stairs' && (
+              <div className="rounded-xl border border-[#d97757]/35 bg-[#fdf2ec] px-2.5 py-1.5 text-[10.5px] leading-relaxed text-[#70331e]">
+                🏗️ {t.builder.tallStairsTip}
+              </div>
+            )}
+
+            {(config.furnitureKind === 'roof_slab' || config.furnitureKind === 'canopy') && (
+              <div className="rounded-xl border border-[#475569]/25 bg-[#f1f5f9] px-2.5 py-1.5 text-[10.5px] leading-relaxed text-[#334155]">
+                🏠 {t.builder.roofCanopyTip}
+              </div>
+            )}
+
+            {config.furnitureKind === 'chalkboard' && (
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    ['#264E3B', t.builder.boardGreen],
+                    ['#F5F3EE', t.builder.boardWhite],
+                    ['#1E242B', t.builder.boardSmart],
+                  ] as const
+                ).map(([hex, label]) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    onClick={() => onChangeConfig({ color: hex })}
+                    className={`flex items-center justify-center gap-1 rounded-lg border py-1 text-[10px] font-semibold cursor-pointer transition ${
+                      config.color === hex
+                        ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/12 text-[var(--color-ink)]'
+                        : 'border-[var(--color-border)] bg-white/80 text-[var(--color-ink-muted)]'
+                    }`}
+                  >
+                    <span className="h-3 w-3 rounded-sm border border-black/20" style={{ backgroundColor: hex }} />
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div>
+              <div className="mb-1.5 text-[10.5px] font-medium text-[var(--color-ink-muted)]">
+                {t.builder.colorLabel}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {BUILDER_COLORS.map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    onClick={() => onChangeConfig({ color: hex })}
+                    style={{ backgroundColor: hex }}
+                    className={`h-5 w-5 rounded-full border transition cursor-pointer ${
+                      config.color === hex
+                        ? 'scale-110 border-[var(--color-ink)] ring-2 ring-[var(--color-accent)]'
+                        : 'border-black/20 hover:scale-105'
+                    }`}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* SEAT tool */}
+        {config.tool === 'seat' && (
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  ['office', t.builder.seatOffice, '💺'],
+                  ['wood', t.builder.seatWood, '🪑'],
+                  ['stool', t.builder.seatStool, '⭕'],
+                ] as const
+              ).map(([st, label, icon]) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => onChangeConfig({ seatStyle: st })}
+                  className={`flex flex-col items-center gap-1 rounded-xl border p-2 text-[10.5px] font-semibold transition ${
+                    config.seatStyle === st
+                      ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/12 text-[var(--color-ink)]'
+                      : 'border-[var(--color-border)] bg-white/75 text-[var(--color-ink-muted)] hover:bg-white'
+                  }`}
+                >
+                  <span className="text-base">{icon}</span>
+                  <span className="truncate">{label}</span>
+                </button>
+              ))}
+            </div>
+            <div>
+              <div className="mb-1.5 text-[10.5px] font-medium text-[var(--color-ink-muted)]">
+                {t.builder.colorLabel}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {BUILDER_COLORS.map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    onClick={() => onChangeConfig({ color: hex })}
+                    style={{ backgroundColor: hex }}
+                    className={`h-5 w-5 rounded-full border transition cursor-pointer ${
+                      config.color === hex
+                        ? 'scale-110 border-[var(--color-ink)] ring-2 ring-[var(--color-accent)]'
+                        : 'border-black/20 hover:scale-105'
+                    }`}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ZONE tool */}
+        {config.tool === 'zone' && (
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-1 gap-1.5">
+              <button
+                type="button"
+                onClick={() => onChangeConfig({ zoneKind: 'private', zoneStyleIdx: 0 })}
+                className={`rounded-xl border px-3 py-2 text-start font-semibold transition ${
+                  config.zoneKind === 'private'
+                    ? 'border-[var(--color-sage)] bg-[var(--color-sage)]/12 text-[var(--color-ink)]'
+                    : 'border-[var(--color-border)] bg-white/75 text-[var(--color-ink-muted)]'
+                }`}
+              >
+                🔒 {t.builder.zoneKindPrivate}
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeConfig({ zoneKind: 'stage', zoneStyleIdx: 0 })}
+                className={`rounded-xl border px-3 py-2 text-start font-semibold transition ${
+                  config.zoneKind === 'stage'
+                    ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/12 text-[var(--color-ink)]'
+                    : 'border-[var(--color-border)] bg-white/75 text-[var(--color-ink-muted)]'
+                }`}
+              >
+                🎙️ {t.builder.zoneKindStage}
+              </button>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[10.5px] font-medium text-[var(--color-ink-muted)]">
+                {t.builder.zoneNameLabel}
+              </label>
+              <input
+                type="text"
+                maxLength={28}
+                value={config.zoneName}
+                onChange={(e) => onChangeConfig({ zoneName: e.target.value })}
+                placeholder={t.builder.zoneNamePlaceholder}
+                className="w-full rounded-xl border border-[var(--color-border)] bg-white/90 px-2.5 py-1.5 text-xs text-[var(--color-ink)] outline-none focus:border-[var(--color-accent)]"
+              />
+            </div>
+
+            {config.zoneKind === 'private' && (
+              <div className="flex items-center gap-1.5">
+                {ZONE_STYLE_PRESETS.private.map((st, idx) => (
+                  <button
+                    key={st.swatch}
+                    type="button"
+                    onClick={() => onChangeConfig({ zoneStyleIdx: idx })}
+                    style={{ backgroundColor: st.swatch }}
+                    className={`h-6 w-6 rounded-full border transition ${
+                      config.zoneStyleIdx === idx
+                        ? 'scale-110 border-[var(--color-ink)] ring-2 ring-[var(--color-accent)]'
+                        : 'border-black/20'
+                    }`}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* FLOOR tool */}
+        {config.tool === 'floor' && (
+          <div className="grid grid-cols-2 gap-1.5">
+            {FLOOR_PRESETS.map((fp, idx) => {
+              const active = config.floorPresetIdx === idx;
+              return (
+                <button
+                  key={`${fp.surface}-${idx}`}
+                  type="button"
+                  onClick={() => onChangeConfig({ floorPresetIdx: idx })}
+                  className={`flex items-center gap-2 rounded-xl border p-1.5 text-start transition ${
+                    active
+                      ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/10 font-semibold'
+                      : 'border-[var(--color-border)] bg-white/75 hover:bg-white'
+                  }`}
+                >
+                  <span
+                    className="h-6 w-6 shrink-0 rounded-lg border border-black/15"
+                    style={{
+                      background: `linear-gradient(135deg, ${fp.color} 55%, ${fp.accentColor} 55%)`,
+                    }}
+                  />
+                  <span className="truncate text-[11px] text-[var(--color-ink)]">
+                    {locale === 'fa' ? fp.nameFa : fp.nameEn}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Lighting Mood switcher */}
+        <div className="border-t border-[var(--color-border)] pt-2.5">
+          <div className="mb-1.5 text-[10.5px] font-semibold text-[var(--color-ink-muted)]">
+            {t.builder.lightingLabel}
+          </div>
+          <div className="grid grid-cols-3 gap-1">
+            {(
+              [
+                ['day', t.builder.lightDay, <Sun key="d" className="h-3.5 w-3.5" />],
+                ['sunset', t.builder.lightSunset, <Sunrise key="s" className="h-3.5 w-3.5" />],
+                ['night', t.builder.lightNight, <Moon key="n" className="h-3.5 w-3.5" />],
+              ] as const
+            ).map(([m, label, icon]) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => onChangeLighting(m)}
+                className={`flex items-center justify-center gap-1 rounded-xl border py-1.5 text-[10.5px] font-semibold transition ${
+                  lighting === m
+                    ? 'border-[var(--color-ink)] bg-[var(--color-ink)] text-white'
+                    : 'border-[var(--color-border)] bg-white/75 text-[var(--color-ink)] hover:bg-white'
+                }`}
+              >
+                {icon}
+                <span className="truncate">{label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Always-visible Prominent Map Download & Reload Card */}
+        <div className="border-t border-[var(--color-border)] pt-2.5 space-y-1.5">
+          <input
+            type="text"
+            maxLength={36}
+            value={mapTitle}
+            onChange={(e) => onChangeMapTitle(e.target.value)}
+            placeholder={t.builder.mapTitlePlaceholder}
+            className="w-full rounded-xl border border-[var(--color-border)] bg-white/90 px-2.5 py-1.5 text-[11px] font-medium text-[var(--color-ink)] outline-none focus:border-[var(--color-accent)]"
+          />
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={onExportJson}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1c1917] py-2 text-[11px] font-bold text-white shadow-xs hover:bg-[#2f2a27] cursor-pointer transition"
+            >
+              <Download className="h-3.5 w-3.5 text-[#f0a583]" />
+              <span className="truncate">{t.builder.downloadMapBtn}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--color-ink)]/20 bg-white/90 py-2 text-[11px] font-bold text-[var(--color-ink)] hover:border-[var(--color-accent)] hover:bg-white cursor-pointer transition"
+            >
+              <Upload className="h-3.5 w-3.5 text-[var(--color-accent)]" />
+              <span className="truncate">{t.builder.loadMapFileBtn}</span>
+            </button>
+          </div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="application/json,.json,.openfloor.json"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (!file) return;
+              file.text().then((txt) => onImportJson(txt, file.name)).catch(() => {});
+              e.target.value = '';
+            }}
+          />
+        </div>
+
+        {/* Collapsible Save / Load / Templates */}
+        <div className="border-t border-[var(--color-border)] pt-2">
+          <button
+            type="button"
+            onClick={() => setWorldsOpen((v) => !v)}
+            className="flex w-full items-center justify-between rounded-xl px-1.5 py-1 text-[11px] font-semibold text-[var(--color-ink)] hover:bg-black/5"
+          >
+            <span className="flex items-center gap-1.5">
+              <FolderOpen className="h-3.5 w-3.5 text-[var(--color-accent)]" />
+              {t.builder.worldSection}
+            </span>
+            {worldsOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+          </button>
+
+          {worldsOpen && (
+            <div className="mt-2 space-y-2.5">
+              {/* Starter templates */}
+              <div>
+                <div className="mb-1 text-[10px] text-[var(--color-ink-muted)]">
+                  {t.builder.starterTemplate}
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  {(['classroom', 'studio', 'garden', 'blank'] as const).map((id) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => onLoadTemplate(id)}
+                      className={`rounded-lg border px-1.5 py-1 text-[10.5px] font-medium transition cursor-pointer truncate ${
+                        baseMapId === id
+                          ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/12 text-[var(--color-ink)]'
+                          : 'border-[var(--color-border)] bg-white/75 text-[var(--color-ink-muted)] hover:bg-white'
+                      }`}
+                    >
+                      {t.maps[id].name}
+                    </button>
+                  ))}
+                </div>
+                <div className="mt-1.5 grid grid-cols-1 gap-1">
+                  <button
+                    type="button"
+                    onClick={onClearInterior}
+                    className="flex w-full items-center justify-center gap-1 rounded-lg border border-amber-200 bg-amber-50/80 py-1 text-[10.5px] font-medium text-amber-800 hover:bg-amber-100 cursor-pointer"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    {t.builder.clearRoom}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onClearAllZero}
+                    className="flex w-full items-center justify-center gap-1 rounded-lg border border-red-200 bg-red-50/80 py-1 text-[10.5px] font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    {t.builder.clearAllZero}
+                  </button>
+                </div>
+              </div>
+
+              {/* Save locally */}
+              <div className="flex gap-1">
+                <input
+                  type="text"
+                  maxLength={32}
+                  value={worldName}
+                  onChange={(e) => setWorldName(e.target.value)}
+                  placeholder={t.builder.worldNamePlaceholder}
+                  className="min-w-0 flex-1 rounded-lg border border-[var(--color-border)] bg-white/90 px-2 py-1 text-[11px] outline-none focus:border-[var(--color-accent)]"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSaveWorld(
+                      worldName.trim() || (locale === 'fa' ? 'محیط سفارشی من' : 'My Custom Space'),
+                    );
+                    setWorldName('');
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--color-ink)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90"
+                >
+                  <Save className="h-3 w-3" />
+                  <span>{t.builder.saveLocal}</span>
+                </button>
+              </div>
+
+              {/* Saved list */}
+              {savedWorlds.length > 0 ? (
+                <div className="max-h-32 space-y-1 overflow-y-auto">
+                  {savedWorlds.map((entry) => (
+                    <div
+                      key={entry.id}
+                      className="flex items-center justify-between gap-1 rounded-lg border border-[var(--color-border)] bg-white/80 px-2 py-1"
+                    >
+                      <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-[var(--color-ink)]">
+                        {entry.title}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onLoadSavedWorld(entry)}
+                        className="rounded-md bg-[var(--color-accent)]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--color-accent)] hover:bg-[var(--color-accent)]/25"
+                      >
+                        {t.builder.loadBtn}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteSavedWorld(entry.id)}
+                        className="rounded-md p-0.5 text-[var(--color-ink-muted)] hover:text-red-600"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[10px] text-[var(--color-ink-muted)]">{t.builder.noSavedWorlds}</p>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Footer live element counts + sync note */}
+      <div className="border-t border-[var(--color-border)] bg-black/[0.025] px-3 py-1.5 flex items-center justify-between gap-2 text-[10px] text-[var(--color-ink-muted)]">
+        <span className="truncate">{t.builder.liveSyncNote}</span>
+        <span className="shrink-0 font-mono tabular-nums text-[9.5px]">
+          {mapStats.walls}W · {mapStats.furniture}F · {mapStats.seats}S
+        </span>
+      </div>
+    </aside>
+  );
+};

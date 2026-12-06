@@ -1,0 +1,4839 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Crosshair,
+  Eye,
+  Footprints,
+  Headphones,
+  Minus,
+  Orbit,
+  Plus,
+  RotateCcw,
+  RotateCw,
+  Volume2,
+  X,
+} from 'lucide-react';
+import {
+  QUICK_REACTIONS,
+  type ChatMessage,
+  type ChatScope,
+  type ClientMessage,
+  type CustomMapPatch,
+  type LightingMood,
+  type MapId,
+  type ReactionEvent,
+  type ServerMessage,
+  type UserStatus,
+} from '../../shared/protocol';
+import {
+  applyCustomMapPatch,
+  buildMapFileName,
+  cloneMap,
+  createScratchMap,
+  deleteSavedWorld,
+  getMap,
+  listSavedWorlds,
+  parseMapFile,
+  saveWorldLocally,
+  serializeMapFile,
+  toCustomMapPatch,
+  type SavedLocalWorld,
+  type ScratchMapOptions,
+} from '../maps';
+import type { FurnitureItem, MapDefinition, MapZone, SeatPoint, WallMaterial } from '../maps/types';
+import {
+  computeAcousticLink,
+  findZoneAt,
+  getFloorElevation,
+  getMapPxPerMeter,
+  getZoneById,
+  isCircularFurniture,
+  lerpAngle,
+  LEVEL_HEIGHT_M,
+  pickSafeSpawn,
+  PX_PER_METER,
+  resolveCollisions,
+} from '../engine/geometry';
+import { NavGrid, type Waypoint } from '../engine/pathfinding';
+import { SpatialAudioEngine } from '../engine/spatialAudio';
+import { DemoAudioController } from '../engine/demoAudio';
+import { WebRTCMesh, type RemoteMediaBundle } from '../engine/webrtc';
+import {
+  FloorRenderer,
+  type RenderDemoSource,
+  type RenderPeer,
+} from '../engine/canvasRenderer';
+import {
+  isWebGLAvailable,
+  World3DEngine,
+  type BuilderPreview3D,
+  type Camera3DState,
+  type CameraMode,
+} from '../engine/world3d';
+import {
+  buildAutoSeatsForFurniture,
+  buildRoomElements,
+  captureRoomResizeSnapshot,
+  computeResizedRect,
+  computeResizedRoomFromSnapshot,
+  describeHitTarget,
+  FLOOR_PRESETS,
+  FURNITURE_CATALOG,
+  getRoomCornerPos,
+  hitTestMapElement,
+  hitTestRoomCorner2D,
+  makeId,
+  mergeRoomWalls,
+  resolveResizableBounds,
+  snapCoord,
+  snapOpeningToWall,
+  snapPointToWallLines,
+  snapToWallAnchor,
+  splitWallsForDoorway,
+  splitWallsForWindow,
+  WALL_PRESETS,
+  ZONE_STYLE_PRESETS,
+  type EraseFilter,
+  type HitTarget,
+  type OpenedWallHighlight,
+  type RectCorner,
+  type RoomRect,
+  type RoomResizeSnapshot,
+} from '../engine/builderCatalog';
+import type { Locale, Translations } from '../i18n/translations';
+import type { JoinConfig } from './Lobby';
+import { TopBar } from './TopBar';
+import { BottomDock } from './BottomDock';
+import { VideoStage, type ScreenShareItem, type VideoTileItem } from './VideoStage';
+import { SidePanel, type DemoListItem, type PeerListItem } from './SidePanel';
+import { SettingsModal, type SpaceSettings } from './SettingsModal';
+import { MiniMap } from './MiniMap';
+import { TouchJoystick } from './TouchJoystick';
+import { WorldBuilderPanel, type BuilderConfig } from './WorldBuilderPanel';
+import { ScratchMapModal } from './ScratchMapModal';
+
+interface SpaceViewProps {
+  config: JoinConfig;
+  locale: Locale;
+  t: Translations;
+  audioEngine: SpatialAudioEngine;
+  onToggleLocale: () => void;
+  onLeave: () => void;
+}
+
+interface ToastItem {
+  id: string;
+  text: string;
+  action?: { label: string; onClick: () => void };
+}
+
+interface HudSnapshot {
+  selfX: number;
+  selfY: number;
+  zoneId: string | null;
+  micLevel: number;
+  canSit: boolean;
+  isSitting: boolean;
+  peerItems: PeerListItem[];
+  demoItems: DemoListItem[];
+  miniPeers: Array<{ id: string; x: number; y: number; color: string; speaking: boolean }>;
+  videoTiles: VideoTileItem[];
+  screenShare: ScreenShareItem | null;
+  audioSuspended: boolean;
+}
+
+const DEFAULT_SETTINGS: SpaceSettings = {
+  masterVolume: 0.9,
+  hearingRadius: 660,
+  headTracked: false,
+  wallOcclusion: true,
+  showHearingRing: true,
+  showAcousticRays: true,
+  showMiniMap: true,
+  selectedMicId: '',
+};
+
+export const SpaceView: React.FC<SpaceViewProps> = ({
+  config,
+  locale,
+  t,
+  audioEngine,
+  onToggleLocale,
+  onLeave,
+}) => {
+  const [roomId, setRoomId] = useState(config.roomId);
+  const [map, setMap] = useState<MapDefinition>(() => {
+    if (config.initialScratch) return createScratchMap(config.initialScratch);
+    if (config.initialCustomPatch) return applyCustomMapPatch(config.initialCustomPatch);
+    return cloneMap(getMap(config.mapId));
+  });
+  const pendingInitialPatchRef = useRef<boolean>(
+    Boolean(config.initialScratch || config.initialCustomPatch),
+  );
+  const [mapVersion, setMapVersion] = useState(1);
+  const mapId: MapId = map.id;
+  const [connectionStatus, setConnectionStatus] = useState<'connected' | 'reconnecting' | 'offline'>('reconnecting');
+  const [hasTurn, setHasTurn] = useState(false);
+
+  // 3D world & camera state (with graceful WebGL -> 2D fallback)
+  const [webglSupported, setWebglSupported] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? isWebGLAvailable() : false,
+  );
+  const [is3D, setIs3D] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? isWebGLAvailable() : false,
+  );
+  const startsBuilding = Boolean(config.startInBuildMode || config.mapId === 'blank');
+  const [cameraMode, setCameraMode] = useState<CameraMode>(() =>
+    startsBuilding ? 'orbit' : 'first_person',
+  );
+  const [pointerLocked, setPointerLocked] = useState(false);
+  // Return to immersive 1st-person when exiting build mode so user can walk their new school!
+  const preBuildCamModeRef = useRef<CameraMode>('first_person');
+
+  // Interactive 3D World Builder state (auto-opens on 'blank' / Build-from-Scratch!)
+  const [buildMode, setBuildMode] = useState<boolean>(() => startsBuilding);
+  const [scratchModalOpen, setScratchModalOpen] = useState(false);
+  const [builderCfg, setBuilderCfg] = useState<BuilderConfig>({
+    tool: startsBuilding ? 'room' : 'furniture',
+    buildLevel: 0,
+    showUpperFloor: true,
+    wallMaterial: 'solid',
+    wallColor: '',
+    wallHeightM: 2.92,
+    wallFramedWindow: true,
+    wallAngleSnap: true,
+    wallChain: false,
+    furnitureKind: 'doorway',
+    color: '#8A6340',
+    rotationRad: 0,
+    seatStyle: 'wood',
+    zoneKind: 'private',
+    zoneName: '',
+    zoneStyleIdx: 0,
+    floorPresetIdx: 0,
+    roomDoorSide: 'south',
+    roomWithDoorFrame: true,
+    roomWithWindows: true,
+    roomWithPrivateZone: false,
+    roomAutoMerge: true,
+    roomName: '',
+    snapGrid: true,
+    snapStep: 32,
+    autoSeats: true,
+    eraseFilter: 'all',
+  });
+  const [mapTitle, setMapTitle] = useState<string>(
+    () => config.initialMapTitle || config.initialScratch?.title || '',
+  );
+  const [onFloor2, setOnFloor2] = useState(false);
+  const [selectedTarget, setSelectedTarget] = useState<HitTarget | null>(null);
+  const [eraseHoverLabel, setEraseHoverLabel] = useState<string | null>(null);
+  const [cornerCursor, setCornerCursor] = useState<'nwse-resize' | 'nesw-resize' | 'grabbing' | null>(null);
+  const [roomActionHint, setRoomActionHint] = useState<{ label: string; tone: 'orange' | 'emerald' } | null>(null);
+  const [isTopDown, setIsTopDown] = useState(false);
+  const [undoCount, setUndoCount] = useState(0);
+  const [redoCount, setRedoCount] = useState(0);
+  const [savedWorlds, setSavedWorlds] = useState<SavedLocalWorld[]>(() => listSavedWorlds());
+
+  const [selfId, setSelfId] = useState('self');
+  const [micOn, setMicOn] = useState(config.micOn);
+  const [pttActive, setPttActive] = useState(false);
+  const [camOn, setCamOn] = useState(config.camOn);
+  const [screenOn, setScreenOn] = useState(false);
+  const [handRaised, setHandRaised] = useState(false);
+  const [status, setStatus] = useState<UserStatus>('available');
+  const [demoEnabled, setDemoEnabled] = useState(config.demoEnabled);
+  const [showDemoTip, setShowDemoTip] = useState(config.demoEnabled);
+
+  const [panelTab, setPanelTab] = useState<'people' | 'chat' | null>(null);
+  const [unreadChat, setUnreadChat] = useState(0);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [chatScope, setChatScope] = useState<ChatScope>('nearby');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settings, setSettings] = useState<SpaceSettings>(DEFAULT_SETTINGS);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [hud, setHud] = useState<HudSnapshot>({
+    selfX: 1012,
+    selfY: 556,
+    zoneId: null,
+    micLevel: 0,
+    canSit: false,
+    isSitting: false,
+    peerItems: [],
+    demoItems: [],
+    miniPeers: [],
+    videoTiles: [],
+    screenShare: null,
+    audioSuspended: false,
+  });
+
+  // Mutable simulation refs (keeps 60fps loop silky with zero React churn)
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const chatInputRef = useRef<HTMLInputElement | null>(null);
+  const rendererRef = useRef<FloorRenderer | null>(null);
+  const world3dRef = useRef<World3DEngine | null>(null);
+  const demoCtrlRef = useRef<DemoAudioController | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const meshRef = useRef<WebRTCMesh | null>(null);
+
+  const mapRef = useRef<MapDefinition>(map);
+  mapRef.current = map;
+  const mapVersionRef = useRef(mapVersion);
+  mapVersionRef.current = mapVersion;
+
+  const is3DRef = useRef(is3D);
+  is3DRef.current = is3D;
+  const buildModeRef = useRef(buildMode);
+  buildModeRef.current = buildMode;
+  const builderCfgRef = useRef(builderCfg);
+  builderCfgRef.current = builderCfg;
+  const selectedTargetRef = useRef<HitTarget | null>(selectedTarget);
+  selectedTargetRef.current = selectedTarget;
+  const eraseHoverRef = useRef<HitTarget | null>(null);
+  const hoveredCornerRef = useRef<RectCorner | null>(null);
+  const activeResizeCornerRef = useRef<RectCorner | null>(null);
+  const resizeOpenHighlightsRef = useRef<OpenedWallHighlight[]>([]);
+  const builderPreviewRef = useRef<BuilderPreview3D>({ kind: 'none' });
+  const undoStackRef = useRef<CustomMapPatch[]>([]);
+  const redoStackRef = useRef<CustomMapPatch[]>([]);
+  const mapSyncTimerRef = useRef<number | null>(null);
+
+  const navGridRef = useRef<NavGrid | null>(null);
+  const wallChainAnchorRef = useRef<{ x: number; y: number } | null>(null);
+  useEffect(() => {
+    // Lazy-rebuild NavGrid only on click-to-walk so placing/erasing walls & props stays instant
+    navGridRef.current = null;
+    rendererRef.current?.invalidateCache();
+  }, [map, mapVersion]);
+
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
+  const tRef = useRef(t);
+  tRef.current = t;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const demoEnabledRef = useRef(demoEnabled);
+  demoEnabledRef.current = demoEnabled;
+  const panelTabRef = useRef(panelTab);
+  panelTabRef.current = panelTab;
+
+  const initialSpawn = useMemo(() => pickSafeSpawn(getMap(config.mapId)), [config.mapId]);
+
+  const getDefaultYaw = (m: MapDefinition | MapId) => {
+    const id = typeof m === 'string' ? m : m.id;
+    // In classroom, spawn facing East-Northeast toward raised teacher step, curved desk, board & Window 2
+    return id === 'classroom' ? Math.PI * 0.36 : 0;
+  };
+
+  const initialYaw = getDefaultYaw(config.mapId);
+
+  const selfRef = useRef<RenderPeer>({
+    id: 'self',
+    name: config.name,
+    color: config.color,
+    emoji: config.emoji,
+    x: initialSpawn.x,
+    y: initialSpawn.y,
+    renderX: initialSpawn.x,
+    renderY: initialSpawn.y,
+    facing: initialYaw - Math.PI / 2,
+    renderFacing: initialYaw - Math.PI / 2,
+    zoneId: null,
+    status: 'available',
+    micOn: config.micOn,
+    camOn: config.camOn,
+    screenOn: false,
+    speaking: false,
+    handRaised: false,
+    sittingSeatId: null,
+    audioLevel: 0,
+    videoEl: null,
+  });
+
+  const peersRef = useRef<Map<string, RenderPeer>>(new Map());
+  const remoteMediaRef = useRef<Map<string, RemoteMediaBundle>>(new Map());
+  const remoteVideoElsRef = useRef<Map<string, HTMLVideoElement>>(new Map());
+  const activeDesiredPeersRef = useRef<Set<string>>(new Set());
+
+  const localAudioTrackRef = useRef<MediaStreamTrack | null>(null);
+  const localCamTrackRef = useRef<MediaStreamTrack | null>(null);
+  const localScreenTrackRef = useRef<MediaStreamTrack | null>(null);
+  const localCamStreamRef = useRef<MediaStream | null>(null);
+  const localScreenStreamRef = useRef<MediaStream | null>(null);
+  const localVideoElRef = useRef<HTMLVideoElement | null>(null);
+
+  const micOnRef = useRef(config.micOn);
+  const pttRef = useRef(false);
+  const camOnRef = useRef(config.camOn);
+  const screenOnRef = useRef(false);
+  const lastZoneIdRef = useRef<string | null>(null);
+  const selfElevRef = useRef<number>(0);
+  const mapTitleRef = useRef<string>(mapTitle);
+  mapTitleRef.current = mapTitle;
+
+  const keysRef = useRef<Set<string>>(new Set());
+  const joyVecRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const pathRef = useRef<Waypoint[]>([]);
+  const pendingSeatRef = useRef<SeatPoint | null>(null);
+  const nearestSeatRef = useRef<SeatPoint | null>(null);
+  const clickRippleRef = useRef<{ x: number; y: number; startedAt: number } | null>(null);
+  const reactionsRef = useRef<ReactionEvent[]>([]);
+  const hoveredPeerRef = useRef<string | null>(null);
+
+  const cameraRef = useRef({
+    x: initialSpawn.x,
+    y: initialSpawn.y,
+    zoom: typeof window !== 'undefined' && window.innerWidth < 640 ? 0.72 : 0.94,
+    followSelf: true,
+  });
+
+  const getDefaultCameraDistance = (m: MapDefinition | MapId) => {
+    const def = typeof m === 'string' ? getMap(m) : m;
+    const isMobile = typeof window !== 'undefined' && window.innerWidth < 640;
+    if (def.id === 'blank') return 23;
+    if (def.id === 'classroom') return isMobile ? 20 : 15.5;
+    return isMobile ? 20 : 15.5;
+  };
+
+  const getCameraZoomBounds = (m: MapDefinition) => ({
+    min: 4,
+    max: m.width > 4096 || m.height > 4096 ? 135 : 52,
+  });
+
+  const camera3DRef = useRef<Camera3DState>({
+    mode: startsBuilding ? 'orbit' : 'first_person',
+    targetX: initialSpawn.x,
+    targetY: initialSpawn.y,
+    yaw: initialYaw,
+    pitch: startsBuilding ? 0.94 : config.mapId === 'classroom' ? 0.8 : 0.78,
+    distance: startsBuilding ? 24 : getDefaultCameraDistance(config.mapId),
+    fpPitch: -0.02,
+    followSelf: true,
+  });
+
+  const dragRef = useRef<{
+    active: boolean;
+    mode: 'pan' | 'orbit' | 'build_wall' | 'build_rect' | 'build_move' | 'build_resize_room' | 'build_erase';
+    moved: boolean;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    worldStartX: number;
+    worldStartY: number;
+    camStartX: number;
+    camStartY: number;
+    yawStart: number;
+    pitchStart: number;
+    fpPitchStart: number;
+    moveTarget: HitTarget | null;
+    moveOrigX: number;
+    moveOrigY: number;
+    moveOrigX2?: number;
+    moveOrigY2?: number;
+    moveRecordedUndo: boolean;
+    eraseAllowSurface?: boolean;
+    resizeCorner?: RectCorner;
+    resizeSnapshot?: RoomResizeSnapshot;
+    resizeLastRect?: RoomRect;
+  }>({
+    active: false,
+    mode: 'pan',
+    moved: false,
+    pointerId: -1,
+    startX: 0,
+    startY: 0,
+    worldStartX: 0,
+    worldStartY: 0,
+    camStartX: 0,
+    camStartY: 0,
+    yawStart: 0,
+    pitchStart: 0.78,
+    fpPitchStart: 0,
+    moveTarget: null,
+    moveOrigX: 0,
+    moveOrigY: 0,
+    moveRecordedUndo: false,
+  });
+
+  const lookRef = useRef({
+    lastX: 0,
+    lastY: 0,
+    lastAt: 0,
+    velYaw: 0,
+    velPitch: 0,
+  });
+  const moveVelRef = useRef({ x: 0, y: 0 });
+
+  const lastSentMoveRef = useRef({ x: -1, y: -1, facing: 0, zoneId: null as string | null, seat: null as string | null, at: 0 });
+  const lastSpeakingSentRef = useRef(false);
+
+  const pushToast = useCallback((text: string, action?: ToastItem['action']) => {
+    const id = Math.random().toString(36).slice(2, 10);
+    setToasts((prev) => [...prev.slice(-1), { id, text, action }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 4200);
+  }, []);
+
+  const sendWs = useCallback((msg: ClientMessage) => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(msg));
+    }
+  }, []);
+
+  const walkTo = useCallback((targetX: number, targetY: number, seat?: SeatPoint | null) => {
+    const self = selfRef.current;
+    self.sittingSeatId = null;
+    pendingSeatRef.current = seat ?? null;
+
+    const currentMap = mapRef.current;
+    const clampedX = Math.max(currentMap.outerBounds.x + 28, Math.min(currentMap.outerBounds.x + currentMap.outerBounds.w - 28, targetX));
+    const clampedY = Math.max(currentMap.outerBounds.y + 28, Math.min(currentMap.outerBounds.y + currentMap.outerBounds.h - 28, targetY));
+
+    if (!navGridRef.current) {
+      navGridRef.current = new NavGrid(currentMap);
+    }
+    const path = navGridRef.current.findPath(self.x, self.y, clampedX, clampedY);
+    if (path.length > 0) {
+      pathRef.current = path;
+      cameraRef.current.followSelf = true;
+      camera3DRef.current.followSelf = true;
+      clickRippleRef.current = { x: clampedX, y: clampedY, startedAt: performance.now() };
+    }
+  }, []);
+
+  // Broadcast custom 3D map edits to everyone in the room (immediate or debounced during drag)
+  const broadcastMapPatch = useCallback(
+    (nextMap: MapDefinition, immediate = true) => {
+      const send = () => {
+        sendWs({ type: 'update_map', customMap: toCustomMapPatch(nextMap) });
+      };
+      if (mapSyncTimerRef.current !== null) {
+        window.clearTimeout(mapSyncTimerRef.current);
+        mapSyncTimerRef.current = null;
+      }
+      if (immediate) {
+        send();
+      } else {
+        mapSyncTimerRef.current = window.setTimeout(() => {
+          mapSyncTimerRef.current = null;
+          send();
+        }, 160);
+      }
+    },
+    [sendWs],
+  );
+
+  // Cleanly mutate the editable map, record undo snapshot, refresh collisions/nav, and sync over WS
+  const mutateMap = useCallback(
+    (
+      updater: (draft: MapDefinition) => void,
+      opts?: { recordUndo?: boolean; broadcast?: 'immediate' | 'debounce' | 'none' },
+    ) => {
+      const recordUndo = opts?.recordUndo ?? true;
+      const broadcast = opts?.broadcast ?? 'immediate';
+
+      if (recordUndo) {
+        undoStackRef.current.push(toCustomMapPatch(mapRef.current));
+        if (undoStackRef.current.length > 40) undoStackRef.current.shift();
+        redoStackRef.current = [];
+        setUndoCount(undoStackRef.current.length);
+        setRedoCount(0);
+      }
+
+      const draft = cloneMap(mapRef.current);
+      updater(draft);
+      // Keep demo bots' zoneId consistent with edited private/stage zones
+      draft.demoSources = draft.demoSources.map((ds) => {
+        const z = findZoneAt(draft, ds.x, ds.y);
+        return { ...ds, zoneId: z ? z.id : null };
+      });
+
+      mapRef.current = draft;
+      mapVersionRef.current += 1;
+      setMap(draft);
+      setMapVersion(mapVersionRef.current);
+
+      // Gently nudge local avatar out if a wall/table was placed on top of them
+      const curLvl: 0 | 1 = selfElevRef.current >= 1.85 ? 1 : 0;
+      const pushed = resolveCollisions(draft, selfRef.current.x, selfRef.current.y, undefined, curLvl);
+      selfRef.current.x = pushed.x;
+      selfRef.current.y = pushed.y;
+
+      if (broadcast === 'immediate') broadcastMapPatch(draft, true);
+      else if (broadcast === 'debounce') broadcastMapPatch(draft, false);
+    },
+    [broadcastMapPatch],
+  );
+
+  const handleUndo = useCallback(() => {
+    const snap = undoStackRef.current.pop();
+    if (!snap) return;
+    redoStackRef.current.push(toCustomMapPatch(mapRef.current));
+    const restored = applyCustomMapPatch(snap);
+    mapRef.current = restored;
+    mapVersionRef.current += 1;
+    setMap(restored);
+    setMapVersion(mapVersionRef.current);
+    setSelectedTarget(null);
+    setUndoCount(undoStackRef.current.length);
+    setRedoCount(redoStackRef.current.length);
+    broadcastMapPatch(restored, true);
+  }, [broadcastMapPatch]);
+
+  const handleRedo = useCallback(() => {
+    const snap = redoStackRef.current.pop();
+    if (!snap) return;
+    undoStackRef.current.push(toCustomMapPatch(mapRef.current));
+    const restored = applyCustomMapPatch(snap);
+    mapRef.current = restored;
+    mapVersionRef.current += 1;
+    setMap(restored);
+    setMapVersion(mapVersionRef.current);
+    setSelectedTarget(null);
+    setUndoCount(undoStackRef.current.length);
+    setRedoCount(redoStackRef.current.length);
+    broadcastMapPatch(restored, true);
+  }, [broadcastMapPatch]);
+
+  const deleteHitTarget = useCallback(
+    (target: HitTarget, opts?: { recordUndo?: boolean; broadcast?: 'immediate' | 'debounce' | 'none' }) => {
+      mutateMap(
+        (draft) => {
+          if (target.kind === 'furniture') {
+            draft.furniture = draft.furniture.filter((f) => f.id !== target.id);
+          } else if (target.kind === 'seat') {
+            draft.seats = draft.seats.filter((s) => s.id !== target.id);
+            if (selfRef.current.sittingSeatId === target.id) {
+              selfRef.current.sittingSeatId = null;
+            }
+          } else if (target.kind === 'wall') {
+            draft.walls = draft.walls.filter((w) => w.id !== target.id);
+          } else if (target.kind === 'zone') {
+            draft.zones = draft.zones.filter((z) => z.id !== target.id);
+          } else if (target.kind === 'floor' && target.index >= 1) {
+            draft.floors.splice(target.index, 1);
+          }
+        },
+        {
+          recordUndo: opts?.recordUndo ?? true,
+          broadcast: opts?.broadcast ?? 'immediate',
+        },
+      );
+      setSelectedTarget((prev) =>
+        prev && JSON.stringify(prev) === JSON.stringify(target) ? null : prev,
+      );
+      eraseHoverRef.current = null;
+    },
+    [mutateMap],
+  );
+
+  const handleChangeSelectedWallMaterial = useCallback(
+    (material: WallMaterial, framedWindow = false) => {
+      const sel = selectedTargetRef.current;
+      if (!sel || sel.kind !== 'wall') return;
+      const wp = WALL_PRESETS.find((p) => p.material === material) ?? WALL_PRESETS[0];
+      let nextId = sel.id;
+      mutateMap((draft) => {
+        const w = draft.walls.find((it) => it.id === sel.id);
+        if (!w) return;
+        w.material = wp.material;
+        w.thickness = framedWindow ? 12 : wp.thickness;
+        w.occlusionHz = wp.occlusionHz;
+        w.attenuation = wp.attenuation;
+        if (framedWindow && !w.id.startsWith('win_')) {
+          w.id = makeId('win_u');
+          nextId = w.id;
+        } else if (!framedWindow && w.id.startsWith('win_')) {
+          w.id = makeId('wall');
+          nextId = w.id;
+        }
+      });
+      if (nextId !== sel.id) {
+        setSelectedTarget({ kind: 'wall', id: nextId });
+      }
+    },
+    [mutateMap],
+  );
+
+  const handleRotateAction = useCallback(() => {
+    const sel = selectedTargetRef.current;
+    if (buildModeRef.current && builderCfgRef.current.tool === 'select' && sel) {
+      if (sel.kind === 'furniture') {
+        mutateMap((draft) => {
+          const f = draft.furniture.find((it) => it.id === sel.id);
+          if (f) f.rotation = ((f.rotation ?? 0) + Math.PI / 4) % (Math.PI * 2);
+        });
+        return;
+      }
+      if (sel.kind === 'seat') {
+        mutateMap((draft) => {
+          const s = draft.seats.find((it) => it.id === sel.id);
+          if (s) s.facing = (s.facing + Math.PI / 4) % (Math.PI * 2);
+        });
+        return;
+      }
+    }
+    setBuilderCfg((prev) => ({
+      ...prev,
+      rotationRad: (prev.rotationRad + Math.PI / 4) % (Math.PI * 2),
+    }));
+  }, [mutateMap]);
+
+  const handleRecolorSelected = useCallback(
+    (hex: string) => {
+      const sel = selectedTargetRef.current;
+      if (!sel) return;
+      if (sel.kind === 'furniture') {
+        mutateMap((draft) => {
+          const f = draft.furniture.find((it) => it.id === sel.id);
+          if (f) f.color = hex;
+        });
+      } else if (sel.kind === 'seat') {
+        mutateMap((draft) => {
+          const s = draft.seats.find((it) => it.id === sel.id);
+          if (s) s.color = hex;
+        });
+      } else if (sel.kind === 'wall') {
+        mutateMap((draft) => {
+          const w = draft.walls.find((it) => it.id === sel.id);
+          if (w) w.color = hex || undefined;
+        });
+      }
+    },
+    [mutateMap],
+  );
+
+  const handleChangeSelectedWallHeight = useCallback(
+    (heightM: number) => {
+      const sel = selectedTargetRef.current;
+      if (!sel || sel.kind !== 'wall') return;
+      const clamped = Math.max(0.8, Math.min(6.5, Number(heightM.toFixed(2))));
+      mutateMap((draft) => {
+        const w = draft.walls.find((it) => it.id === sel.id);
+        if (w) w.heightM = clamped;
+      });
+    },
+    [mutateMap],
+  );
+
+  const handleChangeLighting = useCallback(
+    (mood: LightingMood) => {
+      mutateMap((draft) => {
+        draft.lighting = mood;
+      });
+    },
+    [mutateMap],
+  );
+
+  const handleClearInterior = useCallback(() => {
+    mutateMap((draft) => {
+      draft.walls = draft.walls.filter((w) => w.id.includes('outer_'));
+      draft.furniture = [];
+      draft.seats = [];
+      draft.zones = [];
+      if (draft.floors.length > 1) {
+        draft.floors = [draft.floors[0]];
+      }
+    });
+    setSelectedTarget(null);
+  }, [mutateMap]);
+
+  const handleClearAllZero = useCallback(() => {
+    mutateMap((draft) => {
+      draft.id = 'blank';
+      draft.walls = [];
+      draft.furniture = [];
+      draft.seats = [];
+      draft.zones = [];
+      draft.windows = [];
+      draft.hints = [];
+      draft.demoSources = [];
+      if (draft.floors.length > 0) {
+        draft.floors = [
+          {
+            ...draft.floors[0],
+            id: 'base-floor',
+            x: 64,
+            y: 64,
+            w: 1920,
+            h: 1216,
+          },
+        ];
+      }
+    });
+    setSelectedTarget(null);
+    selfRef.current.sittingSeatId = null;
+  }, [mutateMap]);
+
+  const handleCreateScratchMap = useCallback(
+    (opts: ScratchMapOptions) => {
+      undoStackRef.current.push(toCustomMapPatch(mapRef.current));
+      redoStackRef.current = [];
+      setUndoCount(undoStackRef.current.length);
+      setRedoCount(0);
+      const fresh = createScratchMap(opts);
+      setMapTitle(opts.title ?? '');
+      selfElevRef.current = 0;
+      setOnFloor2(false);
+      mapRef.current = fresh;
+      mapVersionRef.current += 1;
+      setMap(fresh);
+      setMapVersion(mapVersionRef.current);
+      setSelectedTarget(null);
+      selfRef.current.sittingSeatId = null;
+      selfRef.current.x = fresh.defaultSpawn.x;
+      selfRef.current.y = fresh.defaultSpawn.y;
+      selfRef.current.renderX = fresh.defaultSpawn.x;
+      selfRef.current.renderY = fresh.defaultSpawn.y;
+      camera3DRef.current.mode = 'orbit';
+      camera3DRef.current.targetX = fresh.defaultSpawn.x;
+      camera3DRef.current.targetY = fresh.defaultSpawn.y;
+      camera3DRef.current.pitch = 0.94;
+      camera3DRef.current.distance = 25;
+      setCameraMode('orbit');
+      setBuildMode(true);
+      setDemoEnabled(Boolean(opts.includeTestBot));
+      setBuilderCfg((prev) => ({
+        ...prev,
+        tool: opts.layout === 'single_shell' ? 'furniture' : 'room',
+      }));
+      setScratchModalOpen(false);
+      broadcastMapPatch(fresh, true);
+      pushToast(
+        locale === 'fa'
+          ? `مپ «${fresh.nameFa}» آماده ساخت از صفر است`
+          : `New blank map "${fresh.nameEn}" is ready`,
+      );
+    },
+    [broadcastMapPatch, locale, pushToast],
+  );
+
+  const handleDuplicateSelected = useCallback(() => {
+    const sel = selectedTargetRef.current;
+    if (!sel) return;
+    if (sel.kind === 'furniture') {
+      const orig = mapRef.current.furniture.find((it) => it.id === sel.id);
+      if (!orig) return;
+      const copy: FurnitureItem = {
+        ...orig,
+        id: makeId('item'),
+        x: Math.min(mapRef.current.width - orig.w - 32, orig.x + 32),
+        y: Math.min(mapRef.current.height - orig.h - 32, orig.y + 32),
+      };
+      const pairedSeats = builderCfgRef.current.autoSeats ? buildAutoSeatsForFurniture(copy) : [];
+      mutateMap((draft) => {
+        draft.furniture.push(copy);
+        if (pairedSeats.length > 0) draft.seats.push(...pairedSeats);
+      });
+      setSelectedTarget({ kind: 'furniture', id: copy.id });
+    } else if (sel.kind === 'seat') {
+      const orig = mapRef.current.seats.find((it) => it.id === sel.id);
+      if (!orig) return;
+      const copy: SeatPoint = {
+        ...orig,
+        id: makeId('seat'),
+        x: Math.min(mapRef.current.width - 48, orig.x + 32),
+        y: Math.min(mapRef.current.height - 48, orig.y + 32),
+      };
+      mutateMap((draft) => {
+        draft.seats.push(copy);
+      });
+      setSelectedTarget({ kind: 'seat', id: copy.id });
+    }
+  }, [mutateMap]);
+
+  const handleResizeSelected = useCallback(
+    (dw: number, dh: number) => {
+      const sel = selectedTargetRef.current;
+      if (!sel) return;
+      let openedCount = 0;
+      let fallbackFloorIdx = -1;
+      mutateMap((draft) => {
+        if (sel.kind === 'furniture') {
+          const f = draft.furniture.find((it) => it.id === sel.id);
+          if (!f) return;
+          f.w = Math.max(20, Math.min(800, f.w + dw));
+          f.h = Math.max(12, Math.min(800, f.h + dh));
+          return;
+        }
+        const roomInfo = resolveResizableBounds(draft, sel);
+        if (roomInfo && roomInfo.kind === 'room') {
+          const snap = captureRoomResizeSnapshot(draft, roomInfo);
+          if (snap) {
+            const nextRect: RoomRect = {
+              x: snap.origRect.x,
+              y: snap.origRect.y,
+              w: Math.max(96, Math.min(2400, snap.origRect.w + dw * 2)),
+              h: Math.max(96, Math.min(2400, snap.origRect.h + dh * 2)),
+              level: snap.origRect.level,
+            };
+            const res = computeResizedRoomFromSnapshot(snap, nextRect);
+            if (res.floor && snap.floorIndex >= 1 && draft.floors[snap.floorIndex]) {
+              draft.floors[snap.floorIndex] = res.floor;
+            }
+            if (res.zone && snap.zoneId) {
+              const zi = draft.zones.findIndex((z) => z.id === snap.zoneId);
+              if (zi >= 0) draft.zones[zi] = res.zone;
+            }
+            if (builderCfgRef.current.roomAutoMerge) {
+              const merged = mergeRoomWalls({
+                existingWalls: res.foreignWalls,
+                existingFloors: draft.floors,
+                existingFurniture: res.furniture,
+                newRoomRect: nextRect,
+                newRoomWalls: res.roomWalls,
+                ignoreFloorIndex: snap.floorIndex,
+                ignoreCollinearWallIds: snap.preExistingTouchedWallIds,
+              });
+              draft.walls = [...merged.existingWalls, ...merged.newRoomWalls];
+              draft.furniture = merged.existingFurniture;
+              openedCount = merged.openedCount;
+              if (sel.kind === 'wall' && !draft.walls.some((w) => w.id === sel.id)) {
+                fallbackFloorIdx = snap.floorIndex;
+              }
+            } else {
+              draft.walls = [...res.foreignWalls, ...res.roomWalls];
+              draft.furniture = res.furniture;
+            }
+            return;
+          }
+        }
+        if (sel.kind === 'zone') {
+          const z = draft.zones.find((it) => it.id === sel.id);
+          if (!z) return;
+          z.w = Math.max(64, Math.min(2400, z.w + dw * 2));
+          z.h = Math.max(64, Math.min(2400, z.h + dh * 2));
+          if (z.labelPos) z.labelPos = { x: z.x + z.w / 2, y: z.y + 26 };
+        } else if (sel.kind === 'floor' && sel.index >= 1) {
+          const fl = draft.floors[sel.index];
+          if (!fl) return;
+          fl.w = Math.max(48, Math.min(2400, fl.w + dw * 2));
+          fl.h = Math.max(48, Math.min(2400, fl.h + dh * 2));
+        }
+      });
+      if (fallbackFloorIdx >= 1) {
+        setSelectedTarget({ kind: 'floor', index: fallbackFloorIdx });
+      }
+      if (openedCount > 0) {
+        pushToast(tRef.current.builder.wallOpenedToast(openedCount));
+      }
+    },
+    [mutateMap, pushToast],
+  );
+
+  const handleSaveWorld = useCallback(
+    (name: string) => {
+      const list = saveWorldLocally(name, mapRef.current);
+      setSavedWorlds(list);
+      pushToast(tRef.current.toasts.worldSaved(name));
+    },
+    [pushToast],
+  );
+
+  const handleLoadSavedWorld = useCallback(
+    (entry: SavedLocalWorld) => {
+      undoStackRef.current.push(toCustomMapPatch(mapRef.current));
+      redoStackRef.current = [];
+      setUndoCount(undoStackRef.current.length);
+      setRedoCount(0);
+      const loaded = applyCustomMapPatch(entry.patch);
+      setMapTitle(entry.title);
+      selfElevRef.current = 0;
+      setOnFloor2(false);
+      mapRef.current = loaded;
+      mapVersionRef.current += 1;
+      setMap(loaded);
+      setMapVersion(mapVersionRef.current);
+      setSelectedTarget(null);
+      broadcastMapPatch(loaded, true);
+      pushToast(tRef.current.toasts.worldLoaded(entry.title));
+    },
+    [broadcastMapPatch, pushToast],
+  );
+
+  const handleDeleteSavedWorld = useCallback((id: string) => {
+    setSavedWorlds(deleteSavedWorld(id));
+  }, []);
+
+  const handleExportJson = useCallback(() => {
+    const title =
+      mapTitleRef.current.trim() ||
+      (localeRef.current === 'fa' ? mapRef.current.nameFa : mapRef.current.nameEn) ||
+      roomId;
+    const json = serializeMapFile(mapRef.current, title);
+    const fileName = buildMapFileName(title);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+    pushToast(tRef.current.toasts.worldExported(fileName));
+  }, [pushToast, roomId]);
+
+  const handleImportJson = useCallback(
+    (rawText: string) => {
+      const parsed = parseMapFile(rawText);
+      if (!parsed) {
+        pushToast(tRef.current.toasts.worldImportFailed);
+        return;
+      }
+      undoStackRef.current.push(toCustomMapPatch(mapRef.current));
+      redoStackRef.current = [];
+      setUndoCount(undoStackRef.current.length);
+      setRedoCount(0);
+      const loaded = applyCustomMapPatch(parsed.patch);
+      selfElevRef.current = 0;
+      setOnFloor2(false);
+      setMapTitle(parsed.title);
+      mapRef.current = loaded;
+      mapVersionRef.current += 1;
+      setMap(loaded);
+      setMapVersion(mapVersionRef.current);
+      setSelectedTarget(null);
+      setScratchModalOpen(false);
+      broadcastMapPatch(loaded, true);
+      pushToast(
+        tRef.current.toasts.worldImportedNamed(
+          parsed.title,
+          loaded.walls.length,
+          loaded.furniture.length,
+        ),
+      );
+    },
+    [broadcastMapPatch, pushToast],
+  );
+
+  const toggleBuildMode = useCallback(() => {
+    setBuildMode((prev) => {
+      const next = !prev;
+      if (next) {
+        if (typeof document !== 'undefined' && document.pointerLockElement) {
+          document.exitPointerLock?.();
+        }
+        preBuildCamModeRef.current = camera3DRef.current.mode;
+        // Elevate camera gently for effortless architectural designing
+        if (camera3DRef.current.mode === 'first_person') {
+          camera3DRef.current.mode = 'orbit';
+          setCameraMode('orbit');
+        }
+        camera3DRef.current.pitch = Math.max(camera3DRef.current.pitch, 0.88);
+        const minBuildDist = mapRef.current.id === 'classroom' ? 19 : 21;
+        camera3DRef.current.distance = Math.max(camera3DRef.current.distance, minBuildDist);
+        setPanelTab(null);
+      } else {
+        builderPreviewRef.current = { kind: 'none' };
+        eraseHoverRef.current = null;
+        wallChainAnchorRef.current = null;
+        setEraseHoverLabel(null);
+        setIsTopDown(false);
+        setSelectedTarget(null);
+        // On a limitless open map, if user built far from where their avatar started,
+        // move avatar safely right to where the build camera is looking so they walk inside!
+        const curMap = mapRef.current;
+        const cam = camera3DRef.current;
+        const self = selfRef.current;
+        if (
+          (curMap.width > 4096 || curMap.height > 4096) &&
+          Math.hypot(cam.targetX - self.x, cam.targetY - self.y) > 420
+        ) {
+          const exitLvl: 0 | 1 = selfElevRef.current >= 1.85 ? 1 : 0;
+          const safe = resolveCollisions(curMap, cam.targetX, cam.targetY, undefined, exitLvl);
+          self.x = safe.x;
+          self.y = safe.y;
+          self.renderX = safe.x;
+          self.renderY = safe.y;
+          pathRef.current = [];
+        }
+        camera3DRef.current.followSelf = true;
+        if (preBuildCamModeRef.current === 'first_person') {
+          camera3DRef.current.mode = 'first_person';
+          camera3DRef.current.fpPitch = -0.02;
+          setCameraMode('first_person');
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  const toggleTopDownView = useCallback(() => {
+    const cam = camera3DRef.current;
+    setIsTopDown((prev) => {
+      const next = !prev;
+      if (next) {
+        cam.pitch = 1.49;
+        cam.distance = Math.max(cam.distance, 30);
+      } else {
+        cam.pitch = 0.88;
+      }
+      return next;
+    });
+  }, []);
+
+  const recenterBuildCamera = useCallback(() => {
+    const cur = mapRef.current;
+    const cam = camera3DRef.current;
+    let tx = cur.defaultSpawn.x;
+    let ty = cur.defaultSpawn.y;
+    if (cur.walls.length > 0 || cur.furniture.length > 0) {
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const w of cur.walls) {
+        minX = Math.min(minX, w.x1, w.x2);
+        maxX = Math.max(maxX, w.x1, w.x2);
+        minY = Math.min(minY, w.y1, w.y2);
+        maxY = Math.max(maxY, w.y1, w.y2);
+      }
+      for (const f of cur.furniture) {
+        minX = Math.min(minX, f.x);
+        maxX = Math.max(maxX, f.x + f.w);
+        minY = Math.min(minY, f.y);
+        maxY = Math.max(maxY, f.y + f.h);
+      }
+      if (Number.isFinite(minX)) {
+        tx = (minX + maxX) / 2;
+        ty = (minY + maxY) / 2;
+      }
+    }
+    cam.followSelf = false;
+    cam.targetX = tx;
+    cam.targetY = ty;
+    cameraRef.current.x = tx;
+    cameraRef.current.y = ty;
+  }, []);
+
+  const toggleCameraMode = useCallback(() => {
+    if (!is3DRef.current) return;
+    setCameraMode((prev) => {
+      const next: CameraMode = prev === 'orbit' ? 'first_person' : 'orbit';
+      camera3DRef.current.mode = next;
+      preBuildCamModeRef.current = next;
+      if (next === 'first_person') {
+        setBuildMode(false);
+        camera3DRef.current.followSelf = true;
+        camera3DRef.current.fpPitch = -0.02;
+      } else if (typeof document !== 'undefined' && document.pointerLockElement) {
+        document.exitPointerLock?.();
+      }
+      return next;
+    });
+  }, []);
+
+  // Optional Pointer Lock free mouse-look in First-Person mode (double-click canvas to toggle, ESC to release)
+  useEffect(() => {
+    const onLockChange = () => {
+      const locked = Boolean(canvasRef.current && document.pointerLockElement === canvasRef.current);
+      setPointerLocked(locked);
+    };
+    const onMouseMove = (e: MouseEvent) => {
+      if (!canvasRef.current || document.pointerLockElement !== canvasRef.current) return;
+      if (!is3DRef.current || buildModeRef.current || camera3DRef.current.mode !== 'first_person') {
+        return;
+      }
+      // Guard against occasional browser/iframe Pointer Lock single-frame movement spikes
+      if (Math.abs(e.movementX) > 320 || Math.abs(e.movementY) > 320) return;
+      const cam3d = camera3DRef.current;
+      lookRef.current.velYaw = 0;
+      lookRef.current.velPitch = 0;
+      cam3d.yaw += e.movementX * 0.002;
+      cam3d.fpPitch = Math.max(-1.12, Math.min(1.02, cam3d.fpPitch - e.movementY * 0.0017));
+    };
+    document.addEventListener('pointerlockchange', onLockChange);
+    document.addEventListener('mousemove', onMouseMove);
+    return () => {
+      document.removeEventListener('pointerlockchange', onLockChange);
+      document.removeEventListener('mousemove', onMouseMove);
+    };
+  }, []);
+
+  // Automatically release pointer lock if panels/settings open or viewport switches to 2D
+  useEffect(() => {
+    if ((!is3D || panelTab !== null || settingsOpen) && typeof document !== 'undefined' && document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+  }, [is3D, panelTab, settingsOpen]);
+
+  // Mount/dispose Three.js 3D renderer cleanly whenever is3D toggles
+  useEffect(() => {
+    if (!is3D) {
+      world3dRef.current?.dispose();
+      world3dRef.current = null;
+      return;
+    }
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    try {
+      const engine = new World3DEngine(canvas);
+      world3dRef.current = engine;
+      return () => {
+        engine.dispose();
+        if (world3dRef.current === engine) world3dRef.current = null;
+      };
+    } catch (err) {
+      console.warn('WebGL init failed, falling back to 2D canvas:', err);
+      setWebglSupported(false);
+      setIs3D(false);
+      pushToast(tRef.current.toasts.webglFallback);
+    }
+  }, [is3D, pushToast]);
+
+  // Clear pending map sync debounce timer on unmount
+  useEffect(() => {
+    return () => {
+      if (mapSyncTimerRef.current !== null) {
+        window.clearTimeout(mapSyncTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Initialize offscreen local video element helper
+  const attachLocalVideoPreview = useCallback((track: MediaStreamTrack | null) => {
+    if (!track) {
+      if (localVideoElRef.current) {
+        localVideoElRef.current.pause();
+        localVideoElRef.current.srcObject = null;
+      }
+      localCamStreamRef.current = null;
+      selfRef.current.videoEl = null;
+      return;
+    }
+    const stream = new MediaStream([track]);
+    localCamStreamRef.current = stream;
+    let vid = localVideoElRef.current;
+    if (!vid) {
+      vid = document.createElement('video');
+      vid.muted = true;
+      vid.autoplay = true;
+      vid.setAttribute('playsinline', 'true');
+      localVideoElRef.current = vid;
+    }
+    vid.srcObject = stream;
+    void vid.play().catch(() => {});
+    selfRef.current.videoEl = vid;
+  }, []);
+
+  // Re-render static canvas cache & 3D sprites once webfonts finish loading (ensures crisp Vazirmatn!)
+  useEffect(() => {
+    if (!document.fonts?.ready) return;
+    let active = true;
+    void document.fonts.ready.then(() => {
+      if (active) {
+        rendererRef.current?.invalidateCache();
+        world3dRef.current?.invalidateFonts();
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Sync master volume into spatial audio engine
+  useEffect(() => {
+    audioEngine.setMasterVolume(settings.masterVolume);
+  }, [audioEngine, settings.masterVolume]);
+
+  // Initialize demo controller & toggle on base mapId / demoEnabled changes (don't restart on furniture edit!)
+  useEffect(() => {
+    if (!demoCtrlRef.current) {
+      demoCtrlRef.current = new DemoAudioController(audioEngine);
+    }
+    const ctrl = demoCtrlRef.current;
+    if (demoEnabled) {
+      void audioEngine.resume();
+      ctrl.start(getMap(mapId).demoSources);
+    } else {
+      ctrl.stop();
+    }
+    return () => {
+      ctrl.stop();
+    };
+  }, [audioEngine, demoEnabled, mapId]);
+
+  // Bootstrap preview stream handed off from Lobby
+  useEffect(() => {
+    const stream = config.previewStream;
+    if (stream) {
+      const aTrack = stream.getAudioTracks()[0] ?? null;
+      const vTrack = stream.getVideoTracks()[0] ?? null;
+      if (aTrack) {
+        aTrack.enabled = config.micOn;
+        localAudioTrackRef.current = aTrack;
+        audioEngine.attachLocalMic(new MediaStream([aTrack]));
+      }
+      if (vTrack) {
+        localCamTrackRef.current = vTrack;
+        attachLocalVideoPreview(vTrack);
+      }
+    }
+
+    return () => {
+      localAudioTrackRef.current?.stop();
+      localCamTrackRef.current?.stop();
+      localScreenTrackRef.current?.stop();
+      localAudioTrackRef.current = null;
+      localCamTrackRef.current = null;
+      localScreenTrackRef.current = null;
+      audioEngine.attachLocalMic(null);
+      attachLocalVideoPreview(null);
+    };
+  }, [attachLocalVideoPreview, audioEngine, config.micOn, config.previewStream]);
+
+  // Initialize WebRTC mesh & fetch free STUN/TURN config
+  useEffect(() => {
+    const mesh = new WebRTCMesh({
+      sendSignal: (targetId, payload) => {
+        sendWs({ type: 'signal', targetId, payload });
+      },
+      onRemoteMedia: (peerId, bundle) => {
+        remoteMediaRef.current.set(peerId, bundle);
+
+        if (bundle.audioStream) {
+          audioEngine.attachPeerStream(peerId, bundle.audioStream);
+        } else {
+          audioEngine.detachPeerStream(peerId);
+        }
+
+        const peer = peersRef.current.get(peerId);
+        if (bundle.camStream) {
+          let vid = remoteVideoElsRef.current.get(peerId);
+          if (!vid) {
+            vid = document.createElement('video');
+            vid.muted = true;
+            vid.autoplay = true;
+            vid.setAttribute('playsinline', 'true');
+            remoteVideoElsRef.current.set(peerId, vid);
+          }
+          if (vid.srcObject !== bundle.camStream) {
+            vid.srcObject = bundle.camStream;
+            void vid.play().catch(() => {});
+          }
+          if (peer) peer.videoEl = vid;
+        } else {
+          const vid = remoteVideoElsRef.current.get(peerId);
+          if (vid) {
+            vid.pause();
+            vid.srcObject = null;
+            remoteVideoElsRef.current.delete(peerId);
+          }
+          if (peer) peer.videoEl = null;
+        }
+      },
+      onPeerClosed: (peerId) => {
+        remoteMediaRef.current.delete(peerId);
+        audioEngine.detachPeerStream(peerId);
+        const vid = remoteVideoElsRef.current.get(peerId);
+        if (vid) {
+          vid.pause();
+          vid.srcObject = null;
+          remoteVideoElsRef.current.delete(peerId);
+        }
+        const peer = peersRef.current.get(peerId);
+        if (peer) peer.videoEl = null;
+      },
+    });
+
+    meshRef.current = mesh;
+
+    void mesh.setLocalTracks({
+      audio: localAudioTrackRef.current,
+      cam: localCamTrackRef.current,
+      screen: localScreenTrackRef.current,
+    });
+
+    if (import.meta.env.VITE_STATIC_PAGES !== 'true') {
+      fetch('/api/ice-config')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data?.iceServers) {
+            mesh.setIceServers(data.iceServers);
+            setHasTurn(Boolean(data.hasTurn));
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      mesh.closeAll();
+      meshRef.current = null;
+    };
+  }, [audioEngine, sendWs]);
+
+  // WebSocket connection with automatic reconnect (skipped cleanly on static GitHub Pages builds)
+  useEffect(() => {
+    if (import.meta.env.VITE_STATIC_PAGES === 'true') {
+      setConnectionStatus('offline');
+      return;
+    }
+    let closedByUser = false;
+    let reconnectTimer: number | null = null;
+    let pingTimer: number | null = null;
+    let attempt = 0;
+
+    const connect = () => {
+      if (closedByUser) return;
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const url = `${proto}//${window.location.host}/ws`;
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(url);
+      } catch {
+        setConnectionStatus('offline');
+        return;
+      }
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        attempt = 0;
+        setConnectionStatus('connected');
+        const s = selfRef.current;
+        ws.send(
+          JSON.stringify({
+            type: 'join',
+            roomId: config.roomId,
+            mapId: mapRef.current.id,
+            name: s.name,
+            color: s.color,
+            emoji: s.emoji,
+            x: s.x,
+            y: s.y,
+            micOn: micOnRef.current || pttRef.current,
+            camOn: camOnRef.current,
+          } satisfies ClientMessage),
+        );
+
+        pingTimer = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 20_000);
+      };
+
+      ws.onmessage = (event) => {
+        let msg: ServerMessage;
+        try {
+          msg = JSON.parse(String(event.data)) as ServerMessage;
+        } catch {
+          return;
+        }
+
+        switch (msg.type) {
+          case 'welcome': {
+            selfRef.current.id = msg.selfId;
+            setSelfId(msg.selfId);
+            setRoomId(msg.roomId);
+            meshRef.current?.setSelfId(msg.selfId);
+
+            // Sync URL cleanly without page reload
+            try {
+              const u = new URL(window.location.href);
+              u.searchParams.set('room', msg.roomId);
+              window.history.replaceState({}, '', u.toString());
+            } catch {
+              // ignore
+            }
+
+            if (msg.customMap) {
+              pendingInitialPatchRef.current = false;
+              const patched = applyCustomMapPatch(msg.customMap);
+              mapRef.current = patched;
+              mapVersionRef.current += 1;
+              setMap(patched);
+              setMapVersion(mapVersionRef.current);
+              const curLvl: 0 | 1 = selfElevRef.current >= 1.85 ? 1 : 0;
+              const pushed = resolveCollisions(patched, selfRef.current.x, selfRef.current.y, undefined, curLvl);
+              selfRef.current.x = pushed.x;
+              selfRef.current.y = pushed.y;
+              selfRef.current.renderX = pushed.x;
+              selfRef.current.renderY = pushed.y;
+            } else if (pendingInitialPatchRef.current && msg.peers.length === 0) {
+              pendingInitialPatchRef.current = false;
+              broadcastMapPatch(mapRef.current, true);
+            } else if (msg.mapId !== mapRef.current.id) {
+              pendingInitialPatchRef.current = false;
+              const nextMap = cloneMap(getMap(msg.mapId));
+              mapRef.current = nextMap;
+              mapVersionRef.current += 1;
+              setMap(nextMap);
+              setMapVersion(mapVersionRef.current);
+              const sp = pickSafeSpawn(nextMap);
+              selfRef.current.x = sp.x;
+              selfRef.current.y = sp.y;
+              selfRef.current.renderX = sp.x;
+              selfRef.current.renderY = sp.y;
+              cameraRef.current.x = sp.x;
+              cameraRef.current.y = sp.y;
+              camera3DRef.current.targetX = sp.x;
+              camera3DRef.current.targetY = sp.y;
+              camera3DRef.current.distance = getDefaultCameraDistance(mapRef.current);
+            }
+
+            const nextPeers = new Map<string, RenderPeer>();
+            for (const p of msg.peers) {
+              nextPeers.set(p.id, {
+                ...p,
+                renderX: p.x,
+                renderY: p.y,
+                renderFacing: p.facing,
+                audioLevel: 0,
+                videoEl: remoteVideoElsRef.current.get(p.id) ?? null,
+              });
+            }
+            peersRef.current = nextPeers;
+            setMessages(msg.recentChat);
+            break;
+          }
+
+          case 'peer_joined': {
+            peersRef.current.set(msg.peer.id, {
+              ...msg.peer,
+              renderX: msg.peer.x,
+              renderY: msg.peer.y,
+              renderFacing: msg.peer.facing,
+              audioLevel: 0,
+              videoEl: null,
+            });
+            break;
+          }
+
+          case 'peer_left': {
+            peersRef.current.delete(msg.peerId);
+            activeDesiredPeersRef.current.delete(msg.peerId);
+            meshRef.current?.closePeer(msg.peerId);
+            break;
+          }
+
+          case 'peer_moved': {
+            const p = peersRef.current.get(msg.peerId);
+            if (p) {
+              p.x = msg.x;
+              p.y = msg.y;
+              p.facing = msg.facing;
+              p.zoneId = msg.zoneId;
+              p.sittingSeatId = msg.sittingSeatId;
+            }
+            break;
+          }
+
+          case 'peer_state': {
+            const p = peersRef.current.get(msg.peerId);
+            if (p) {
+              Object.assign(p, msg.patch);
+            }
+            break;
+          }
+
+          case 'chat': {
+            setMessages((prev) => [...prev.slice(-99), msg.message]);
+            if (panelTabRef.current !== 'chat' && msg.message.senderId !== selfRef.current.id) {
+              setUnreadChat((n) => n + 1);
+            }
+            break;
+          }
+
+          case 'reaction': {
+            reactionsRef.current.push(msg.event);
+            if (reactionsRef.current.length > 40) {
+              reactionsRef.current.shift();
+            }
+            break;
+          }
+
+          case 'wave': {
+            audioEngine.playUiCue('wave');
+            const targetX = msg.x;
+            const targetY = msg.y;
+            pushToast(tRef.current.toasts.wavedAtYou(msg.fromName), {
+              label: tRef.current.toasts.walkToPerson,
+              onClick: () => walkTo(targetX, targetY),
+            });
+            break;
+          }
+
+          case 'map_changed': {
+            const nextMap = cloneMap(getMap(msg.mapId));
+            mapRef.current = nextMap;
+            mapVersionRef.current += 1;
+            setMap(nextMap);
+            setMapVersion(mapVersionRef.current);
+            undoStackRef.current = [];
+            redoStackRef.current = [];
+            setUndoCount(0);
+            setRedoCount(0);
+            setSelectedTarget(null);
+            const sp = pickSafeSpawn(nextMap);
+            selfRef.current.x = sp.x;
+            selfRef.current.y = sp.y;
+            selfRef.current.renderX = sp.x;
+            selfRef.current.renderY = sp.y;
+            selfRef.current.zoneId = null;
+            selfRef.current.sittingSeatId = null;
+            pathRef.current = [];
+            cameraRef.current.x = sp.x;
+            cameraRef.current.y = sp.y;
+            cameraRef.current.followSelf = true;
+            camera3DRef.current.targetX = sp.x;
+            camera3DRef.current.targetY = sp.y;
+            camera3DRef.current.yaw = getDefaultYaw(nextMap);
+            camera3DRef.current.fpPitch = -0.02;
+            camera3DRef.current.distance = getDefaultCameraDistance(mapRef.current);
+            camera3DRef.current.followSelf = true;
+            selfRef.current.facing = camera3DRef.current.yaw - Math.PI / 2;
+            selfRef.current.renderFacing = selfRef.current.facing;
+            const mapLabel = tRef.current.maps[msg.mapId].name;
+            pushToast(tRef.current.toasts.mapChanged(msg.byName, mapLabel));
+            break;
+          }
+
+          case 'map_updated': {
+            const patched = applyCustomMapPatch(msg.customMap);
+            mapRef.current = patched;
+            mapVersionRef.current += 1;
+            setMap(patched);
+            setMapVersion(mapVersionRef.current);
+            const curLvl: 0 | 1 = selfElevRef.current >= 1.85 ? 1 : 0;
+            const pushed = resolveCollisions(patched, selfRef.current.x, selfRef.current.y, undefined, curLvl);
+            selfRef.current.x = pushed.x;
+            selfRef.current.y = pushed.y;
+            if (msg.byId !== selfRef.current.id) {
+              pushToast(tRef.current.toasts.mapUpdated(msg.byName));
+            }
+            break;
+          }
+
+          case 'signal': {
+            void meshRef.current?.handleSignal(msg.fromId, msg.payload);
+            break;
+          }
+
+          case 'error': {
+            if (msg.code === 'ROOM_FULL') {
+              pushToast(tRef.current.toasts.roomFull);
+            }
+            break;
+          }
+        }
+      };
+
+      ws.onclose = () => {
+        if (pingTimer !== null) window.clearInterval(pingTimer);
+        if (closedByUser) return;
+        setConnectionStatus(attempt > 3 ? 'offline' : 'reconnecting');
+        const delay = Math.min(8000, 1000 * Math.pow(1.6, attempt++));
+        reconnectTimer = window.setTimeout(connect, delay);
+      };
+
+      ws.onerror = () => {
+        ws.close();
+      };
+    };
+
+    connect();
+
+    return () => {
+      closedByUser = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (pingTimer !== null) window.clearInterval(pingTimer);
+      wsRef.current?.close();
+      wsRef.current = null;
+    };
+  }, [audioEngine, config.roomId, pushToast, walkTo]);
+
+  // Media controls
+  const ensureMicTrack = useCallback(
+    async (deviceId?: string): Promise<MediaStreamTrack | null> => {
+      const existing = localAudioTrackRef.current;
+      if (existing && existing.readyState === 'live' && deviceId === undefined) {
+        return existing;
+      }
+      if (!navigator.mediaDevices?.getUserMedia) {
+        pushToast(tRef.current.toasts.micDenied);
+        return null;
+      }
+      try {
+        const s = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+        const newTrack = s.getAudioTracks()[0];
+        if (!newTrack) return null;
+        if (existing && existing !== newTrack) existing.stop();
+        localAudioTrackRef.current = newTrack;
+        audioEngine.attachLocalMic(new MediaStream([newTrack]));
+        await meshRef.current?.setLocalTracks({ audio: newTrack });
+        return newTrack;
+      } catch {
+        pushToast(tRef.current.toasts.micDenied);
+        return null;
+      }
+    },
+    [audioEngine, pushToast],
+  );
+
+  const toggleMic = useCallback(async () => {
+    void audioEngine.resume();
+    if (micOnRef.current) {
+      micOnRef.current = false;
+      setMicOn(false);
+      selfRef.current.micOn = pttRef.current;
+      if (localAudioTrackRef.current) {
+        localAudioTrackRef.current.enabled = pttRef.current;
+      }
+      sendWs({ type: 'state', micOn: pttRef.current, speaking: false });
+      return;
+    }
+
+    const tr = await ensureMicTrack();
+    if (!tr) return;
+    tr.enabled = true;
+    micOnRef.current = true;
+    setMicOn(true);
+    selfRef.current.micOn = true;
+    sendWs({ type: 'state', micOn: true });
+  }, [audioEngine, ensureMicTrack, sendWs]);
+
+  const selectMicDevice = useCallback(
+    async (deviceId: string) => {
+      setSettings((s) => ({ ...s, selectedMicId: deviceId }));
+      const tr = await ensureMicTrack(deviceId || undefined);
+      if (tr) {
+        tr.enabled = micOnRef.current || pttRef.current;
+      }
+    },
+    [ensureMicTrack],
+  );
+
+  const toggleCam = useCallback(async () => {
+    if (camOnRef.current) {
+      localCamTrackRef.current?.stop();
+      localCamTrackRef.current = null;
+      attachLocalVideoPreview(null);
+      camOnRef.current = false;
+      setCamOn(false);
+      selfRef.current.camOn = false;
+      await meshRef.current?.setLocalTracks({ cam: null });
+      sendWs({ type: 'state', camOn: false });
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      pushToast(tRef.current.toasts.camDenied);
+      return;
+    }
+
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 480 }, height: { ideal: 360 }, frameRate: { ideal: 24 } },
+      });
+      const track = s.getVideoTracks()[0];
+      if (!track) return;
+      localCamTrackRef.current = track;
+      attachLocalVideoPreview(track);
+      camOnRef.current = true;
+      setCamOn(true);
+      selfRef.current.camOn = true;
+      await meshRef.current?.setLocalTracks({ cam: track });
+      sendWs({ type: 'state', camOn: true });
+    } catch {
+      pushToast(tRef.current.toasts.camDenied);
+    }
+  }, [attachLocalVideoPreview, pushToast, sendWs]);
+
+  const stopScreenShare = useCallback(async () => {
+    if (localScreenTrackRef.current) {
+      localScreenTrackRef.current.onended = null;
+      localScreenTrackRef.current.stop();
+      localScreenTrackRef.current = null;
+    }
+    localScreenStreamRef.current = null;
+    screenOnRef.current = false;
+    setScreenOn(false);
+    selfRef.current.screenOn = false;
+    await meshRef.current?.setLocalTracks({ screen: null });
+    sendWs({ type: 'state', screenOn: false });
+  }, [sendWs]);
+
+  const toggleScreen = useCallback(async () => {
+    if (screenOnRef.current) {
+      await stopScreenShare();
+      return;
+    }
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      pushToast(tRef.current.toasts.screenDenied);
+      return;
+    }
+    try {
+      const s = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 20 } },
+        audio: false,
+      });
+      const track = s.getVideoTracks()[0];
+      if (!track) return;
+      track.onended = () => {
+        void stopScreenShare();
+      };
+      localScreenTrackRef.current = track;
+      localScreenStreamRef.current = new MediaStream([track]);
+      screenOnRef.current = true;
+      setScreenOn(true);
+      selfRef.current.screenOn = true;
+      await meshRef.current?.setLocalTracks({ screen: track });
+      sendWs({ type: 'state', screenOn: true });
+    } catch {
+      pushToast(tRef.current.toasts.screenDenied);
+    }
+  }, [pushToast, sendWs, stopScreenShare]);
+
+  const triggerReaction = useCallback(
+    (emoji: string) => {
+      sendWs({ type: 'reaction', emoji });
+      // Optimistically render immediately if offline / subtle latency
+      if (wsRef.current?.readyState !== WebSocket.OPEN) {
+        reactionsRef.current.push({
+          id: Math.random().toString(36).slice(2),
+          peerId: selfRef.current.id,
+          emoji,
+          x: selfRef.current.x,
+          y: selfRef.current.y,
+          timestamp: Date.now(),
+        });
+      }
+    },
+    [sendWs],
+  );
+
+  const toggleHand = useCallback(() => {
+    setHandRaised((prev) => {
+      const next = !prev;
+      selfRef.current.handRaised = next;
+      sendWs({ type: 'state', handRaised: next });
+      return next;
+    });
+  }, [sendWs]);
+
+  const toggleDemo = useCallback(() => {
+    void audioEngine.resume();
+    setDemoEnabled((prev) => {
+      const next = !prev;
+      setShowDemoTip(next);
+      pushToast(next ? tRef.current.toasts.demoEnabled : tRef.current.toasts.demoDisabled);
+      return next;
+    });
+  }, [audioEngine, pushToast]);
+
+  const sitNearest = useCallback(() => {
+    const seat = nearestSeatRef.current;
+    if (!seat) return;
+    const s = selfRef.current;
+    s.x = seat.x;
+    s.y = seat.y;
+    s.facing = seat.facing;
+    s.sittingSeatId = seat.id;
+    pathRef.current = [];
+    pendingSeatRef.current = null;
+    if (is3DRef.current && camera3DRef.current.mode === 'first_person') {
+      camera3DRef.current.yaw = seat.facing + Math.PI / 2;
+      camera3DRef.current.fpPitch = -0.02;
+    }
+  }, []);
+
+  const handleCopyInvite = useCallback(() => {
+    const url = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(roomId)}`;
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(url).catch(() => {});
+    }
+    pushToast(tRef.current.toasts.copiedLink);
+  }, [pushToast, roomId]);
+
+  const handleTogglePanel = useCallback((tab: 'people' | 'chat') => {
+    setPanelTab((prev) => {
+      const next = prev === tab ? null : tab;
+      if (next === 'chat') {
+        setUnreadChat(0);
+        window.setTimeout(() => chatInputRef.current?.focus(), 60);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleStatusChange = useCallback(
+    (next: UserStatus) => {
+      setStatus(next);
+      selfRef.current.status = next;
+      sendWs({ type: 'state', status: next });
+    },
+    [sendWs],
+  );
+
+  const handleSendChat = useCallback(
+    (text: string, scope: ChatScope) => {
+      sendWs({ type: 'chat', text, scope });
+    },
+    [sendWs],
+  );
+
+  const handleWave = useCallback(
+    (peerId: string) => {
+      const peer = peersRef.current.get(peerId);
+      sendWs({ type: 'wave', targetId: peerId });
+      if (peer) pushToast(tRef.current.toasts.waveSent(peer.name));
+    },
+    [pushToast, sendWs],
+  );
+
+  const handleSwitchMap = useCallback(
+    (nextMapId: MapId) => {
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        sendWs({ type: 'change_map', mapId: nextMapId });
+      } else {
+        // Offline / solo immediate reset
+        const fresh = cloneMap(getMap(nextMapId));
+        mapRef.current = fresh;
+        mapVersionRef.current += 1;
+        setMap(fresh);
+        setMapVersion(mapVersionRef.current);
+        undoStackRef.current = [];
+        redoStackRef.current = [];
+        setUndoCount(0);
+        setRedoCount(0);
+        setSelectedTarget(null);
+        camera3DRef.current.targetX = fresh.defaultSpawn.x;
+        camera3DRef.current.targetY = fresh.defaultSpawn.y;
+        camera3DRef.current.yaw = getDefaultYaw(fresh);
+        camera3DRef.current.fpPitch = -0.02;
+        camera3DRef.current.distance = getDefaultCameraDistance(fresh);
+        selfRef.current.facing = camera3DRef.current.yaw - Math.PI / 2;
+        selfRef.current.renderFacing = selfRef.current.facing;
+      }
+      setSettingsOpen(false);
+    },
+    [sendWs],
+  );
+
+  // Keyboard shortcuts (using event.code so Persian/Farsi keyboard layout works flawlessly!)
+  useEffect(() => {
+    const isTyping = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      // Undo / Redo in World Builder (works with Ctrl or Cmd)
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !isTyping(e.target) && buildModeRef.current) {
+        if (e.code === 'KeyZ' && !e.shiftKey) {
+          e.preventDefault();
+          handleUndo();
+          return;
+        }
+        if (e.code === 'KeyY' || (e.code === 'KeyZ' && e.shiftKey)) {
+          e.preventDefault();
+          handleRedo();
+          return;
+        }
+        if (e.code === 'KeyD' && selectedTargetRef.current) {
+          e.preventDefault();
+          handleDuplicateSelected();
+          return;
+        }
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isTyping(e.target)) {
+        if (e.code === 'Escape') {
+          (e.target as HTMLElement).blur();
+        }
+        return;
+      }
+
+      if (
+        e.code === 'ArrowUp' ||
+        e.code === 'ArrowDown' ||
+        e.code === 'ArrowLeft' ||
+        e.code === 'ArrowRight' ||
+        e.code === 'Space'
+      ) {
+        e.preventDefault();
+      }
+
+      keysRef.current.add(e.code);
+
+      // Resume AudioContext gracefully on first interaction if needed
+      if (audioEngine.getState() === 'suspended') {
+        void audioEngine.resume();
+      }
+
+      if (e.repeat) return;
+
+      switch (e.code) {
+        case 'KeyM':
+          void toggleMic();
+          break;
+        case 'KeyV':
+          void toggleCam();
+          break;
+        case 'KeyH':
+          toggleHand();
+          break;
+        case 'KeyB':
+          toggleBuildMode();
+          break;
+        case 'KeyC':
+          toggleCameraMode();
+          break;
+        case 'KeyR':
+          if (buildModeRef.current) {
+            e.preventDefault();
+            handleRotateAction();
+          }
+          break;
+        case 'Delete':
+        case 'Backspace':
+          if (buildModeRef.current && selectedTargetRef.current) {
+            e.preventDefault();
+            deleteHitTarget(selectedTargetRef.current);
+          }
+          break;
+        case 'KeyE':
+          if (!buildModeRef.current && (nearestSeatRef.current || selfRef.current.sittingSeatId)) {
+            sitNearest();
+          }
+          break;
+        case 'KeyT':
+          e.preventDefault();
+          if (buildModeRef.current && is3DRef.current) {
+            toggleTopDownView();
+          } else {
+            setPanelTab('chat');
+            setUnreadChat(0);
+            window.setTimeout(() => chatInputRef.current?.focus(), 40);
+          }
+          break;
+        case 'Slash':
+          e.preventDefault();
+          setPanelTab('chat');
+          setUnreadChat(0);
+          window.setTimeout(() => chatInputRef.current?.focus(), 40);
+          break;
+        case 'Escape':
+          setSettingsOpen(false);
+          setPanelTab(null);
+          if (buildModeRef.current) {
+            setSelectedTarget(null);
+            wallChainAnchorRef.current = null;
+            builderPreviewRef.current = { kind: 'none' };
+          }
+          break;
+        case 'Space': {
+          if (!micOnRef.current && !pttRef.current) {
+            pttRef.current = true;
+            setPttActive(true);
+            void ensureMicTrack().then((tr) => {
+              if (tr && pttRef.current) {
+                tr.enabled = true;
+                selfRef.current.micOn = true;
+                sendWs({ type: 'state', micOn: true });
+              } else if (!tr) {
+                pttRef.current = false;
+                setPttActive(false);
+              }
+            });
+          }
+          break;
+        }
+        case 'Digit1':
+        case 'Digit2':
+        case 'Digit3':
+        case 'Digit4':
+        case 'Digit5':
+        case 'Digit6': {
+          const idx = Number(e.code.slice(5)) - 1;
+          const em = QUICK_REACTIONS[idx];
+          if (em) triggerReaction(em);
+          break;
+        }
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      keysRef.current.delete(e.code);
+      if (e.code === 'Space' && pttRef.current) {
+        pttRef.current = false;
+        setPttActive(false);
+        if (!micOnRef.current) {
+          if (localAudioTrackRef.current) {
+            localAudioTrackRef.current.enabled = false;
+          }
+          selfRef.current.micOn = false;
+          sendWs({ type: 'state', micOn: false, speaking: false });
+        }
+      }
+    };
+
+    const onBlur = () => {
+      keysRef.current.clear();
+      if (pttRef.current) {
+        pttRef.current = false;
+        setPttActive(false);
+        if (!micOnRef.current && localAudioTrackRef.current) {
+          localAudioTrackRef.current.enabled = false;
+          selfRef.current.micOn = false;
+          sendWs({ type: 'state', micOn: false, speaking: false });
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [
+    audioEngine,
+    deleteHitTarget,
+    toggleTopDownView,
+    ensureMicTrack,
+    handleDuplicateSelected,
+    handleRedo,
+    handleRotateAction,
+    handleUndo,
+    sendWs,
+    sitNearest,
+    toggleBuildMode,
+    toggleCam,
+    toggleCameraMode,
+    toggleHand,
+    toggleMic,
+    triggerReaction,
+  ]);
+
+  // Main 60 FPS Simulation + Spatial Audio + Canvas Render loop
+  useEffect(() => {
+    if (!rendererRef.current) {
+      rendererRef.current = new FloorRenderer();
+    }
+    const renderer = rendererRef.current;
+
+    let rafId = 0;
+    let lastFrame = performance.now();
+    let lastHudSync = 0;
+    let lastProximitySync = 0;
+
+    const frame = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastFrame) / 1000));
+      lastFrame = now;
+      const timeSec = now / 1000;
+
+      const curMap = mapRef.current;
+      const curSettings = settingsRef.current;
+      const self = selfRef.current;
+      const keys = keysRef.current;
+
+      // 0. Smooth keyboard turning & subtle drag-release inertia in 3D mode
+      const cam3d = camera3DRef.current;
+      const inFirstPerson = is3DRef.current && cam3d.mode === 'first_person' && !buildModeRef.current;
+      if (is3DRef.current) {
+        const turnSpeed = inFirstPerson ? 1.75 : 1.85;
+        if (keys.has('KeyQ') || (inFirstPerson && keys.has('ArrowLeft'))) {
+          cam3d.yaw -= dt * turnSpeed;
+          lookRef.current.velYaw = 0;
+        }
+        if (
+          (keys.has('KeyE') && (buildModeRef.current || (!nearestSeatRef.current && !self.sittingSeatId))) ||
+          (inFirstPerson && keys.has('ArrowRight'))
+        ) {
+          cam3d.yaw += dt * turnSpeed;
+          lookRef.current.velYaw = 0;
+        }
+
+        // Gentle exponential coast when releasing a mouse/touch flick drag
+        const lk = lookRef.current;
+        if (!dragRef.current.active && (Math.abs(lk.velYaw) > 0.004 || Math.abs(lk.velPitch) > 0.004)) {
+          cam3d.yaw += lk.velYaw * dt;
+          if (inFirstPerson) {
+            cam3d.fpPitch = Math.max(-1.12, Math.min(1.02, cam3d.fpPitch + lk.velPitch * dt));
+          } else {
+            cam3d.pitch = Math.max(0.28, Math.min(1.52, cam3d.pitch + lk.velPitch * dt));
+          }
+          const damp = Math.exp(-11 * dt);
+          lk.velYaw *= damp;
+          lk.velPitch *= damp;
+        }
+      }
+
+      // 1. Input vector (WASD / Arrows / Touch Joystick — camera-relative in 3D mode!)
+      let ix = joyVecRef.current.x;
+      let iy = joyVecRef.current.y;
+      if (keys.has('KeyW') || keys.has('ArrowUp')) iy -= 1;
+      if (keys.has('KeyS') || keys.has('ArrowDown')) iy += 1;
+      if (keys.has('KeyA') || (!inFirstPerson && keys.has('ArrowLeft'))) ix -= 1;
+      if (keys.has('KeyD') || (!inFirstPerson && keys.has('ArrowRight'))) ix += 1;
+
+      const sprinting = keys.has('ShiftLeft') || keys.has('ShiftRight');
+      const isCompactIndoor = curMap.id === 'classroom' && inFirstPerson;
+      const moveSpeed = isCompactIndoor ? (sprinting ? 245 : 155) : sprinting ? 330 : 235;
+
+      const inputMag = Math.hypot(ix, iy);
+      if (inputMag > 0.05) {
+        const localRight = ix / Math.max(1, inputMag);
+        const localFwd = -iy / Math.max(1, inputMag);
+        let wxDir = localRight;
+        let wyDir = -localFwd;
+        if (is3DRef.current) {
+          const sinY = Math.sin(cam3d.yaw);
+          const cosY = Math.cos(cam3d.yaw);
+          // fwd = (sinY, -cosY), right = (cosY, sinY)
+          wxDir = localFwd * sinY + localRight * cosY;
+          wyDir = localFwd * -cosY + localRight * sinY;
+        }
+
+        if (buildModeRef.current) {
+          // In Build Mode, WASD pans the architect camera smoothly over the 3D floor (scales w/ zoom!)
+          moveVelRef.current.x = 0;
+          moveVelRef.current.y = 0;
+          cam3d.followSelf = false;
+          cameraRef.current.followSelf = false;
+          const basePan = Math.max(380, cam3d.distance * 24);
+          const panSpeed = sprinting ? basePan * 1.9 : basePan;
+          cam3d.targetX = Math.max(0, Math.min(curMap.width, cam3d.targetX + wxDir * panSpeed * dt));
+          cam3d.targetY = Math.max(0, Math.min(curMap.height, cam3d.targetY + wyDir * panSpeed * dt));
+          cameraRef.current.x = cam3d.targetX;
+          cameraRef.current.y = cam3d.targetY;
+        } else {
+          // Manual movement cancels auto-walk & stands up, with smooth velocity acceleration
+          pathRef.current = [];
+          pendingSeatRef.current = null;
+          self.sittingSeatId = null;
+          cameraRef.current.followSelf = true;
+          cam3d.followSelf = true;
+
+          const accel = 1 - Math.exp(-15 * dt);
+          moveVelRef.current.x += (wxDir * moveSpeed - moveVelRef.current.x) * accel;
+          moveVelRef.current.y += (wyDir * moveSpeed - moveVelRef.current.y) * accel;
+
+      const selfFloorLevel: 0 | 1 = selfElevRef.current >= 1.85 ? 1 : 0;
+      const nextPos = resolveCollisions(
+        curMap,
+        self.x + moveVelRef.current.x * dt,
+        self.y + moveVelRef.current.y * dt,
+        undefined,
+        selfFloorLevel,
+      );
+      self.x = nextPos.x;
+      self.y = nextPos.y;
+      self.facing = inFirstPerson ? cam3d.yaw - Math.PI / 2 : Math.atan2(wyDir, wxDir);
+        }
+      } else if (pathRef.current.length > 0) {
+        moveVelRef.current.x = 0;
+        moveVelRef.current.y = 0;
+        const wp = pathRef.current[0];
+        const dx = wp.x - self.x;
+        const dy = wp.y - self.y;
+        const dist = Math.hypot(dx, dy);
+        const step = moveSpeed * dt;
+
+        if (dist <= step + 2) {
+          self.x = wp.x;
+          self.y = wp.y;
+          pathRef.current.shift();
+          if (pathRef.current.length === 0 && pendingSeatRef.current) {
+            self.x = pendingSeatRef.current.x;
+            self.y = pendingSeatRef.current.y;
+            self.facing = pendingSeatRef.current.facing;
+            self.sittingSeatId = pendingSeatRef.current.id;
+            if (is3DRef.current && cam3d.mode === 'first_person') {
+              cam3d.yaw = pendingSeatRef.current.facing + Math.PI / 2;
+              cam3d.fpPitch = -0.02;
+            }
+            pendingSeatRef.current = null;
+          }
+        } else {
+          const nx = dx / dist;
+          const ny = dy / dist;
+          const selfLvl: 0 | 1 = selfElevRef.current >= 1.85 ? 1 : 0;
+          const resolved = resolveCollisions(curMap, self.x + nx * step, self.y + ny * step, undefined, selfLvl);
+          // Abort path if wedged unexpectedly
+          if (Math.hypot(resolved.x - self.x, resolved.y - self.y) < step * 0.12) {
+            pathRef.current = [];
+            pendingSeatRef.current = null;
+          } else {
+            self.x = resolved.x;
+            self.y = resolved.y;
+            self.facing = Math.atan2(ny, nx);
+          }
+        }
+      }
+
+      // Smooth gentle deceleration when releasing movement keys (eliminates stop-start jerk)
+      if (inputMag <= 0.05 && pathRef.current.length === 0 && !buildModeRef.current && !self.sittingSeatId) {
+        const mv = moveVelRef.current;
+        if (Math.hypot(mv.x, mv.y) > 2) {
+          const selfLvl: 0 | 1 = selfElevRef.current >= 1.85 ? 1 : 0;
+          const nextPos = resolveCollisions(curMap, self.x + mv.x * dt, self.y + mv.y * dt, undefined, selfLvl);
+          self.x = nextPos.x;
+          self.y = nextPos.y;
+          const decel = Math.exp(-16 * dt);
+          mv.x *= decel;
+          mv.y *= decel;
+        } else {
+          mv.x = 0;
+          mv.y = 0;
+        }
+      }
+
+      // Smoothly update walkable floor elevation (stays under 2nd-floor ceilings, climbs stairs & tall_stairs to +3.0m!)
+      const sittingSeat = self.sittingSeatId
+        ? curMap.seats.find((s) => s.id === self.sittingSeatId)
+        : undefined;
+      const targetSelfElev = sittingSeat
+        ? getFloorElevation(curMap, sittingSeat.x, sittingSeat.y, undefined, sittingSeat.level === 1 ? 1 : 0)
+        : getFloorElevation(curMap, self.x, self.y, selfElevRef.current);
+      if (Math.abs(targetSelfElev - selfElevRef.current) > 0.002) {
+        selfElevRef.current += (targetSelfElev - selfElevRef.current) * Math.min(1, dt * 16);
+      } else {
+        selfElevRef.current = targetSelfElev;
+      }
+
+      // In 1st-person view, sync avatar head facing with your camera gaze so peers see where you look
+      if (is3DRef.current && cam3d.mode === 'first_person' && !buildModeRef.current && !self.sittingSeatId && pathRef.current.length === 0) {
+        self.facing = cam3d.yaw - Math.PI / 2;
+      }
+
+      // Smooth visual interpolation for self
+      self.renderX += (self.x - self.renderX) * Math.min(1, dt * 22);
+      self.renderY += (self.y - self.renderY) * Math.min(1, dt * 22);
+      self.renderFacing = lerpAngle(self.renderFacing, self.facing, Math.min(1, dt * 16));
+
+      // Detect active zone transitions
+      const zone = findZoneAt(curMap, self.x, self.y);
+      const nextZoneId = zone ? zone.id : null;
+      self.zoneId = nextZoneId;
+
+      if (nextZoneId !== lastZoneIdRef.current) {
+        const prevZone = getZoneById(curMap, lastZoneIdRef.current);
+        lastZoneIdRef.current = nextZoneId;
+        if (zone?.kind === 'private') {
+          audioEngine.playUiCue('enter_private');
+          pushToast(
+            tRef.current.toasts.enteredPrivate(
+              localeRef.current === 'fa' ? zone.nameFa : zone.nameEn,
+            ),
+          );
+          setChatScope('zone');
+        } else if (zone?.kind === 'stage') {
+          audioEngine.playUiCue('enter_stage');
+          pushToast(
+            tRef.current.toasts.enteredStage(
+              localeRef.current === 'fa' ? zone.nameFa : zone.nameEn,
+            ),
+          );
+        } else if (prevZone) {
+          audioEngine.playUiCue('leave_private');
+          pushToast(tRef.current.toasts.leftZone);
+          setChatScope((prev) => (prev === 'zone' ? 'nearby' : prev));
+        }
+      }
+
+      // Find nearest unoccupied seat within 48px
+      let closestSeat: SeatPoint | null = null;
+      let closestDist = 48;
+      if (!self.sittingSeatId) {
+        for (const seat of curMap.seats) {
+          const d = Math.hypot(seat.x - self.x, seat.y - self.y);
+          if (d < closestDist) {
+            let taken = false;
+            for (const p of peersRef.current.values()) {
+              if (p.sittingSeatId === seat.id) {
+                taken = true;
+                break;
+              }
+            }
+            if (!taken) {
+              closestDist = d;
+              closestSeat = seat;
+            }
+          }
+        }
+      }
+      nearestSeatRef.current = closestSeat;
+
+      // Broadcast movement to server cleanly (~20Hz when moving)
+      const ls = lastSentMoveRef.current;
+      const movedEnough =
+        Math.hypot(self.x - ls.x, self.y - ls.y) > 1.5 ||
+        Math.abs(self.facing - ls.facing) > 0.12 ||
+        self.zoneId !== ls.zoneId ||
+        self.sittingSeatId !== ls.seat;
+      if (movedEnough && now - ls.at >= 48) {
+        ls.x = self.x;
+        ls.y = self.y;
+        ls.facing = self.facing;
+        ls.zoneId = self.zoneId;
+        ls.seat = self.sittingSeatId;
+        ls.at = now;
+        sendWs({
+          type: 'move',
+          x: Math.round(self.x * 10) / 10,
+          y: Math.round(self.y * 10) / 10,
+          facing: Math.round(self.facing * 100) / 100,
+          zoneId: self.zoneId,
+          sittingSeatId: self.sittingSeatId,
+        });
+      }
+
+      // Local microphone VAD
+      const effectiveMic = micOnRef.current || pttRef.current;
+      const micLevel = effectiveMic ? audioEngine.getLocalMicLevel() : 0;
+      self.audioLevel = micLevel;
+      const isSpeakingNow = effectiveMic && micLevel > 0.085;
+      self.speaking = isSpeakingNow;
+      if (isSpeakingNow !== lastSpeakingSentRef.current) {
+        lastSpeakingSentRef.current = isSpeakingNow;
+        sendWs({ type: 'state', speaking: isSpeakingNow });
+      }
+
+      // 2. Update 3D Web Audio listener position (synced to live 3D camera yaw so left/right ears match your view!)
+      const earHeadTracked = is3DRef.current ? true : curSettings.headTracked;
+      const earFacing = is3DRef.current
+        ? curSettings.headTracked && cam3d.mode !== 'first_person'
+          ? self.renderFacing
+          : cam3d.yaw - Math.PI / 2
+        : self.renderFacing;
+
+      const curPpm = getMapPxPerMeter(curMap);
+      const scaleFactor = curPpm / PX_PER_METER;
+      const effectiveHearingPx = Math.round(curSettings.hearingRadius * scaleFactor);
+      audioEngine.setPxPerMeter(curPpm);
+
+      audioEngine.updateListener(
+        self.renderX,
+        self.renderY,
+        earFacing,
+        earHeadTracked,
+      );
+
+      // 3. Smooth remote peers & update their spatial HRTF + wall occlusion filters
+      const peersArr: RenderPeer[] = [];
+      for (const p of peersRef.current.values()) {
+        p.renderX += (p.x - p.renderX) * Math.min(1, dt * 13);
+        p.renderY += (p.y - p.renderY) * Math.min(1, dt * 13);
+        p.renderFacing = lerpAngle(p.renderFacing, p.facing, Math.min(1, dt * 12));
+        p.audioLevel = audioEngine.getPeerAudioLevel(p.id);
+
+        const link = computeAcousticLink({
+          map: curMap,
+          listenerX: self.renderX,
+          listenerY: self.renderY,
+          listenerFacing: earFacing,
+          listenerZoneId: self.zoneId,
+          sourceX: p.renderX,
+          sourceY: p.renderY,
+          sourceZoneId: p.zoneId,
+          maxDistance: effectiveHearingPx,
+          wallOcclusionEnabled: curSettings.wallOcclusion,
+          headTracked: earHeadTracked,
+        });
+        p.link = link;
+        audioEngine.updatePeerSpatial(p.id, p.renderX, p.renderY, link);
+        peersArr.push(p);
+      }
+
+      // 4. Update synthesized spatial Demo Sources through exact same HRTF + wall occlusion
+      const demoRenderList: RenderDemoSource[] = [];
+      const demoCtrl = demoCtrlRef.current;
+      if (demoEnabledRef.current && demoCtrl) {
+        for (const def of curMap.demoSources) {
+          const demoMaxPx = def.maxDistance ? Math.round(def.maxDistance * scaleFactor) : Math.round(480 * scaleFactor);
+          const link = computeAcousticLink({
+            map: curMap,
+            listenerX: self.renderX,
+            listenerY: self.renderY,
+            listenerFacing: earFacing,
+            listenerZoneId: self.zoneId,
+            sourceX: def.x,
+            sourceY: def.y,
+            sourceZoneId: def.zoneId,
+            maxDistance: Math.max(effectiveHearingPx, demoMaxPx),
+            wallOcclusionEnabled: curSettings.wallOcclusion,
+            headTracked: earHeadTracked,
+          });
+          demoCtrl.updateSpatial(def.id, link);
+          demoRenderList.push({
+            def,
+            speaking: demoCtrl.isSpeaking(def.id),
+            audioLevel: demoCtrl.getLevel(def.id),
+            link,
+          });
+        }
+      }
+
+      // 5. Proximity-aware P2P WebRTC connection sync (with hysteresis, ~2Hz)
+      if (now - lastProximitySync >= 480) {
+        lastProximitySync = now;
+        const connectDist = effectiveHearingPx + Math.round(190 * scaleFactor);
+        const disconnectDist = effectiveHearingPx + Math.round(320 * scaleFactor);
+        const prevSet = activeDesiredPeersRef.current;
+        const nextSet = new Set<string>();
+        const selfZone = getZoneById(curMap, self.zoneId);
+
+        for (const p of peersArr) {
+          const d = Math.hypot(p.x - self.x, p.y - self.y);
+          const pZone = getZoneById(curMap, p.zoneId);
+          const samePrivate =
+            selfZone?.kind === 'private' && pZone?.kind === 'private' && selfZone.id === pZone.id;
+          const eitherStage = selfZone?.kind === 'stage' || pZone?.kind === 'stage';
+          const threshold = prevSet.has(p.id) ? disconnectDist : connectDist;
+          const screenVisible = (p.screenOn || screenOnRef.current) && d <= disconnectDist + 160;
+
+          if (samePrivate || eitherStage || d <= threshold || screenVisible) {
+            nextSet.add(p.id);
+          }
+        }
+
+        activeDesiredPeersRef.current = nextSet;
+        meshRef.current?.syncDesiredPeers(nextSet);
+      }
+
+      // 6. Prune expired emoji reactions
+      if (reactionsRef.current.length > 0) {
+        const cutoff = Date.now() - 2500;
+        if (reactionsRef.current[0].timestamp < cutoff) {
+          reactionsRef.current = reactionsRef.current.filter((r) => r.timestamp >= cutoff);
+        }
+      }
+
+      // 7. Smooth camera following (both 2D & 3D rigs)
+      const cam = cameraRef.current;
+      const draggingPan = dragRef.current.active && dragRef.current.mode === 'pan';
+      if (cam.followSelf && !draggingPan) {
+        const ease = Math.min(1, dt * 7.5);
+        cam.x += (self.renderX - cam.x) * ease;
+        cam.y += (self.renderY - cam.y) * ease;
+      }
+      if (cam3d.followSelf && !draggingPan && !buildModeRef.current) {
+        const ease = Math.min(1, dt * 8.5);
+        cam3d.targetX += (self.renderX - cam3d.targetX) * ease;
+        cam3d.targetY += (self.renderY - cam3d.targetY) * ease;
+      }
+
+      // 8. Render active 3D WebGL world OR crisp 2D fallback canvas
+      const canvas = canvasRef.current;
+      if (canvas) {
+        const vw = canvas.clientWidth;
+        const vh = canvas.clientHeight;
+        if (vw > 0 && vh > 0) {
+          if (is3DRef.current && world3dRef.current) {
+            try {
+              world3dRef.current.resize(vw, vh);
+              world3dRef.current.render({
+                map: curMap,
+                mapVersion: mapVersionRef.current,
+                locale: localeRef.current,
+                timeSec,
+                cameraState: cam3d,
+                self,
+                peers: peersArr,
+                demoEnabled: demoEnabledRef.current,
+                demoSources: demoRenderList,
+                path: pathRef.current,
+                clickRipple: clickRippleRef.current,
+                reactions: reactionsRef.current,
+                nearestSeat: nearestSeatRef.current,
+                hearingRadius: effectiveHearingPx,
+                showHearingRing: curSettings.showHearingRing,
+                showAcousticRays: curSettings.showAcousticRays,
+                hoveredPeerId: hoveredPeerRef.current,
+                buildMode: buildModeRef.current,
+                buildLevel: builderCfgRef.current.buildLevel,
+                showUpperFloor: builderCfgRef.current.showUpperFloor,
+                selfElevM: selfElevRef.current,
+                builderPreview: builderPreviewRef.current,
+                selectedTarget: selectedTargetRef.current,
+                eraseHoverTarget: eraseHoverRef.current,
+                resizeRoomBounds:
+                  buildModeRef.current &&
+                  (builderCfgRef.current.tool === 'select' || builderCfgRef.current.tool === 'room')
+                    ? (() => {
+                        const info = resolveResizableBounds(curMap, selectedTargetRef.current);
+                        return info ? { rect: info.rect, kind: info.kind } : null;
+                      })()
+                    : null,
+                hoveredCorner: hoveredCornerRef.current,
+                activeResizeCorner: activeResizeCornerRef.current,
+                resizeOpenHighlights: resizeOpenHighlightsRef.current,
+              });
+            } catch (err) {
+              console.error('3D render error, falling back to 2D:', err);
+              setWebglSupported(false);
+              setIs3D(false);
+            }
+          } else if (!is3DRef.current) {
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            const targetW = Math.max(1, Math.round(vw * dpr));
+            const targetH = Math.max(1, Math.round(vh * dpr));
+            if (canvas.width !== targetW || canvas.height !== targetH) {
+              canvas.width = targetW;
+              canvas.height = targetH;
+            }
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              try {
+                renderer.render(ctx, vw, vh, dpr, {
+                  map: curMap,
+                  locale: localeRef.current,
+                  timeSec,
+                  camera: cam,
+                  self,
+                  peers: peersArr,
+                  demoEnabled: demoEnabledRef.current,
+                  demoSources: demoRenderList,
+                  path: pathRef.current,
+                  clickRipple: clickRippleRef.current,
+                  reactions: reactionsRef.current,
+                  nearestSeat: nearestSeatRef.current,
+                  hearingRadius: effectiveHearingPx,
+                  showHearingRing: curSettings.showHearingRing,
+                  showAcousticRays: curSettings.showAcousticRays,
+                  hoveredPeerId: hoveredPeerRef.current,
+                });
+                // Subtle 2D builder preview & draggable room corner handles overlay
+                if (buildModeRef.current) {
+                  const showHandles =
+                    builderCfgRef.current.tool === 'select' || builderCfgRef.current.tool === 'room';
+                  const rInfo = showHandles
+                    ? resolveResizableBounds(curMap, selectedTargetRef.current)
+                    : null;
+                  draw2DBuilderOverlay(ctx, vw, vh, dpr, cam, builderPreviewRef.current, {
+                    ppm: curPpm,
+                    resizeBounds: rInfo ? { rect: rInfo.rect, kind: rInfo.kind } : null,
+                    hoveredCorner: hoveredCornerRef.current,
+                    activeCorner: activeResizeCornerRef.current,
+                    openHighlights: resizeOpenHighlightsRef.current,
+                  });
+                }
+              } catch (err) {
+                console.error('Canvas render error:', err);
+              }
+            }
+          }
+        }
+      }
+
+      // 9. Throttled HUD snapshot update (~7 Hz)
+      if (now - lastHudSync >= 140) {
+        lastHudSync = now;
+        const isUpstairs = selfElevRef.current >= 1.85;
+        setOnFloor2((prev) => (prev === isUpstairs ? prev : isUpstairs));
+
+        const sortedPeers: PeerListItem[] = peersArr
+          .map((p) => {
+            const pz = getZoneById(curMap, p.zoneId);
+            return {
+              peer: { ...p },
+              link: p.link!,
+              volume: audioEngine.getPeerVolume(p.id),
+              zoneName: pz ? (localeRef.current === 'fa' ? pz.nameFa : pz.nameEn) : null,
+            };
+          })
+          .sort((a, b) => {
+            if (a.link.audible !== b.link.audible) return a.link.audible ? -1 : 1;
+            return a.link.distancePx - b.link.distancePx;
+          });
+
+        const demoItems: DemoListItem[] = demoRenderList.map((d) => ({
+          def: d.def,
+          link: d.link,
+          speaking: d.speaking,
+          volume: audioEngine.getPeerVolume(d.def.id),
+        }));
+
+        // Build nearby video tiles strip
+        const videoTiles: VideoTileItem[] = [];
+        if (camOnRef.current && localCamStreamRef.current) {
+          videoTiles.push({
+            id: self.id,
+            name: self.name,
+            color: self.color,
+            stream: localCamStreamRef.current,
+            isSelf: true,
+            micOn: effectiveMic,
+            speaking: self.speaking,
+          });
+        }
+        let activeScreen: ScreenShareItem | null = null;
+        if (screenOnRef.current && localScreenStreamRef.current) {
+          activeScreen = {
+            id: self.id,
+            name: self.name,
+            stream: localScreenStreamRef.current,
+          };
+        }
+
+        for (const item of sortedPeers) {
+          const media = remoteMediaRef.current.get(item.peer.id);
+          if (!media) continue;
+          if (media.camStream && item.peer.camOn && item.link.audible) {
+            videoTiles.push({
+              id: item.peer.id,
+              name: item.peer.name,
+              color: item.peer.color,
+              stream: media.camStream,
+              isSelf: false,
+              micOn: item.peer.micOn,
+              speaking: item.peer.speaking,
+              muffled: item.link.occludedCount > 0,
+            });
+          }
+          if (!activeScreen && media.screenStream && item.peer.screenOn) {
+            if (item.link.audible || item.link.relation === 'same_private' || item.link.relation === 'stage_broadcast') {
+              activeScreen = {
+                id: item.peer.id,
+                name: item.peer.name,
+                stream: media.screenStream,
+              };
+            }
+          }
+        }
+
+        setHud({
+          selfX: self.renderX,
+          selfY: self.renderY,
+          zoneId: self.zoneId,
+          micLevel,
+          canSit: Boolean(nearestSeatRef.current),
+          isSitting: Boolean(self.sittingSeatId),
+          peerItems: sortedPeers,
+          demoItems,
+          miniPeers: peersArr.map((p) => ({
+            id: p.id,
+            x: p.renderX,
+            y: p.renderY,
+            color: p.color,
+            speaking: p.speaking,
+          })),
+          videoTiles,
+          screenShare: activeScreen,
+          audioSuspended: audioEngine.getState() === 'suspended',
+        });
+      }
+
+      rafId = window.requestAnimationFrame(frame);
+    };
+
+    rafId = window.requestAnimationFrame(frame);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [audioEngine, pushToast, sendWs]);
+
+  // Convert screen pointer coords -> world map pixel coords (3D floor raycast at active floor plane OR 2D inverse projection)
+  const screenToWorld = useCallback((clientX: number, clientY: number, planeLevelOverride?: 0 | 1) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return { x: 0, y: 0 };
+    const rect = canvas.getBoundingClientRect();
+    if (is3DRef.current && world3dRef.current) {
+      const planeY =
+        planeLevelOverride !== undefined
+          ? planeLevelOverride * LEVEL_HEIGHT_M
+          : buildModeRef.current
+            ? builderCfgRef.current.buildLevel * LEVEL_HEIGHT_M
+            : selfElevRef.current >= 1.85
+              ? LEVEL_HEIGHT_M
+              : 0;
+      const hit = world3dRef.current.screenToWorldPx(clientX, clientY, rect, planeY);
+      if (hit) return hit;
+    }
+    const cam = cameraRef.current;
+    return {
+      x: (clientX - rect.left - rect.width / 2) / cam.zoom + cam.x,
+      y: (clientY - rect.top - rect.height / 2) / cam.zoom + cam.y,
+    };
+  }, []);
+
+  const clampToFloor = useCallback((wx: number, wy: number) => {
+    const b = mapRef.current.outerBounds;
+    return {
+      x: Math.max(b.x + 8, Math.min(b.x + b.w - 8, wx)),
+      y: Math.max(b.y + 8, Math.min(b.y + b.h - 8, wy)),
+    };
+  }, []);
+
+  const snapWithCfg = useCallback((val: number, cfg: BuilderConfig) => {
+    const step = cfg.snapStep > 0 ? cfg.snapStep : 32;
+    return snapCoord(val, cfg.snapGrid && cfg.snapStep > 0, step);
+  }, []);
+
+  const alignWallEnd = useCallback(
+    (sx: number, sy: number, rawX: number, rawY: number, cfg: BuilderConfig) => {
+      // 1. Magnet-snap directly onto any nearby existing wall endpoint OR segment (T-junction!) on the same floor
+      const endMag = snapToWallAnchor(mapRef.current.walls, rawX, rawY, 28, 20, cfg.buildLevel);
+      if (endMag.snapped) return { x: endMag.x, y: endMag.y };
+
+      let ex = snapWithCfg(rawX, cfg);
+      let ey = snapWithCfg(rawY, cfg);
+      if (cfg.wallAngleSnap) {
+        const dx = ex - sx;
+        const dy = ey - sy;
+        const len = Math.hypot(dx, dy);
+        if (len >= 12) {
+          const oct = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+          const snappedLen = cfg.snapGrid && cfg.snapStep > 0
+            ? Math.max(cfg.snapStep, Math.round(len / cfg.snapStep) * cfg.snapStep)
+            : len;
+          ex = Math.round(sx + Math.cos(oct) * snappedLen);
+          ey = Math.round(sy + Math.sin(oct) * snappedLen);
+          // Also pull orthogonal ray endpoint flush onto any crossed/nearby perpendicular wall line!
+          const rayMag = snapToWallAnchor(mapRef.current.walls, ex, ey, 24, 18, cfg.buildLevel);
+          if (rayMag.snapped) {
+            if (Math.abs(Math.cos(oct)) > 0.95) ex = rayMag.x;
+            else if (Math.abs(Math.sin(oct)) > 0.95) ey = rayMag.y;
+            else return { x: rayMag.x, y: rayMag.y };
+          }
+        }
+      }
+      return { x: ex, y: ey };
+    },
+    [snapWithCfg],
+  );
+
+  /** Picks exact 3D geometry first via Three.js raycaster, then falls back to 2D floor hit-test */
+  const pickElementAt = useCallback(
+    (clientX: number, clientY: number, worldPt: { x: number; y: number }, filter: EraseFilter = 'all'): HitTarget | null => {
+      const canvas = canvasRef.current;
+      if (is3DRef.current && world3dRef.current && canvas) {
+        const hit3d = world3dRef.current.pickTargetAtScreen(
+          clientX,
+          clientY,
+          canvas.getBoundingClientRect(),
+          filter,
+        );
+        if (hit3d) return hit3d;
+      }
+      return hitTestMapElement(
+        mapRef.current,
+        worldPt.x,
+        worldPt.y,
+        filter,
+        builderCfgRef.current.buildLevel,
+      );
+    },
+    [],
+  );
+
+  const buildFurnitureFromCursor = useCallback(
+    (wx: number, wy: number, cfg: BuilderConfig): FurnitureItem => {
+      const preset = FURNITURE_CATALOG.find((p) => p.kind === cfg.furnitureKind) ?? FURNITURE_CATALOG[0];
+      const sx = snapWithCfg(wx, cfg);
+      const sy = snapWithCfg(wy, cfg);
+      // tall_stairs always connects Floor 1 (0m) up to Floor 2 (+3.0m)
+      const itemLevel: 0 | 1 | undefined =
+        preset.kind === 'tall_stairs' ? undefined : cfg.buildLevel === 1 ? 1 : undefined;
+      const temp: FurnitureItem = {
+        id: '__ghost__',
+        kind: preset.kind,
+        x: sx,
+        y: sy,
+        w: preset.w,
+        h: preset.h,
+        rotation: cfg.rotationRad,
+        color: cfg.color || preset.defaultColor,
+        accent: preset.defaultAccent,
+        solid: preset.solid,
+        ...(itemLevel === 1 ? { level: 1 as const } : {}),
+      };
+      if (!isCircularFurniture(temp)) {
+        temp.x = sx - preset.w / 2;
+        temp.y = sy - preset.h / 2;
+      }
+      if (preset.autoCutWall) {
+        // Preview-align doors, double doors & framed windows right onto the nearest wall on the active floor!
+        const rawCenter: FurnitureItem = {
+          ...temp,
+          x: wx - preset.w / 2,
+          y: wy - preset.h / 2,
+        };
+        const aligned = snapOpeningToWall(mapRef.current.walls, rawCenter, 40);
+        if (aligned.snapped) return aligned.item;
+      }
+      return temp;
+    },
+    [snapWithCfg],
+  );
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (audioEngine.getState() === 'suspended') {
+      void audioEngine.resume();
+    }
+    if (typeof document !== 'undefined' && document.pointerLockElement === e.currentTarget) {
+      return;
+    }
+    e.currentTarget.setPointerCapture(e.pointerId);
+    lookRef.current = {
+      lastX: e.clientX,
+      lastY: e.clientY,
+      lastAt: performance.now(),
+      velYaw: 0,
+      velPitch: 0,
+    };
+
+    const wRaw = screenToWorld(e.clientX, e.clientY);
+    const wClamped = clampToFloor(wRaw.x, wRaw.y);
+    const cam3d = camera3DRef.current;
+
+    // Right-click / Middle-click / Alt+drag -> smooth 3D camera orbit (or 2D pan)
+    const wantOrbit =
+      is3DRef.current &&
+      (e.button === 2 || e.button === 1 || e.altKey || (!buildModeRef.current && cam3d.mode === 'first_person'));
+    const wantPan = e.shiftKey && e.button === 0;
+
+    if (wantOrbit) {
+      if (e.button === 2 && wallChainAnchorRef.current) {
+        wallChainAnchorRef.current = null;
+        builderPreviewRef.current = { kind: 'none' };
+      }
+      dragRef.current = {
+        active: true,
+        mode: 'orbit',
+        moved: false,
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        worldStartX: wClamped.x,
+        worldStartY: wClamped.y,
+        camStartX: cam3d.targetX,
+        camStartY: cam3d.targetY,
+        yawStart: cam3d.yaw,
+        pitchStart: cam3d.pitch,
+        fpPitchStart: cam3d.fpPitch,
+        moveTarget: null,
+        moveOrigX: 0,
+        moveOrigY: 0,
+        moveRecordedUndo: false,
+      };
+      return;
+    }
+
+    if (buildModeRef.current && e.button === 0 && !wantPan) {
+      const cfg = builderCfgRef.current;
+
+      // Priority: grabbing any of the 4 glowing corner resize handles on the selected room/floor/zone
+      if (cfg.tool === 'select' || cfg.tool === 'room') {
+        const resInfo = resolveResizableBounds(mapRef.current, selectedTargetRef.current);
+        if (resInfo) {
+          const canvas = canvasRef.current;
+          const corner: RectCorner | null =
+            is3DRef.current && world3dRef.current && canvas
+              ? world3dRef.current.pickRoomCornerAtScreen(e.clientX, e.clientY, canvas.getBoundingClientRect())
+              : hitTestRoomCorner2D(
+                  resInfo.rect,
+                  wRaw.x,
+                  wRaw.y,
+                  26 / Math.max(0.35, cameraRef.current.zoom),
+                );
+          if (corner) {
+            const snap = captureRoomResizeSnapshot(mapRef.current, resInfo);
+            if (snap) {
+              const lvlPt = screenToWorld(e.clientX, e.clientY, resInfo.rect.level);
+              activeResizeCornerRef.current = corner;
+              hoveredCornerRef.current = corner;
+              resizeOpenHighlightsRef.current = [];
+              setCornerCursor('grabbing');
+              const ppm = getMapPxPerMeter(mapRef.current);
+              setRoomActionHint({
+                label: `⤢ ${(resInfo.rect.w / ppm).toFixed(1)} × ${(resInfo.rect.h / ppm).toFixed(1)} m`,
+                tone: 'orange',
+              });
+              dragRef.current = {
+                active: true,
+                mode: 'build_resize_room',
+                moved: false,
+                pointerId: e.pointerId,
+                startX: e.clientX,
+                startY: e.clientY,
+                worldStartX: lvlPt.x,
+                worldStartY: lvlPt.y,
+                camStartX: cam3d.targetX,
+                camStartY: cam3d.targetY,
+                yawStart: cam3d.yaw,
+                pitchStart: cam3d.pitch,
+                fpPitchStart: cam3d.fpPitch,
+                moveTarget: selectedTargetRef.current,
+                moveOrigX: resInfo.rect.x,
+                moveOrigY: resInfo.rect.y,
+                moveRecordedUndo: false,
+                resizeCorner: corner,
+                resizeSnapshot: snap,
+                resizeLastRect: { ...resInfo.rect },
+              };
+              return;
+            }
+          }
+        }
+      }
+
+      const sx = snapWithCfg(wClamped.x, cfg);
+      const sy = snapWithCfg(wClamped.y, cfg);
+
+      if (cfg.tool === 'wall') {
+        const wp = WALL_PRESETS.find((p) => p.material === cfg.wallMaterial) ?? WALL_PRESETS[0];
+        const customColor = cfg.wallColor || undefined;
+        const customHeight = cfg.wallHeightM;
+        const lvl = cfg.buildLevel === 1 ? (1 as const) : undefined;
+        if (cfg.wallChain && wallChainAnchorRef.current) {
+          const anchor = wallChainAnchorRef.current;
+          const end = alignWallEnd(anchor.x, anchor.y, wClamped.x, wClamped.y, cfg);
+          if (Math.hypot(end.x - anchor.x, end.y - anchor.y) >= 24) {
+            const isWin = cfg.wallMaterial === 'glass' && cfg.wallFramedWindow;
+            mutateMap((draft) => {
+              draft.walls.push({
+                id: makeId(isWin ? 'win_u' : 'wall'),
+                x1: anchor.x,
+                y1: anchor.y,
+                x2: end.x,
+                y2: end.y,
+                thickness: wp.thickness,
+                material: wp.material,
+                ...(customColor ? { color: customColor } : {}),
+                heightM: customHeight,
+                ...(lvl === 1 ? { level: 1 as const } : {}),
+                occlusionHz: wp.occlusionHz,
+                attenuation: wp.attenuation,
+              });
+            });
+            wallChainAnchorRef.current = { x: end.x, y: end.y };
+            builderPreviewRef.current = {
+              kind: 'wall',
+              x1: end.x,
+              y1: end.y,
+              x2: end.x,
+              y2: end.y,
+              thickness: wp.thickness,
+              material: wp.material,
+              color: customColor,
+              heightM: customHeight,
+              level: cfg.buildLevel,
+            };
+          }
+          return;
+        }
+        const mag = snapToWallAnchor(mapRef.current.walls, wClamped.x, wClamped.y, 28, 20, cfg.buildLevel);
+        const startX = mag.snapped ? mag.x : sx;
+        const startY = mag.snapped ? mag.y : sy;
+        builderPreviewRef.current = {
+          kind: 'wall',
+          x1: startX,
+          y1: startY,
+          x2: startX,
+          y2: startY,
+          thickness: wp.thickness,
+          material: wp.material,
+          color: customColor,
+          heightM: customHeight,
+          level: cfg.buildLevel,
+        };
+        dragRef.current = {
+          active: true,
+          mode: 'build_wall',
+          moved: false,
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          worldStartX: startX,
+          worldStartY: startY,
+          camStartX: cam3d.targetX,
+          camStartY: cam3d.targetY,
+          yawStart: cam3d.yaw,
+          pitchStart: cam3d.pitch,
+          fpPitchStart: cam3d.fpPitch,
+          moveTarget: null,
+          moveOrigX: 0,
+          moveOrigY: 0,
+          moveRecordedUndo: false,
+        };
+        return;
+      }
+
+      if (cfg.tool === 'room' || cfg.tool === 'zone' || cfg.tool === 'floor') {
+        let startRoomX = sx;
+        let startRoomY = sy;
+        if (cfg.tool === 'room') {
+          const lineSnap = snapPointToWallLines(
+            mapRef.current.walls,
+            wClamped.x,
+            wClamped.y,
+            18,
+            cfg.buildLevel,
+          );
+          if (lineSnap.snappedX) startRoomX = lineSnap.x;
+          if (lineSnap.snappedY) startRoomY = lineSnap.y;
+          const fp = FLOOR_PRESETS[cfg.floorPresetIdx] ?? FLOOR_PRESETS[0];
+          builderPreviewRef.current = {
+            kind: 'room',
+            x: startRoomX,
+            y: startRoomY,
+            w: 64,
+            h: 64,
+            wallMaterial: cfg.wallMaterial,
+            wallColor: cfg.wallColor || undefined,
+            wallHeightM: cfg.wallHeightM,
+            floorColor: fp.color,
+            doorSide: cfg.roomDoorSide,
+            withWindows: cfg.roomWithWindows,
+            autoMerge: cfg.roomAutoMerge,
+            level: cfg.buildLevel,
+          };
+        } else {
+          const previewColor =
+            cfg.tool === 'floor'
+              ? (FLOOR_PRESETS[cfg.floorPresetIdx] ?? FLOOR_PRESETS[0]).color
+              : cfg.zoneKind === 'stage'
+                ? '#D97757'
+                : (ZONE_STYLE_PRESETS.private[cfg.zoneStyleIdx] ?? ZONE_STYLE_PRESETS.private[0]).swatch;
+          builderPreviewRef.current = {
+            kind: 'rect',
+            x: sx,
+            y: sy,
+            w: 32,
+            h: 32,
+            color: previewColor,
+            mode: cfg.tool === 'floor' ? 'floor' : cfg.zoneKind,
+            level: cfg.tool === 'floor' ? cfg.buildLevel : 0,
+          };
+        }
+        dragRef.current = {
+          active: true,
+          mode: 'build_rect',
+          moved: false,
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          worldStartX: startRoomX,
+          worldStartY: startRoomY,
+          camStartX: cam3d.targetX,
+          camStartY: cam3d.targetY,
+          yawStart: cam3d.yaw,
+          pitchStart: cam3d.pitch,
+          fpPitchStart: cam3d.fpPitch,
+          moveTarget: null,
+          moveOrigX: 0,
+          moveOrigY: 0,
+          moveRecordedUndo: false,
+        };
+        return;
+      }
+
+      if (cfg.tool === 'furniture') {
+        const placed = buildFurnitureFromCursor(wClamped.x, wClamped.y, cfg);
+        placed.id = makeId('item');
+        const pairedSeats = cfg.autoSeats ? buildAutoSeatsForFurniture(placed) : [];
+        let windowWasCut = false;
+        mutateMap((draft) => {
+          if (placed.kind === 'doorway' || placed.kind === 'double_door') {
+            // Auto-cut a clean walkable doorway opening right through any wall underneath!
+            const res = splitWallsForDoorway(draft.walls, placed);
+            draft.walls = res.walls;
+            draft.furniture.push(res.door);
+          } else if (placed.kind === 'window_frame') {
+            // Auto-cut a real 3D framed school window directly into any wall (or place standalone!)
+            const res = splitWallsForWindow(draft.walls, placed);
+            draft.walls = res.walls;
+            windowWasCut = res.didCut;
+          } else if (placed.kind === 'rug' || placed.kind === 'platform') {
+            draft.furniture.unshift(placed);
+          } else {
+            draft.furniture.push(placed);
+          }
+          if (pairedSeats.length > 0) {
+            draft.seats.push(...pairedSeats);
+          }
+        });
+        if (windowWasCut) {
+          pushToast(tRef.current.builder.windowCutToast);
+        }
+        return;
+      }
+
+      if (cfg.tool === 'seat') {
+        const seat: SeatPoint = {
+          id: makeId('seat'),
+          x: sx,
+          y: sy,
+          facing: cfg.rotationRad,
+          color: cfg.color,
+          style: cfg.seatStyle,
+          ...(cfg.buildLevel === 1 ? { level: 1 as const } : {}),
+        };
+        mutateMap((draft) => {
+          draft.seats.push(seat);
+        });
+        return;
+      }
+
+      if (cfg.tool === 'erase') {
+        const hit = pickElementAt(e.clientX, e.clientY, wRaw, cfg.eraseFilter);
+        const explicitSurface =
+          cfg.eraseFilter === 'floor' ||
+          cfg.eraseFilter === 'zone' ||
+          hit?.kind === 'floor' ||
+          hit?.kind === 'zone';
+        let recorded = false;
+        if (hit) {
+          deleteHitTarget(hit, { recordUndo: true, broadcast: 'debounce' });
+          setEraseHoverLabel(null);
+          recorded = true;
+        }
+        dragRef.current = {
+          active: true,
+          mode: 'build_erase',
+          moved: false,
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          worldStartX: wRaw.x,
+          worldStartY: wRaw.y,
+          camStartX: cam3d.targetX,
+          camStartY: cam3d.targetY,
+          yawStart: cam3d.yaw,
+          pitchStart: cam3d.pitch,
+          fpPitchStart: cam3d.fpPitch,
+          moveTarget: null,
+          moveOrigX: 0,
+          moveOrigY: 0,
+          moveRecordedUndo: recorded,
+          eraseAllowSurface: explicitSurface,
+        };
+        return;
+      }
+
+      if (cfg.tool === 'select') {
+        const hit = pickElementAt(e.clientX, e.clientY, wRaw, 'all');
+        setSelectedTarget(hit);
+        if (hit) {
+          let origX = 0;
+          let origY = 0;
+          let origX2: number | undefined;
+          let origY2: number | undefined;
+          const m = mapRef.current;
+          if (hit.kind === 'furniture') {
+            const f = m.furniture.find((it) => it.id === hit.id);
+            if (f) {
+              origX = f.x;
+              origY = f.y;
+            }
+          } else if (hit.kind === 'seat') {
+            const s = m.seats.find((it) => it.id === hit.id);
+            if (s) {
+              origX = s.x;
+              origY = s.y;
+            }
+          } else if (hit.kind === 'wall') {
+            const wl = m.walls.find((it) => it.id === hit.id);
+            if (wl) {
+              origX = wl.x1;
+              origY = wl.y1;
+              origX2 = wl.x2;
+              origY2 = wl.y2;
+            }
+          } else if (hit.kind === 'zone') {
+            const z = m.zones.find((it) => it.id === hit.id);
+            if (z) {
+              origX = z.x;
+              origY = z.y;
+            }
+          } else if (hit.kind === 'floor' && m.floors[hit.index]) {
+            origX = m.floors[hit.index].x;
+            origY = m.floors[hit.index].y;
+          }
+          dragRef.current = {
+            active: true,
+            mode: 'build_move',
+            moved: false,
+            pointerId: e.pointerId,
+            startX: e.clientX,
+            startY: e.clientY,
+            worldStartX: wClamped.x,
+            worldStartY: wClamped.y,
+            camStartX: cam3d.targetX,
+            camStartY: cam3d.targetY,
+            yawStart: cam3d.yaw,
+            pitchStart: cam3d.pitch,
+            fpPitchStart: cam3d.fpPitch,
+            moveTarget: hit,
+            moveOrigX: origX,
+            moveOrigY: origY,
+            moveOrigX2: origX2,
+            moveOrigY2: origY2,
+            moveRecordedUndo: false,
+          };
+          return;
+        }
+        // Clicked empty floor in select mode -> drag pans camera
+      }
+    }
+
+    // Default Play Mode drag (orbit in 3D when dragged > 7px, pan in 2D or Shift+drag)
+    dragRef.current = {
+      active: true,
+      mode: is3DRef.current && !wantPan && !buildModeRef.current ? 'orbit' : 'pan',
+      moved: false,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      worldStartX: wClamped.x,
+      worldStartY: wClamped.y,
+      camStartX: is3DRef.current ? cam3d.targetX : cameraRef.current.x,
+      camStartY: is3DRef.current ? cam3d.targetY : cameraRef.current.y,
+      yawStart: cam3d.yaw,
+      pitchStart: cam3d.pitch,
+      fpPitchStart: cam3d.fpPitch,
+      moveTarget: null,
+      moveOrigX: 0,
+      moveOrigY: 0,
+      moveRecordedUndo: false,
+    };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const d = dragRef.current;
+    const cam3d = camera3DRef.current;
+
+    if (d.active && d.pointerId === e.pointerId) {
+      const dx = e.clientX - d.startX;
+      const dy = e.clientY - d.startY;
+      const wasMoved = d.moved;
+      if (!wasMoved && Math.hypot(dx, dy) > 3) {
+        d.moved = true;
+        // Anchor incremental look origin right when crossing threshold so there is ZERO snap/jump!
+        lookRef.current.lastX = e.clientX;
+        lookRef.current.lastY = e.clientY;
+        lookRef.current.lastAt = performance.now();
+      }
+
+      if (d.mode === 'orbit' && d.moved) {
+        const lk = lookRef.current;
+        const stepX = e.clientX - lk.lastX;
+        const stepY = e.clientY - lk.lastY;
+        const nowMs = performance.now();
+        const segDt = Math.max(0.008, Math.min(0.06, (nowMs - lk.lastAt) / 1000));
+        lk.lastX = e.clientX;
+        lk.lastY = e.clientY;
+        lk.lastAt = nowMs;
+
+        if (cam3d.mode === 'first_person' && !buildModeRef.current) {
+          // Consistent natural FPS look: right -> turn right, up -> look up, down -> look down
+          const isTouch = e.pointerType === 'touch';
+          const sensX = isTouch ? 0.0044 : 0.003;
+          const sensY = isTouch ? 0.0034 : 0.0024;
+          const dYaw = stepX * sensX;
+          const dPitch = -stepY * sensY;
+          cam3d.yaw += dYaw;
+          cam3d.fpPitch = Math.max(-1.12, Math.min(1.02, cam3d.fpPitch + dPitch));
+          // Blend velocity for soft, natural flick inertia (clamped to prevent wild spins)
+          const instYaw = Math.max(-4.5, Math.min(4.5, dYaw / segDt));
+          const instPitch = Math.max(-3.0, Math.min(3.0, dPitch / segDt));
+          lk.velYaw = lk.velYaw * 0.45 + instYaw * 0.55;
+          lk.velPitch = lk.velPitch * 0.45 + instPitch * 0.55;
+        } else {
+          const sensX = e.pointerType === 'touch' ? 0.0055 : 0.0042;
+          const sensY = e.pointerType === 'touch' ? 0.0045 : 0.0034;
+          const dYaw = stepX * sensX;
+          const dPitch = stepY * sensY;
+          cam3d.yaw += dYaw;
+          cam3d.pitch = Math.max(0.28, Math.min(1.52, cam3d.pitch + dPitch));
+          if (cam3d.pitch < 1.38) setIsTopDown(false);
+          lk.velYaw = lk.velYaw * 0.45 + Math.max(-4, Math.min(4, dYaw / segDt)) * 0.55;
+          lk.velPitch = lk.velPitch * 0.45 + Math.max(-2.5, Math.min(2.5, dPitch / segDt)) * 0.55;
+        }
+        return;
+      }
+
+      if (d.mode === 'pan' && d.moved) {
+        const curMap = mapRef.current;
+        if (is3DRef.current) {
+          cam3d.followSelf = false;
+          const speed = cam3d.distance * 0.065;
+          const sinY = Math.sin(cam3d.yaw);
+          const cosY = Math.cos(cam3d.yaw);
+          const deltaRight = -dx * speed;
+          const deltaFwd = dy * speed;
+          cam3d.targetX = Math.max(
+            0,
+            Math.min(curMap.width, d.camStartX + deltaRight * cosY + deltaFwd * sinY),
+          );
+          cam3d.targetY = Math.max(
+            0,
+            Math.min(curMap.height, d.camStartY + deltaRight * sinY - deltaFwd * cosY),
+          );
+          cameraRef.current.x = cam3d.targetX;
+          cameraRef.current.y = cam3d.targetY;
+        } else {
+          cameraRef.current.followSelf = false;
+          cameraRef.current.x = Math.max(
+            0,
+            Math.min(curMap.width, d.camStartX - dx / cameraRef.current.zoom),
+          );
+          cameraRef.current.y = Math.max(
+            0,
+            Math.min(curMap.height, d.camStartY - dy / cameraRef.current.zoom),
+          );
+        }
+        return;
+      }
+
+      if (d.mode === 'build_erase' && d.moved) {
+        const pt = screenToWorld(e.clientX, e.clientY);
+        const cfg = builderCfgRef.current;
+        const hit = pickElementAt(e.clientX, e.clientY, pt, cfg.eraseFilter);
+        if (hit) {
+          // Protect room floors & zones from accidental wipe while drag-erasing walls/desks!
+          if (!d.eraseAllowSurface && (hit.kind === 'floor' || hit.kind === 'zone')) {
+            return;
+          }
+          const recordUndo = !d.moveRecordedUndo;
+          d.moveRecordedUndo = true;
+          deleteHitTarget(hit, { recordUndo, broadcast: 'debounce' });
+        }
+        return;
+      }
+
+      if (d.mode === 'build_wall') {
+        const pt = screenToWorld(e.clientX, e.clientY);
+        const w = clampToFloor(pt.x, pt.y);
+        const cfg = builderCfgRef.current;
+        const end = alignWallEnd(d.worldStartX, d.worldStartY, w.x, w.y, cfg);
+        const wp = WALL_PRESETS.find((p) => p.material === cfg.wallMaterial) ?? WALL_PRESETS[0];
+        builderPreviewRef.current = {
+          kind: 'wall',
+          x1: d.worldStartX,
+          y1: d.worldStartY,
+          x2: end.x,
+          y2: end.y,
+          thickness: wp.thickness,
+          material: wp.material,
+          color: cfg.wallColor || undefined,
+          heightM: cfg.wallHeightM,
+          level: cfg.buildLevel,
+        };
+        return;
+      }
+
+      if (d.mode === 'build_rect') {
+        const pt = screenToWorld(e.clientX, e.clientY);
+        const w = clampToFloor(pt.x, pt.y);
+        const cfg = builderCfgRef.current;
+        let ex = snapWithCfg(w.x, cfg);
+        let ey = snapWithCfg(w.y, cfg);
+        if (cfg.tool === 'room') {
+          const lineSnap = snapPointToWallLines(mapRef.current.walls, w.x, w.y, 18, cfg.buildLevel);
+          if (lineSnap.snappedX) ex = lineSnap.x;
+          if (lineSnap.snappedY) ey = lineSnap.y;
+        }
+        const rx = Math.min(d.worldStartX, ex);
+        const ry = Math.min(d.worldStartY, ey);
+        const rw = Math.min(2400, Math.max(cfg.tool === 'room' ? 64 : 32, Math.abs(ex - d.worldStartX)));
+        const rh = Math.min(2400, Math.max(cfg.tool === 'room' ? 64 : 32, Math.abs(ey - d.worldStartY)));
+        if (cfg.tool === 'room') {
+          const fp = FLOOR_PRESETS[cfg.floorPresetIdx] ?? FLOOR_PRESETS[0];
+          let openedSegments: OpenedWallHighlight[] = [];
+          if (cfg.roomAutoMerge && rw >= 96 && rh >= 96) {
+            const previewMerge = mergeRoomWalls({
+              existingWalls: mapRef.current.walls,
+              existingFloors: mapRef.current.floors,
+              existingFurniture: mapRef.current.furniture,
+              newRoomRect: { x: rx, y: ry, w: rw, h: rh, level: cfg.buildLevel },
+              newRoomWalls: [],
+            });
+            openedSegments = previewMerge.openedSegments;
+          }
+          const ppm = getMapPxPerMeter(mapRef.current);
+          const dimText = `${(rw / ppm).toFixed(1)} × ${(rh / ppm).toFixed(1)} m`;
+          const nextHint =
+            openedSegments.length > 0
+              ? { label: `↔ ${tRef.current.builder.wallWillOpen} · ${dimText}`, tone: 'emerald' as const }
+              : { label: dimText, tone: 'orange' as const };
+          setRoomActionHint((prev) =>
+            prev && prev.label === nextHint.label && prev.tone === nextHint.tone ? prev : nextHint,
+          );
+          builderPreviewRef.current = {
+            kind: 'room',
+            x: rx,
+            y: ry,
+            w: rw,
+            h: rh,
+            wallMaterial: cfg.wallMaterial,
+            wallColor: cfg.wallColor || undefined,
+            wallHeightM: cfg.wallHeightM,
+            floorColor: fp.color,
+            doorSide: cfg.roomDoorSide,
+            withWindows: cfg.roomWithWindows,
+            autoMerge: cfg.roomAutoMerge,
+            openedSegments,
+            level: cfg.buildLevel,
+          };
+        } else {
+          const previewColor =
+            cfg.tool === 'floor'
+              ? (FLOOR_PRESETS[cfg.floorPresetIdx] ?? FLOOR_PRESETS[0]).color
+              : cfg.zoneKind === 'stage'
+                ? '#D97757'
+                : (ZONE_STYLE_PRESETS.private[cfg.zoneStyleIdx] ?? ZONE_STYLE_PRESETS.private[0]).swatch;
+          builderPreviewRef.current = {
+            kind: 'rect',
+            x: rx,
+            y: ry,
+            w: rw,
+            h: rh,
+            color: previewColor,
+            mode: cfg.tool === 'floor' ? 'floor' : cfg.zoneKind,
+            level: cfg.tool === 'floor' ? cfg.buildLevel : 0,
+          };
+        }
+        return;
+      }
+
+      if (d.mode === 'build_resize_room' && d.moved && d.resizeCorner && d.resizeSnapshot) {
+        const snap = d.resizeSnapshot;
+        const corner = d.resizeCorner;
+        const cfg = builderCfgRef.current;
+        const rawPt = screenToWorld(e.clientX, e.clientY, snap.origRect.level);
+        const clamped = clampToFloor(rawPt.x, rawPt.y);
+        let tx = snapWithCfg(clamped.x, cfg);
+        let ty = snapWithCfg(clamped.y, cfg);
+        const lineSnap = snapPointToWallLines(
+          snap.baseWalls,
+          clamped.x,
+          clamped.y,
+          18,
+          snap.origRect.level,
+          snap.ownedWallIds,
+        );
+        if (lineSnap.snappedX) tx = lineSnap.x;
+        if (lineSnap.snappedY) ty = lineSnap.y;
+
+        const isRoom = snap.kind === 'room';
+        const curMap = mapRef.current;
+        const nextRect = computeResizedRect(snap.origRect, corner, tx, ty, {
+          minW: isRoom ? 96 : snap.kind === 'zone' ? 64 : 48,
+          minH: isRoom ? 96 : snap.kind === 'zone' ? 64 : 48,
+          maxW: 2400,
+          maxH: 2400,
+          mapW: curMap.width,
+          mapH: curMap.height,
+        });
+        const prevRect = d.resizeLastRect;
+        if (
+          prevRect &&
+          prevRect.x === nextRect.x &&
+          prevRect.y === nextRect.y &&
+          prevRect.w === nextRect.w &&
+          prevRect.h === nextRect.h
+        ) {
+          return;
+        }
+        d.resizeLastRect = nextRect;
+
+        const res = computeResizedRoomFromSnapshot(snap, nextRect);
+        let openHighlights: OpenedWallHighlight[] = [];
+        if (isRoom && cfg.roomAutoMerge) {
+          const previewMerge = mergeRoomWalls({
+            existingWalls: res.foreignWalls,
+            existingFloors: curMap.floors,
+            existingFurniture: res.furniture,
+            newRoomRect: nextRect,
+            newRoomWalls: res.roomWalls,
+            ignoreFloorIndex: snap.floorIndex,
+            ignoreCollinearWallIds: snap.preExistingTouchedWallIds,
+          });
+          openHighlights = previewMerge.openedSegments;
+        }
+        resizeOpenHighlightsRef.current = openHighlights;
+
+        const recordUndo = !d.moveRecordedUndo;
+        d.moveRecordedUndo = true;
+        mutateMap(
+          (draft) => {
+            if (isRoom) {
+              draft.walls = [...res.foreignWalls, ...res.roomWalls];
+              draft.furniture = res.furniture;
+            }
+            if (res.floor && snap.floorIndex >= 1 && draft.floors[snap.floorIndex]) {
+              draft.floors[snap.floorIndex] = res.floor;
+            }
+            if (res.zone && snap.zoneId) {
+              const zi = draft.zones.findIndex((z) => z.id === snap.zoneId);
+              if (zi >= 0) draft.zones[zi] = res.zone;
+            }
+          },
+          { recordUndo, broadcast: 'debounce' },
+        );
+
+        const ppm = getMapPxPerMeter(curMap);
+        const dimText = `${(nextRect.w / ppm).toFixed(1)} × ${(nextRect.h / ppm).toFixed(1)} m`;
+        const nextHint =
+          openHighlights.length > 0
+            ? { label: `↔ ${tRef.current.builder.wallWillOpen} · ${dimText}`, tone: 'emerald' as const }
+            : { label: `⤢ ${dimText}`, tone: 'orange' as const };
+        setRoomActionHint((prev) =>
+          prev && prev.label === nextHint.label && prev.tone === nextHint.tone ? prev : nextHint,
+        );
+        return;
+      }
+
+      if (d.mode === 'build_move' && d.moved && d.moveTarget) {
+        const pt = screenToWorld(e.clientX, e.clientY);
+        const w = clampToFloor(pt.x, pt.y);
+        const cfg = builderCfgRef.current;
+        const ddx = w.x - d.worldStartX;
+        const ddy = w.y - d.worldStartY;
+        const nx = snapWithCfg(d.moveOrigX + ddx, cfg);
+        const ny = snapWithCfg(d.moveOrigY + ddy, cfg);
+        const recordUndo = !d.moveRecordedUndo;
+        d.moveRecordedUndo = true;
+        const target = d.moveTarget;
+        mutateMap(
+          (draft) => {
+            if (target.kind === 'furniture') {
+              const f = draft.furniture.find((it) => it.id === target.id);
+              if (f) {
+                f.x = nx;
+                f.y = ny;
+              }
+            } else if (target.kind === 'seat') {
+              const s = draft.seats.find((it) => it.id === target.id);
+              if (s) {
+                s.x = nx;
+                s.y = ny;
+              }
+            } else if (target.kind === 'wall' && d.moveOrigX2 !== undefined && d.moveOrigY2 !== undefined) {
+              const wl = draft.walls.find((it) => it.id === target.id);
+              if (wl) {
+                const shiftX = nx - d.moveOrigX;
+                const shiftY = ny - d.moveOrigY;
+                wl.x1 = nx;
+                wl.y1 = ny;
+                wl.x2 = Math.round(d.moveOrigX2 + shiftX);
+                wl.y2 = Math.round(d.moveOrigY2 + shiftY);
+              }
+            } else if (target.kind === 'zone') {
+              const z = draft.zones.find((it) => it.id === target.id);
+              if (z) {
+                const shiftX = nx - z.x;
+                const shiftY = ny - z.y;
+                z.x = nx;
+                z.y = ny;
+                if (z.labelPos) {
+                  z.labelPos = { x: z.labelPos.x + shiftX, y: z.labelPos.y + shiftY };
+                }
+              }
+            } else if (target.kind === 'floor' && draft.floors[target.index]) {
+              draft.floors[target.index].x = nx;
+              draft.floors[target.index].y = ny;
+            }
+          },
+          { recordUndo, broadcast: 'debounce' },
+        );
+        return;
+      }
+      return;
+    }
+
+    // Idle hover: live 3D builder ghost preview OR peer hover highlight
+    const w = screenToWorld(e.clientX, e.clientY);
+    if (buildModeRef.current) {
+      hoveredPeerRef.current = null;
+      const cfg = builderCfgRef.current;
+      const clamped = clampToFloor(w.x, w.y);
+      if (cfg.tool === 'wall' && cfg.wallChain && wallChainAnchorRef.current) {
+        const anchor = wallChainAnchorRef.current;
+        const end = alignWallEnd(anchor.x, anchor.y, clamped.x, clamped.y, cfg);
+        const wp = WALL_PRESETS.find((p) => p.material === cfg.wallMaterial) ?? WALL_PRESETS[0];
+        builderPreviewRef.current = {
+          kind: 'wall',
+          x1: anchor.x,
+          y1: anchor.y,
+          x2: end.x,
+          y2: end.y,
+          thickness: wp.thickness,
+          material: wp.material,
+          color: cfg.wallColor || undefined,
+          heightM: cfg.wallHeightM,
+          level: cfg.buildLevel,
+        };
+        eraseHoverRef.current = null;
+        setEraseHoverLabel((prev) => (prev === null ? prev : null));
+      } else if (cfg.tool === 'furniture') {
+        const ghostItem = buildFurnitureFromCursor(clamped.x, clamped.y, cfg);
+        builderPreviewRef.current = {
+          kind: 'furniture',
+          item: ghostItem,
+          autoSeats: cfg.autoSeats ? buildAutoSeatsForFurniture(ghostItem) : undefined,
+        };
+        eraseHoverRef.current = null;
+        setEraseHoverLabel((prev) => (prev === null ? prev : null));
+      } else if (cfg.tool === 'seat') {
+        builderPreviewRef.current = {
+          kind: 'seat',
+          seat: {
+            id: '__ghost__',
+            x: snapWithCfg(clamped.x, cfg),
+            y: snapWithCfg(clamped.y, cfg),
+            facing: cfg.rotationRad,
+            color: cfg.color,
+            style: cfg.seatStyle,
+            ...(cfg.buildLevel === 1 ? { level: 1 as const } : {}),
+          },
+        };
+        eraseHoverRef.current = null;
+        setEraseHoverLabel((prev) => (prev === null ? prev : null));
+      } else if (cfg.tool === 'erase') {
+        builderPreviewRef.current = { kind: 'none' };
+        const hit = pickElementAt(e.clientX, e.clientY, w, cfg.eraseFilter);
+        eraseHoverRef.current = hit;
+        const lbl = describeHitTarget(mapRef.current, hit, localeRef.current);
+        setEraseHoverLabel((prev) => (prev === lbl ? prev : lbl));
+      } else if (cfg.tool === 'select' || cfg.tool === 'room') {
+        builderPreviewRef.current = { kind: 'none' };
+        eraseHoverRef.current = null;
+        setEraseHoverLabel((prev) => (prev === null ? prev : null));
+        const resInfo = resolveResizableBounds(mapRef.current, selectedTargetRef.current);
+        const canvas = canvasRef.current;
+        const corner: RectCorner | null = resInfo
+          ? is3DRef.current && world3dRef.current && canvas
+            ? world3dRef.current.pickRoomCornerAtScreen(e.clientX, e.clientY, canvas.getBoundingClientRect())
+            : hitTestRoomCorner2D(
+                resInfo.rect,
+                w.x,
+                w.y,
+                26 / Math.max(0.35, cameraRef.current.zoom),
+              )
+          : null;
+        hoveredCornerRef.current = corner;
+        if (corner && resInfo) {
+          const nextCur: 'nwse-resize' | 'nesw-resize' =
+            is3DRef.current && world3dRef.current && canvas
+              ? world3dRef.current.getCornerResizeCursor(corner, canvas.getBoundingClientRect())
+              : corner === 'nw' || corner === 'se'
+                ? 'nwse-resize'
+                : 'nesw-resize';
+          setCornerCursor((prev) => (prev === nextCur ? prev : nextCur));
+          const lbl = `⤢ ${tRef.current.builder.roomCornerHover}`;
+          setRoomActionHint((prev) =>
+            prev && prev.label === lbl && prev.tone === 'orange' ? prev : { label: lbl, tone: 'orange' },
+          );
+        } else {
+          setCornerCursor((prev) => (prev === null ? prev : null));
+          setRoomActionHint((prev) => (prev === null ? prev : null));
+        }
+      } else {
+        builderPreviewRef.current = { kind: 'none' };
+        eraseHoverRef.current = null;
+        hoveredCornerRef.current = null;
+        setCornerCursor((prev) => (prev === null ? prev : null));
+        setRoomActionHint((prev) => (prev === null ? prev : null));
+        setEraseHoverLabel((prev) => (prev === null ? prev : null));
+      }
+      return;
+    }
+
+    builderPreviewRef.current = { kind: 'none' };
+    eraseHoverRef.current = null;
+
+    let found: string | null = null;
+    for (const p of peersRef.current.values()) {
+      if (Math.hypot(p.renderX - w.x, p.renderY - w.y) < 32) {
+        found = p.id;
+        break;
+      }
+    }
+    if (!found && demoEnabledRef.current) {
+      for (const ds of mapRef.current.demoSources) {
+        if (ds.isPerson && Math.hypot(ds.x - w.x, ds.y - w.y) < 32) {
+          found = ds.id;
+          break;
+        }
+      }
+    }
+    hoveredPeerRef.current = found;
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const d = dragRef.current;
+    if (d.pointerId !== e.pointerId) return;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore release errors when pointer capture already ended
+    }
+    // If the user paused their hand before releasing, stop cleanly without unwanted coast drift
+    if (performance.now() - lookRef.current.lastAt > 65) {
+      lookRef.current.velYaw = 0;
+      lookRef.current.velPitch = 0;
+    } else {
+      lookRef.current.velYaw *= 0.52;
+      lookRef.current.velPitch *= 0.35;
+    }
+    const mode = d.mode;
+    const wasMoved = d.moved;
+    const movedItem = d.moveRecordedUndo;
+    const resizeSnapshot = d.resizeSnapshot;
+    const resizeLastRect = d.resizeLastRect;
+    d.active = false;
+    d.moved = false;
+    d.pointerId = -1;
+    d.moveTarget = null;
+    d.moveRecordedUndo = false;
+    d.resizeCorner = undefined;
+    d.resizeSnapshot = undefined;
+    d.resizeLastRect = undefined;
+
+    if (mode === 'build_resize_room') {
+      activeResizeCornerRef.current = null;
+      resizeOpenHighlightsRef.current = [];
+      setCornerCursor(null);
+      setRoomActionHint(null);
+      if (movedItem && resizeSnapshot && resizeLastRect) {
+        let openedCount = 0;
+        let fallbackFloorIdx = -1;
+        if (resizeSnapshot.kind === 'room' && builderCfgRef.current.roomAutoMerge) {
+          const res = computeResizedRoomFromSnapshot(resizeSnapshot, resizeLastRect);
+          const merged = mergeRoomWalls({
+            existingWalls: res.foreignWalls,
+            existingFloors: mapRef.current.floors,
+            existingFurniture: res.furniture,
+            newRoomRect: resizeLastRect,
+            newRoomWalls: res.roomWalls,
+            ignoreFloorIndex: resizeSnapshot.floorIndex,
+            ignoreCollinearWallIds: resizeSnapshot.preExistingTouchedWallIds,
+          });
+          if (merged.openedCount > 0 || merged.newRoomWalls.length !== res.roomWalls.length) {
+            openedCount = merged.openedCount;
+            mutateMap(
+              (draft) => {
+                draft.walls = [...merged.existingWalls, ...merged.newRoomWalls];
+                draft.furniture = merged.existingFurniture;
+                const curSel = selectedTargetRef.current;
+                if (curSel?.kind === 'wall' && !draft.walls.some((w) => w.id === curSel.id)) {
+                  fallbackFloorIdx = resizeSnapshot.floorIndex;
+                }
+              },
+              { recordUndo: false, broadcast: 'immediate' },
+            );
+          } else {
+            broadcastMapPatch(mapRef.current, true);
+          }
+        } else {
+          broadcastMapPatch(mapRef.current, true);
+        }
+        if (fallbackFloorIdx >= 1) {
+          setSelectedTarget({ kind: 'floor', index: fallbackFloorIdx });
+        }
+        if (openedCount > 0) {
+          pushToast(tRef.current.builder.wallOpenedToast(openedCount));
+        }
+      }
+      return;
+    }
+
+    if (mode === 'build_erase') {
+      if (movedItem) {
+        broadcastMapPatch(mapRef.current, true);
+      }
+      return;
+    }
+
+    if (mode === 'build_wall') {
+      const pv = builderPreviewRef.current;
+      builderPreviewRef.current = { kind: 'none' };
+      if (pv.kind === 'wall' && Math.hypot(pv.x2 - pv.x1, pv.y2 - pv.y1) >= 24) {
+        const wp = WALL_PRESETS.find((p) => p.material === pv.material) ?? WALL_PRESETS[0];
+        const cfg = builderCfgRef.current;
+        const isWin = pv.material === 'glass' && cfg.wallFramedWindow;
+        mutateMap((draft) => {
+          draft.walls.push({
+            id: makeId(isWin ? 'win_u' : 'wall'),
+            x1: pv.x1,
+            y1: pv.y1,
+            x2: pv.x2,
+            y2: pv.y2,
+            thickness: wp.thickness,
+            material: wp.material,
+            ...(cfg.wallColor ? { color: cfg.wallColor } : {}),
+            heightM: cfg.wallHeightM,
+            ...(cfg.buildLevel === 1 ? { level: 1 as const } : {}),
+            occlusionHz: wp.occlusionHz,
+            attenuation: wp.attenuation,
+          });
+        });
+        if (cfg.wallChain) {
+          wallChainAnchorRef.current = { x: pv.x2, y: pv.y2 };
+        }
+      }
+      return;
+    }
+
+    if (mode === 'build_rect') {
+      const pv = builderPreviewRef.current;
+      builderPreviewRef.current = { kind: 'none' };
+      setRoomActionHint(null);
+      if (pv.kind === 'room' && pv.w >= 96 && pv.h >= 96) {
+        const cfg = builderCfgRef.current;
+        const built = buildRoomElements({
+          x: pv.x,
+          y: pv.y,
+          w: pv.w,
+          h: pv.h,
+          wallMaterial: cfg.wallMaterial,
+          wallColor: cfg.wallColor || undefined,
+          wallHeightM: cfg.wallHeightM,
+          floorPresetIdx: cfg.floorPresetIdx,
+          doorSide: cfg.roomDoorSide,
+          withDoorFrame: cfg.roomWithDoorFrame,
+          withWindows: cfg.roomWithWindows,
+          withPrivateZone: cfg.roomWithPrivateZone,
+          roomName: cfg.roomName,
+          level: cfg.buildLevel,
+        });
+        let openedCount = 0;
+        let newFloorIdx = -1;
+        mutateMap((draft) => {
+          if (cfg.roomAutoMerge) {
+            const merged = mergeRoomWalls({
+              existingWalls: draft.walls,
+              existingFloors: draft.floors,
+              existingFurniture: draft.furniture,
+              newRoomRect: {
+                x: pv.x,
+                y: pv.y,
+                w: pv.w,
+                h: pv.h,
+                level: cfg.buildLevel,
+              },
+              newRoomWalls: built.walls,
+              newRoomDoorway: built.doorway,
+            });
+            draft.walls = [...merged.existingWalls, ...merged.newRoomWalls];
+            draft.furniture = merged.existingFurniture;
+            if (built.doorway && merged.keepNewDoorway) draft.furniture.push(built.doorway);
+            openedCount = merged.openedCount;
+          } else {
+            draft.walls.push(...built.walls);
+            if (built.doorway) draft.furniture.push(built.doorway);
+          }
+          draft.floors.push(built.floor);
+          newFloorIdx = draft.floors.length - 1;
+          if (built.zone) draft.zones.push(built.zone);
+        });
+        // Auto-select the newly placed room so its 4 glowing corner handles are ready to drag!
+        if (newFloorIdx >= 1) {
+          setSelectedTarget({ kind: 'floor', index: newFloorIdx });
+        }
+        if (openedCount > 0) {
+          pushToast(tRef.current.builder.wallOpenedToast(openedCount));
+        }
+        return;
+      }
+      if (pv.kind === 'rect' && pv.w >= 40 && pv.h >= 40) {
+        const cfg = builderCfgRef.current;
+        if (pv.mode === 'floor') {
+          const fp = FLOOR_PRESETS[cfg.floorPresetIdx] ?? FLOOR_PRESETS[0];
+          mutateMap((draft) => {
+            draft.floors.push({
+              id: makeId('fl'),
+              x: pv.x,
+              y: pv.y,
+              w: pv.w,
+              h: pv.h,
+              surface: fp.surface,
+              color: fp.color,
+              accentColor: fp.accentColor,
+              ...(cfg.buildLevel === 1 ? { level: 1 as const } : {}),
+            });
+          });
+        } else {
+          const zKind = pv.mode === 'stage' ? 'stage' : 'private';
+          const styles = ZONE_STYLE_PRESETS[zKind];
+          const st = styles[cfg.zoneStyleIdx % styles.length] ?? styles[0];
+          const customLabel = cfg.zoneName.trim();
+          const nameFa = customLabel || (zKind === 'stage' ? 'صحنه ارائه' : 'اتاق خصوصی');
+          const nameEn = customLabel || (zKind === 'stage' ? 'Stage' : 'Private Room');
+          mutateMap((draft) => {
+            if (zKind === 'stage') {
+              draft.floors.push({
+                id: makeId('fl_stage'),
+                x: pv.x,
+                y: pv.y,
+                w: pv.w,
+                h: pv.h,
+                surface: 'stage_wood',
+                color: '#D5A97E',
+                accentColor: '#BA8B5D',
+                rounded: 16,
+              });
+            }
+            draft.zones.push({
+              id: makeId('zone'),
+              nameFa,
+              nameEn,
+              kind: zKind,
+              x: pv.x,
+              y: pv.y,
+              w: pv.w,
+              h: pv.h,
+              color: st.color,
+              borderColor: st.borderColor,
+              labelPos: { x: pv.x + pv.w / 2, y: pv.y + 26 },
+              rounded: 14,
+            });
+          });
+        }
+      }
+      return;
+    }
+
+    if (mode === 'build_move') {
+      if (movedItem) broadcastMapPatch(mapRef.current, true);
+      return;
+    }
+
+    if (buildModeRef.current || wasMoved || e.button !== 0 || e.detail >= 2) return;
+    if (typeof document !== 'undefined' && document.pointerLockElement === e.currentTarget) return;
+
+    // In 3D first-person, ignore clicks above the horizon (sky / ceiling / upper walls)
+    let w: { x: number; y: number };
+    if (is3DRef.current && world3dRef.current) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const walkPlaneY = selfElevRef.current >= 1.85 ? LEVEL_HEIGHT_M : 0;
+      const hit = world3dRef.current.screenToWorldPx(e.clientX, e.clientY, rect, walkPlaneY);
+      if (!hit) return;
+      const b = mapRef.current.outerBounds;
+      if (
+        camera3DRef.current.mode === 'first_person' &&
+        (hit.x < b.x - 40 || hit.x > b.x + b.w + 40 || hit.y < b.y - 40 || hit.y > b.y + b.h + 40)
+      ) {
+        return;
+      }
+      w = hit;
+    } else {
+      w = screenToWorld(e.clientX, e.clientY);
+    }
+
+    // Did user click a chair seat?
+    for (const seat of mapRef.current.seats) {
+      if (Math.hypot(seat.x - w.x, seat.y - w.y) < 24) {
+        walkTo(seat.x, seat.y, seat);
+        return;
+      }
+    }
+
+    // Did user click a remote peer? Walk nicely right next to them
+    for (const p of peersRef.current.values()) {
+      if (Math.hypot(p.renderX - w.x, p.renderY - w.y) < 30) {
+        const angle = Math.atan2(selfRef.current.y - p.renderY, selfRef.current.x - p.renderX);
+        walkTo(p.renderX + Math.cos(angle) * 56, p.renderY + Math.sin(angle) * 56);
+        return;
+      }
+    }
+
+    // In 1st-person mode, keep clicks focused on sitting/approaching people so clicking to grab/look
+    // never accidentally starts auto-walking across empty floor (use WASD/Arrows or Mini-Map to move).
+    if (is3DRef.current && camera3DRef.current.mode === 'first_person') {
+      return;
+    }
+
+    // Otherwise pathfind directly to clicked floor spot (navigates through doors!)
+    walkTo(w.x, w.y);
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    if (is3DRef.current) {
+      const factor = e.deltaY < 0 ? 0.9 : 1.11;
+      const bounds = getCameraZoomBounds(mapRef.current);
+      camera3DRef.current.distance = Math.max(
+        bounds.min,
+        Math.min(bounds.max, camera3DRef.current.distance * factor),
+      );
+      return;
+    }
+    const factor = e.deltaY < 0 ? 1.09 : 0.92;
+    const next = Math.max(0.45, Math.min(1.65, cameraRef.current.zoom * factor));
+    cameraRef.current.zoom = next;
+  };
+
+  const zoomBy = (factor: number) => {
+    if (is3DRef.current) {
+      const bounds = getCameraZoomBounds(mapRef.current);
+      camera3DRef.current.distance = Math.max(
+        bounds.min,
+        Math.min(bounds.max, camera3DRef.current.distance / factor),
+      );
+      return;
+    }
+    cameraRef.current.zoom = Math.max(0.45, Math.min(1.65, cameraRef.current.zoom * factor));
+  };
+
+  const orbitBy = (deltaRad: number) => {
+    camera3DRef.current.yaw += deltaRad;
+  };
+
+  const recenterCamera = () => {
+    cameraRef.current.followSelf = true;
+    camera3DRef.current.followSelf = true;
+    camera3DRef.current.targetX = selfRef.current.renderX;
+    camera3DRef.current.targetY = selfRef.current.renderY;
+    if (!buildModeRef.current) {
+      if (camera3DRef.current.mode === 'first_person') {
+        camera3DRef.current.yaw = getDefaultYaw(mapRef.current);
+        camera3DRef.current.fpPitch = -0.02;
+      } else {
+        camera3DRef.current.distance = getDefaultCameraDistance(mapRef.current);
+        camera3DRef.current.pitch = mapRef.current.id === 'classroom' ? 0.8 : 0.78;
+      }
+    }
+  };
+
+  const currentZone: MapZone | null = useMemo(
+    () => getZoneById(map, hud.zoneId),
+    [map, hud.zoneId],
+  );
+
+  const canvasCursor = buildMode
+    ? cornerCursor === 'grabbing'
+      ? 'cursor-grabbing'
+      : cornerCursor === 'nwse-resize'
+        ? 'cursor-nwse-resize'
+        : cornerCursor === 'nesw-resize'
+          ? 'cursor-nesw-resize'
+          : builderCfg.tool === 'erase'
+            ? 'cursor-not-allowed'
+            : builderCfg.tool === 'select'
+              ? 'cursor-default'
+              : 'cursor-crosshair'
+    : 'cursor-grab active:cursor-grabbing';
+
+  return (
+    <div dir={t.dir} className="relative h-full w-full overflow-hidden select-none bg-[#e7e0d5]">
+      {/* Full-bleed interactive 3D WebGL (or 2D Canvas fallback) viewport */}
+      <canvas
+        key={is3D ? 'viewport-3d' : 'viewport-2d'}
+        ref={canvasRef}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerLeave={() => {
+          if (!dragRef.current.active) {
+            builderPreviewRef.current = { kind: 'none' };
+            eraseHoverRef.current = null;
+            hoveredCornerRef.current = null;
+            setCornerCursor(null);
+            setRoomActionHint(null);
+          }
+        }}
+        onPointerCancel={() => {
+          dragRef.current.active = false;
+          dragRef.current.pointerId = -1;
+          dragRef.current.resizeCorner = undefined;
+          dragRef.current.resizeSnapshot = undefined;
+          dragRef.current.resizeLastRect = undefined;
+          activeResizeCornerRef.current = null;
+          hoveredCornerRef.current = null;
+          resizeOpenHighlightsRef.current = [];
+          setCornerCursor(null);
+          setRoomActionHint(null);
+          lookRef.current.velYaw = 0;
+          lookRef.current.velPitch = 0;
+          builderPreviewRef.current = { kind: 'none' };
+        }}
+        onLostPointerCapture={() => {
+          dragRef.current.active = false;
+          dragRef.current.pointerId = -1;
+          dragRef.current.resizeCorner = undefined;
+          dragRef.current.resizeSnapshot = undefined;
+          dragRef.current.resizeLastRect = undefined;
+          activeResizeCornerRef.current = null;
+          resizeOpenHighlightsRef.current = [];
+          setCornerCursor(null);
+          setRoomActionHint(null);
+          lookRef.current.velYaw = 0;
+          lookRef.current.velPitch = 0;
+        }}
+        onDoubleClick={(e) => {
+          if (is3DRef.current && !buildModeRef.current && camera3DRef.current.mode === 'first_person') {
+            try {
+              if (document.pointerLockElement === e.currentTarget) {
+                document.exitPointerLock?.();
+              } else {
+                const res = e.currentTarget.requestPointerLock?.() as unknown as Promise<void> | undefined;
+                if (res && typeof res.catch === 'function') {
+                  res.catch(() => {});
+                }
+              }
+            } catch {
+              // Sandboxed iframe may disallow pointer lock; smooth drag-to-look remains active
+            }
+          }
+        }}
+        onWheel={handleWheel}
+        onContextMenu={(e) => e.preventDefault()}
+        className={`block w-full h-full touch-none ${pointerLocked ? 'cursor-none' : canvasCursor}`}
+      />
+
+      {/* Subtle First-Person crosshair & ESC indicator only while pointer lock is active */}
+      {pointerLocked && is3D && cameraMode === 'first_person' && !buildMode && (
+        <>
+          <div className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center">
+            <span className="w-1.5 h-1.5 rounded-full bg-white/85 ring-2 ring-[#1c1917]/35 shadow-xs" />
+          </div>
+          <div className="pointer-events-none fixed top-20 inset-x-0 z-25 flex justify-center">
+            <div className="px-3 py-1 rounded-full bg-[#1c1917]/80 text-[#fffcf7] text-[11px] font-medium backdrop-blur-xs shadow-sm">
+              {t.telemetry.fpPointerLocked}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Top HUD Bar */}
+      <TopBar
+        locale={locale}
+        t={t}
+        roomId={roomId}
+        currentZone={currentZone}
+        totalOnline={hud.peerItems.length + 1}
+        connectionStatus={connectionStatus}
+        demoEnabled={demoEnabled}
+        buildMode={buildMode}
+        is3D={is3D}
+        webglSupported={webglSupported}
+        onToggleBuildMode={toggleBuildMode}
+        onToggle3D={() => setIs3D((v) => !v)}
+        onCopyInvite={handleCopyInvite}
+        onToggleLocale={onToggleLocale}
+        onOpenPeople={() => handleTogglePanel('people')}
+        onToggleDemo={toggleDemo}
+      />
+
+      {/* Interactive 3D World Builder Studio Panel */}
+      {buildMode && (() => {
+        const selWall =
+          selectedTarget?.kind === 'wall'
+            ? map.walls.find((w) => w.id === selectedTarget.id)
+            : undefined;
+        const selRoomInfo = resolveResizableBounds(map, selectedTarget);
+        const ppm = getMapPxPerMeter(map);
+        const selectedRoomDims = selRoomInfo
+          ? {
+              wM: (selRoomInfo.rect.w / ppm).toFixed(1),
+              hM: (selRoomInfo.rect.h / ppm).toFixed(1),
+              isFullRoom: selRoomInfo.kind === 'room',
+            }
+          : null;
+        return (
+          <WorldBuilderPanel
+            t={t}
+            locale={locale}
+            config={builderCfg}
+            lighting={map.lighting ?? 'day'}
+            baseMapId={map.id}
+            mapTitle={mapTitle}
+            mapStats={{
+              walls: map.walls.length,
+              furniture: map.furniture.length,
+              seats: map.seats.length,
+              zones: map.zones.length,
+            }}
+            selectedTarget={selectedTarget}
+            selectedLabel={describeHitTarget(map, selectedTarget, locale)}
+            selectedRoomDims={selectedRoomDims}
+            selectedWallColor={selWall?.color}
+            selectedWallHeightM={
+              selWall?.heightM ??
+              (selWall?.material === 'half'
+                ? 1.02
+                : selWall?.material === 'hedge'
+                  ? 1.55
+                  : 2.92)
+            }
+            canUndo={undoCount > 0}
+            canRedo={redoCount > 0}
+            savedWorlds={savedWorlds}
+            onChangeConfig={(patch) => {
+              if (patch.tool !== undefined || patch.wallChain === false || patch.buildLevel !== undefined) {
+                wallChainAnchorRef.current = null;
+                builderPreviewRef.current = { kind: 'none' };
+                hoveredCornerRef.current = null;
+                activeResizeCornerRef.current = null;
+                resizeOpenHighlightsRef.current = [];
+                setCornerCursor(null);
+                setRoomActionHint(null);
+                setEraseHoverLabel(null);
+              }
+              setBuilderCfg((prev) => ({ ...prev, ...patch }));
+            }}
+            onChangeMapTitle={setMapTitle}
+            onRotate={handleRotateAction}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onDeleteSelected={() => {
+              if (selectedTarget) deleteHitTarget(selectedTarget);
+            }}
+            onDuplicateSelected={handleDuplicateSelected}
+            onResizeSelected={handleResizeSelected}
+            onRecolorSelected={handleRecolorSelected}
+            onChangeSelectedWallMaterial={handleChangeSelectedWallMaterial}
+            onChangeSelectedWallHeight={handleChangeSelectedWallHeight}
+            onChangeLighting={handleChangeLighting}
+            onLoadTemplate={(nextId) => handleSwitchMap(nextId)}
+            onOpenScratchModal={() => setScratchModalOpen(true)}
+            onClearInterior={handleClearInterior}
+            onClearAllZero={handleClearAllZero}
+            onSaveWorld={handleSaveWorld}
+            onLoadSavedWorld={handleLoadSavedWorld}
+            onDeleteSavedWorld={handleDeleteSavedWorld}
+            onExportJson={handleExportJson}
+            onImportJson={handleImportJson}
+            onClose={toggleBuildMode}
+          />
+        );
+      })()}
+
+      {/* Subtle indicator pill when walking on the 2nd floor (+3.0m) */}
+      {!buildMode && onFloor2 && (
+        <div className="pointer-events-none fixed top-16 left-1/2 z-20 -translate-x-1/2 rounded-full bg-[#1c1917]/88 px-3.5 py-1 text-[11px] font-bold text-[#fffcf7] shadow-lg backdrop-blur-sm">
+          🏗️ {t.builder.onFloor2Badge}
+        </div>
+      )}
+
+      {/* Live 3D Erase target badge + quick architectural camera strip during Build Mode */}
+      {buildMode && (
+        <div className="pointer-events-none fixed top-16 left-1/2 z-25 flex -translate-x-1/2 flex-col items-center gap-1.5">
+          {is3D && (
+            <div className="pointer-events-auto glass-strong flex items-center gap-1 rounded-2xl px-2 py-1 text-[11px] font-semibold text-[#1c1917] shadow-lg">
+              <button
+                type="button"
+                onClick={() =>
+                  setBuilderCfg((prev) => ({
+                    ...prev,
+                    buildLevel: prev.buildLevel === 0 ? 1 : 0,
+                    showUpperFloor: true,
+                  }))
+                }
+                className={`rounded-xl px-2 py-1 text-[10.5px] font-bold transition cursor-pointer ${
+                  builderCfg.buildLevel === 1
+                    ? 'bg-[#d97757] text-white'
+                    : 'bg-black/6 text-[#1c1917] hover:bg-black/10'
+                }`}
+              >
+                {builderCfg.buildLevel === 1
+                  ? locale === 'fa'
+                    ? 'ط۲ (+۳m)'
+                    : 'F2 (+3m)'
+                  : locale === 'fa'
+                    ? 'ط۱'
+                    : 'F1'}
+              </button>
+              <span className="h-3.5 w-px bg-black/15" />
+              <button
+                type="button"
+                onClick={toggleTopDownView}
+                className={`rounded-xl px-2.5 py-1 transition cursor-pointer ${
+                  isTopDown
+                    ? 'bg-[#1c1917] text-white'
+                    : 'hover:bg-black/6 text-[#1c1917]'
+                }`}
+              >
+                {isTopDown ? t.builder.camIso : t.builder.camTopDown}
+              </button>
+              <span className="h-3.5 w-px bg-black/15" />
+              <button
+                type="button"
+                onClick={() => {
+                  camera3DRef.current.yaw -= Math.PI / 4;
+                }}
+                title={locale === 'fa' ? 'چرخش چپ (Q)' : 'Rotate left (Q)'}
+                className="rounded-lg px-2 py-1 hover:bg-black/6 cursor-pointer"
+              >
+                ↺
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  camera3DRef.current.yaw += Math.PI / 4;
+                }}
+                title={locale === 'fa' ? 'چرخش راست (E)' : 'Rotate right (E)'}
+                className="rounded-lg px-2 py-1 hover:bg-black/6 cursor-pointer"
+              >
+                ↻
+              </button>
+              <span className="h-3.5 w-px bg-black/15" />
+              <button
+                type="button"
+                onClick={recenterBuildCamera}
+                className="rounded-xl px-2 py-1 text-[10.5px] hover:bg-black/6 cursor-pointer"
+              >
+                ⌖ {t.builder.camCenter}
+              </button>
+            </div>
+          )}
+
+          {builderCfg.tool === 'erase' && eraseHoverLabel && (
+            <div className="flex items-center gap-1.5 rounded-full bg-red-600 px-3.5 py-1 text-xs font-bold text-white shadow-xl ring-2 ring-white/80">
+              <span>🗑️</span>
+              <span>{eraseHoverLabel}</span>
+            </div>
+          )}
+
+          {(builderCfg.tool === 'select' || builderCfg.tool === 'room') && roomActionHint && (
+            <div
+              className={`flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-bold text-white shadow-xl ring-2 ring-white/80 ${
+                roomActionHint.tone === 'emerald' ? 'bg-emerald-600' : 'bg-orange-600'
+              }`}
+            >
+              <span>{roomActionHint.label}</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Build Map / School from Scratch Wizard Modal */}
+      <ScratchMapModal
+        open={scratchModalOpen}
+        locale={locale}
+        t={t}
+        onClose={() => setScratchModalOpen(false)}
+        onConfirm={handleCreateScratchMap}
+        onImportFile={handleImportJson}
+      />
+
+      {/* Nearby Webcams + Screen Share Viewer */}
+      <VideoStage t={t} tiles={hud.videoTiles} screenShare={hud.screenShare} />
+
+      {/* AudioContext unlock chip if browser kept audio suspended */}
+      {hud.audioSuspended && (
+        <div className="fixed top-16 inset-x-0 z-35 flex justify-center pointer-events-none px-4">
+          <button
+            type="button"
+            onClick={() => {
+              void audioEngine.resume().then((ok) => {
+                if (ok) pushToast(t.toasts.audioResumed);
+              });
+            }}
+            className="pointer-events-auto rounded-full bg-[#1c1917] text-[#fffcf7] px-4 py-2 text-xs font-semibold shadow-lg flex items-center gap-2 hover:bg-[#2f2a27] transition cursor-pointer animate-toast-in"
+          >
+            <Volume2 className="w-4 h-4 text-[#d97757]" />
+            <span>{locale === 'fa' ? 'برای فعال شدن صدای سه‌بعدی کلیک کن' : 'Click to enable 3D audio'}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Gentle dismissible spatial demo hint banner */}
+      {demoEnabled && showDemoTip && hud.videoTiles.length === 0 && !hud.audioSuspended && (
+        <div className="pointer-events-none fixed top-16 inset-x-4 z-20 flex justify-center">
+          <div className="pointer-events-auto glass-panel rounded-2xl px-3.5 py-2 flex items-center gap-2.5 text-xs text-[#3a342e] max-w-xl animate-toast-in">
+            <Headphones className="w-4 h-4 text-[#d97757] shrink-0" />
+            <span className="leading-snug">{t.telemetry.demoBanner}</span>
+            <button
+              type="button"
+              onClick={() => {
+                const ali = map.demoSources.find((d) => d.id === 'demo-ali');
+                if (ali) walkTo(ali.x + 150, ali.y);
+              }}
+              className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#f3e7dc] hover:bg-[#ebd9c9] text-[#8c3d22] font-semibold text-[11px] shrink-0 cursor-pointer transition"
+            >
+              <Footprints className="w-3 h-3" />
+              <span>{locale === 'fa' ? 'برو کنار دیوار' : 'Test wall'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowDemoTip(false)}
+              className="w-6 h-6 rounded-lg hover:bg-[#1c1917]/8 flex items-center justify-center text-[#6b655d] shrink-0 cursor-pointer"
+              aria-label="Close"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Toast stack */}
+      {toasts.length > 0 && (
+        <div className="pointer-events-none fixed top-28 inset-x-4 z-40 flex flex-col items-center gap-2">
+          {toasts.map((toast) => (
+            <div
+              key={toast.id}
+              className="pointer-events-auto rounded-2xl bg-[#1c1917]/92 text-[#fffcf7] px-4 py-2 text-xs font-medium shadow-xl backdrop-blur-md flex items-center gap-2.5 animate-toast-in"
+            >
+              <span>{toast.text}</span>
+              {toast.action && (
+                <button
+                  type="button"
+                  onClick={toast.action.onClick}
+                  className="px-2 py-0.5 rounded-lg bg-[#d97757] hover:bg-[#c56545] text-white text-[11px] font-semibold cursor-pointer transition"
+                >
+                  {toast.action.label}
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Slide-over People / Scoped Chat Panel */}
+      {panelTab && (
+        <SidePanel
+          locale={locale}
+          t={t}
+          tab={panelTab}
+          onTabChange={(tab) => {
+            setPanelTab(tab);
+            if (tab === 'chat') setUnreadChat(0);
+          }}
+          onClose={() => setPanelTab(null)}
+          self={{
+            id: selfId,
+            name: config.name,
+            color: config.color,
+            emoji: config.emoji,
+            status,
+            micOn: micOn || pttActive,
+          }}
+          currentZone={currentZone}
+          peers={hud.peerItems}
+          demoEnabled={demoEnabled}
+          demoItems={hud.demoItems}
+          messages={messages}
+          chatScope={chatScope}
+          onChatScopeChange={setChatScope}
+          onSendChat={handleSendChat}
+          onStatusChange={handleStatusChange}
+          onWalkTo={(x, y) => {
+            const angle = Math.atan2(selfRef.current.y - y, selfRef.current.x - x);
+            walkTo(x + Math.cos(angle) * 56, y + Math.sin(angle) * 56);
+          }}
+          onWave={handleWave}
+          onPeerVolume={(id, vol) => {
+            audioEngine.setPeerVolume(id, vol);
+            setHud((prev) => ({
+              ...prev,
+              peerItems: prev.peerItems.map((it) =>
+                it.peer.id === id ? { ...it, volume: vol } : it,
+              ),
+            }));
+          }}
+          onDemoVolume={(id, vol) => {
+            demoCtrlRef.current?.setVolume(id, vol);
+            setHud((prev) => ({
+              ...prev,
+              demoItems: prev.demoItems.map((it) =>
+                it.def.id === id ? { ...it, volume: vol } : it,
+              ),
+            }));
+          }}
+          onEnableDemo={toggleDemo}
+          chatInputRef={chatInputRef}
+        />
+      )}
+
+      {/* Interactive Architectural Mini-Map (hidden when Build panel occupies corner on smaller screens) */}
+      {settings.showMiniMap && !buildMode && (
+        <MiniMap
+          map={map}
+          self={{ x: hud.selfX, y: hud.selfY, color: config.color }}
+          peers={hud.miniPeers}
+          demoEnabled={demoEnabled}
+          onJumpTo={(x, y) => walkTo(x, y)}
+        />
+      )}
+
+      {/* Mobile virtual joystick */}
+      <TouchJoystick
+        onVector={(vx, vy) => {
+          joyVecRef.current = { x: vx, y: vy };
+        }}
+      />
+
+      {/* Quiet 3D Camera Orbit, 1st-Person, Zoom & Recenter cluster */}
+      {!panelTab && (
+        <div className="hidden md:flex fixed bottom-4 end-4 z-25 flex-col items-end gap-1.5">
+          <div className="glass-panel rounded-2xl p-1 flex flex-col gap-0.5">
+            {is3D && (
+              <>
+                <button
+                  type="button"
+                  onClick={toggleCameraMode}
+                  title={cameraMode === 'orbit' ? t.telemetry.camFirstPerson : t.telemetry.camOrbit}
+                  className={`w-8 h-8 rounded-xl flex items-center justify-center transition cursor-pointer ${
+                    cameraMode === 'first_person'
+                      ? 'bg-[#1c1917] text-white'
+                      : 'hover:bg-[#1c1917]/8 text-[#3a342e]'
+                  }`}
+                >
+                  {cameraMode === 'first_person' ? (
+                    <Eye className="w-4 h-4" />
+                  ) : (
+                    <Orbit className="w-4 h-4" />
+                  )}
+                </button>
+                <div className="flex flex-col gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => orbitBy(-Math.PI / 4)}
+                    title="Q"
+                    className="w-8 h-7 rounded-xl hover:bg-[#1c1917]/8 text-[#3a342e] flex items-center justify-center transition cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => orbitBy(Math.PI / 4)}
+                    title="E"
+                    className="w-8 h-7 rounded-xl hover:bg-[#1c1917]/8 text-[#3a342e] flex items-center justify-center transition cursor-pointer"
+                  >
+                    <RotateCw className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <span className="h-px bg-[#1c1917]/8 mx-1" />
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => zoomBy(1.16)}
+              title={t.telemetry.zoomIn}
+              className="w-8 h-8 rounded-xl hover:bg-[#1c1917]/8 text-[#3a342e] flex items-center justify-center transition cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => zoomBy(0.86)}
+              title={t.telemetry.zoomOut}
+              className="w-8 h-8 rounded-xl hover:bg-[#1c1917]/8 text-[#3a342e] flex items-center justify-center transition cursor-pointer"
+            >
+              <Minus className="w-4 h-4" />
+            </button>
+            <span className="h-px bg-[#1c1917]/8 mx-1" />
+            <button
+              type="button"
+              onClick={recenterCamera}
+              title={t.telemetry.recenter}
+              className="w-8 h-8 rounded-xl hover:bg-[#1c1917]/8 text-[#d97757] flex items-center justify-center transition cursor-pointer"
+            >
+              <Crosshair className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="text-[10px] font-medium text-[#5c554c]/85 bg-[#fffcf7]/75 backdrop-blur-xs rounded-full px-2.5 py-0.5 border border-[#1c1917]/6">
+            {is3D
+              ? cameraMode === 'first_person'
+                ? t.telemetry.fpCamHint
+                : t.telemetry.rotateCamHint
+              : t.dock.controlsHint}
+          </div>
+        </div>
+      )}
+
+      {/* Bottom Meeting Dock */}
+      <BottomDock
+        t={t}
+        micOn={micOn}
+        pttActive={pttActive}
+        micLevel={hud.micLevel}
+        camOn={camOn}
+        screenOn={screenOn}
+        handRaised={handRaised}
+        demoEnabled={demoEnabled}
+        buildMode={buildMode}
+        panelTab={panelTab}
+        unreadChat={unreadChat}
+        peerCount={hud.peerItems.length}
+        canSit={hud.canSit && !buildMode}
+        isSitting={hud.isSitting}
+        onToggleMic={() => void toggleMic()}
+        onToggleCam={() => void toggleCam()}
+        onToggleScreen={() => void toggleScreen()}
+        onReaction={triggerReaction}
+        onToggleHand={toggleHand}
+        onToggleDemo={toggleDemo}
+        onToggleBuildMode={toggleBuildMode}
+        onTogglePanel={handleTogglePanel}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onSit={sitNearest}
+        onLeave={onLeave}
+      />
+
+      {/* Audio & Map Settings Modal */}
+      <SettingsModal
+        locale={locale}
+        t={t}
+        open={settingsOpen}
+        settings={settings}
+        currentMapId={mapId}
+        hasTurn={hasTurn}
+        onChange={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
+        onSelectMic={(id) => void selectMicDevice(id)}
+        onSwitchMap={handleSwitchMap}
+        onClose={() => setSettingsOpen(false)}
+      />
+    </div>
+  );
+};
+
+function draw2DBuilderOverlay(
+  ctx: CanvasRenderingContext2D,
+  vw: number,
+  vh: number,
+  dpr: number,
+  cam: { x: number; y: number; zoom: number },
+  preview: BuilderPreview3D,
+  opts?: {
+    ppm: number;
+    resizeBounds: { rect: RoomRect; kind: 'room' | 'floor' | 'zone' } | null;
+    hoveredCorner: RectCorner | null;
+    activeCorner: RectCorner | null;
+    openHighlights?: OpenedWallHighlight[];
+  },
+) {
+  const hasHandles = Boolean(opts?.resizeBounds);
+  if (preview.kind === 'none' && !hasHandles) return;
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.translate(vw / 2, vh / 2);
+  ctx.scale(cam.zoom, cam.zoom);
+  ctx.translate(-cam.x, -cam.y);
+
+  const drawOpenBars = (segs: OpenedWallHighlight[]) => {
+    if (segs.length === 0) return;
+    ctx.save();
+    ctx.globalAlpha = 0.9;
+    ctx.strokeStyle = '#10B981';
+    ctx.lineWidth = Math.max(12, 14 / Math.max(0.45, cam.zoom));
+    ctx.lineCap = 'round';
+    ctx.setLineDash([]);
+    for (const s of segs) {
+      ctx.beginPath();
+      ctx.moveTo(s.x1, s.y1);
+      ctx.lineTo(s.x2, s.y2);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = '#D1FAE5';
+    ctx.lineWidth = Math.max(3, 4 / Math.max(0.45, cam.zoom));
+    ctx.setLineDash([8, 6]);
+    for (const s of segs) {
+      ctx.beginPath();
+      ctx.moveTo(s.x1, s.y1);
+      ctx.lineTo(s.x2, s.y2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  };
+
+  if (preview.kind !== 'none') {
+    ctx.globalAlpha = 0.65;
+    if (preview.kind === 'wall') {
+      ctx.strokeStyle = '#D97757';
+      ctx.lineWidth = preview.thickness;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(preview.x1, preview.y1);
+      ctx.lineTo(preview.x2, preview.y2);
+      ctx.stroke();
+    } else if (preview.kind === 'rect') {
+      ctx.fillStyle = preview.color;
+      ctx.fillRect(preview.x, preview.y, preview.w, preview.h);
+      ctx.strokeStyle = '#D97757';
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([6, 4]);
+      ctx.strokeRect(preview.x, preview.y, preview.w, preview.h);
+    } else if (preview.kind === 'room') {
+      ctx.fillStyle = preview.floorColor;
+      ctx.fillRect(preview.x, preview.y, preview.w, preview.h);
+      ctx.strokeStyle = '#1C1917';
+      ctx.lineWidth = 10;
+      ctx.strokeRect(preview.x, preview.y, preview.w, preview.h);
+      const hasOpen = Boolean(preview.openedSegments && preview.openedSegments.length > 0);
+      ctx.strokeStyle = hasOpen ? '#10B981' : '#D97757';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([8, 5]);
+      ctx.strokeRect(preview.x, preview.y, preview.w, preview.h);
+      if (preview.openedSegments && preview.openedSegments.length > 0) {
+        drawOpenBars(preview.openedSegments);
+      }
+    } else if (preview.kind === 'furniture') {
+      const f = preview.item;
+      ctx.fillStyle = f.color ?? '#C49A6C';
+      ctx.strokeStyle = '#D97757';
+      ctx.lineWidth = 2;
+      if (isCircularFurniture(f)) {
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, Math.max(8, f.w / 2), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.save();
+        ctx.translate(f.x + f.w / 2, f.y + f.h / 2);
+        ctx.rotate(f.rotation ?? 0);
+        ctx.fillRect(-f.w / 2, -f.h / 2, f.w, f.h);
+        ctx.strokeRect(-f.w / 2, -f.h / 2, f.w, f.h);
+        ctx.restore();
+      }
+      if (preview.autoSeats) {
+        for (const s of preview.autoSeats) {
+          ctx.fillStyle = s.color ?? '#A97F56';
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, 11, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+    } else if (preview.kind === 'seat') {
+      ctx.fillStyle = preview.seat.color ?? '#46423D';
+      ctx.strokeStyle = '#D97757';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(preview.seat.x, preview.seat.y, 13, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
+  // Draggable corner resize handles for the currently selected room / floor / zone
+  if (opts?.resizeBounds) {
+    const r = opts.resizeBounds.rect;
+    const invZ = 1 / Math.max(0.35, cam.zoom);
+    const hasOpens = Boolean(opts.openHighlights && opts.openHighlights.length > 0);
+
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = hasOpens ? '#10B981' : '#F97316';
+    ctx.lineWidth = 2.6 * invZ;
+    ctx.setLineDash([7 * invZ, 5 * invZ]);
+    ctx.strokeRect(r.x, r.y, r.w, r.h);
+    ctx.setLineDash([]);
+
+    if (opts.openHighlights && opts.openHighlights.length > 0) {
+      drawOpenBars(opts.openHighlights);
+    }
+
+    const corners: RectCorner[] = ['nw', 'ne', 'sw', 'se'];
+    for (const c of corners) {
+      const p = getRoomCornerPos(r, c);
+      const isAct = opts.activeCorner === c;
+      const isHov = opts.hoveredCorner === c || isAct;
+      const rad = (isHov ? 11.5 : 8.8) * invZ;
+      ctx.fillStyle = isAct ? '#10B981' : isHov ? '#FBBF24' : '#EA580C';
+      ctx.strokeStyle = isHov ? '#1C1917' : '#FFFFFF';
+      ctx.lineWidth = 3 * invZ;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
