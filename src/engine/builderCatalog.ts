@@ -1,0 +1,2787 @@
+import type {
+  FloorRegion,
+  FloorSurfaceType,
+  FurnitureItem,
+  FurnitureKind,
+  MapDefinition,
+  MapZone,
+  WallMaterial,
+  WallSegment,
+  ZoneKind,
+} from '../maps/types';
+import { isCircularFurniture } from './geometry';
+
+export type BuildTool = 'select' | 'room' | 'wall' | 'furniture' | 'seat' | 'zone' | 'floor' | 'erase';
+export type DoorSide = 'south' | 'north' | 'east' | 'west' | 'none';
+export type EraseFilter = 'all' | 'wall' | 'furniture' | 'seat' | 'floor' | 'zone';
+
+export type HitTarget =
+  | { kind: 'furniture'; id: string }
+  | { kind: 'seat'; id: string }
+  | { kind: 'wall'; id: string }
+  | { kind: 'zone'; id: string }
+  | { kind: 'floor'; index: number };
+
+export type FurnitureCategory = 'arch' | 'school' | 'tables' | 'seating' | 'nature' | 'decor';
+
+export interface FurniturePreset {
+  kind: FurnitureKind;
+  nameFa: string;
+  nameEn: string;
+  category: FurnitureCategory;
+  w: number;
+  h: number;
+  solid: boolean;
+  defaultColor: string;
+  defaultAccent?: string;
+  icon: string;
+  /** Number of auto-paired seats spawned when placed with Auto-Seats enabled */
+  autoSeats?: number;
+  /** Automatically snaps onto and cuts an opening into a wall when placed */
+  autoCutWall?: 'door' | 'window';
+}
+
+export const FURNITURE_CATALOG: FurniturePreset[] = [
+  // Architecture: Doors, Windows, Stairs, Platforms, Pillars, Railings
+  { kind: 'doorway', nameFa: 'درِ باز کلاس (برش خودکار)', nameEn: 'Single Door (Auto-Cut)', category: 'arch', w: 104, h: 20, solid: false, defaultColor: '#8A6340', icon: '🚪', autoCutWall: 'door' },
+  { kind: 'double_door', nameFa: 'درِ دوتکه بزرگ ورودی', nameEn: 'Double Entrance Door', category: 'arch', w: 156, h: 22, solid: false, defaultColor: '#7A5434', defaultAccent: '#B8D4DF', icon: '🏛️', autoCutWall: 'door' },
+  { kind: 'window_frame', nameFa: 'پنجره قاب‌دار (برش دیوار)', nameEn: 'Framed Window (Auto-Cut)', category: 'arch', w: 168, h: 16, solid: false, defaultColor: '#F3EFE7', defaultAccent: '#8BBAC7', icon: '🪟', autoCutWall: 'window' },
+  { kind: 'stairs', nameFa: 'پله نیم‌طبقه با نرده (1.1m)', nameEn: 'Half Stairs w/ Rails (1.1m)', category: 'arch', w: 112, h: 176, solid: false, defaultColor: '#DFC7A5', defaultAccent: '#5B626B', icon: '🪜' },
+  { kind: 'tall_stairs', nameFa: 'پله کامل طبقه دوم (3.0m)', nameEn: 'Full 2nd-Floor Stairs (3m)', category: 'arch', w: 120, h: 320, solid: false, defaultColor: '#DFC7A5', defaultAccent: '#48505A', icon: '🏗️' },
+  { kind: 'step_stairs', nameFa: 'پله کوتاه ورودی / سکو', nameEn: 'Wide Entry / Stage Steps', category: 'arch', w: 144, h: 72, solid: false, defaultColor: '#D6BE99', defaultAccent: '#B08D57', icon: '📶' },
+  { kind: 'platform', nameFa: 'سکوی بلند / پاگرد (1.1m)', nameEn: 'Raised Deck / Landing', category: 'arch', w: 224, h: 192, solid: false, defaultColor: '#E5DAC8', defaultAccent: '#8F7A62', icon: '🧱' },
+  { kind: 'roof_slab', nameFa: 'سقف و نورگیر کلاس', nameEn: 'Roof & Skylight Slab', category: 'arch', w: 320, h: 256, solid: false, defaultColor: '#E7E2D8', defaultAccent: '#474F58', icon: '🏠' },
+  { kind: 'canopy', nameFa: 'سایه‌بان حیاط / ورودی', nameEn: 'Yard Canopy / Pergola', category: 'arch', w: 256, h: 192, solid: false, defaultColor: '#D97757', defaultAccent: '#3C424A', icon: '🏕️' },
+  { kind: 'pillar', nameFa: 'ستون معماری مدرسه', nameEn: 'School Column / Pillar', category: 'arch', w: 34, h: 34, solid: true, defaultColor: '#EAE4D8', defaultAccent: '#8C6C4D', icon: '🗿' },
+  { kind: 'railing', nameFa: 'نرده و حفاظ / فنس حیاط', nameEn: 'Railing / Yard Fence', category: 'arch', w: 128, h: 14, solid: true, defaultColor: '#4E565F', defaultAccent: '#B68A5C', icon: '🚧' },
+
+  // School & Classroom
+  { kind: 'school_desk', nameFa: 'نیمکت دونفره + ۲ صندلی', nameEn: 'Double Desk + 2 Seats', category: 'school', w: 128, h: 48, solid: true, defaultColor: '#D8B68A', defaultAccent: '#5C646D', icon: '🏫', autoSeats: 2 },
+  { kind: 'single_desk', nameFa: 'میز تک‌نفره + صندلی', nameEn: 'Single Desk + Seat', category: 'school', w: 68, h: 46, solid: true, defaultColor: '#D8B68A', defaultAccent: '#5C646D', icon: '📝', autoSeats: 1 },
+  { kind: 'teacher_desk', nameFa: 'میز معلم + کره جغرافیا', nameEn: "Teacher's Desk", category: 'school', w: 148, h: 60, solid: true, defaultColor: '#9C714A', defaultAccent: '#3B6E8C', icon: '🌍', autoSeats: 1 },
+  { kind: 'chalkboard', nameFa: 'تخته سیاه / وایت‌برد', nameEn: 'Chalk / Whiteboard', category: 'school', w: 280, h: 16, solid: true, defaultColor: '#264E3B', defaultAccent: '#B88D61', icon: '🧑‍🏫' },
+  { kind: 'locker', nameFa: 'کمد دانش‌آموز (۳تایی)', nameEn: 'Student Lockers', category: 'school', w: 118, h: 36, solid: true, defaultColor: '#48657C', defaultAccent: '#CBD4DC', icon: '🗄️' },
+  { kind: 'noticeboard', nameFa: 'تابلوی اعلانات', nameEn: 'Noticeboard', category: 'school', w: 116, h: 12, solid: false, defaultColor: '#C69D72', defaultAccent: '#6B4E34', icon: '📌' },
+  { kind: 'lab_table', nameFa: 'میز آزمایشگاه', nameEn: 'Science Lab Table', category: 'school', w: 164, h: 64, solid: true, defaultColor: '#2F343A', defaultAccent: '#4FA7B8', icon: '🧪', autoSeats: 2 },
+  { kind: 'water_cooler', nameFa: 'آبسردکن مدرسه', nameEn: 'Water Cooler', category: 'school', w: 36, h: 36, solid: true, defaultColor: '#F2F4F6', defaultAccent: '#62B6DC', icon: '🚰' },
+  { kind: 'trash_bin', nameFa: 'سطل زباله', nameEn: 'Trash Bin', category: 'school', w: 28, h: 28, solid: true, defaultColor: '#4E6B82', icon: '🗑️' },
+  { kind: 'basketball_hoop', nameFa: 'سبد بسکتبال حیاط', nameEn: 'Basketball Hoop', category: 'school', w: 64, h: 64, solid: true, defaultColor: '#3E4348', defaultAccent: '#E0642E', icon: '🏀' },
+  { kind: 'soccer_goal', nameFa: 'دروازه فوتبال حیاط', nameEn: 'Soccer Goal w/ Net', category: 'school', w: 192, h: 72, solid: false, defaultColor: '#F5F6F8', defaultAccent: '#D97757', icon: '⚽' },
+  { kind: 'volleyball_net', nameFa: 'تور والیبال حیاط', nameEn: 'Volleyball Net', category: 'school', w: 288, h: 22, solid: true, defaultColor: '#2B4257', defaultAccent: '#F3D25B', icon: '🏐' },
+
+  // Tables & Work
+  { kind: 'desk', nameFa: 'میز کار + مانیتور', nameEn: 'Workstation Desk', category: 'tables', w: 114, h: 56, solid: true, defaultColor: '#DFC7A7', defaultAccent: '#C7A983', icon: '💻' },
+  { kind: 'rect_table', nameFa: 'میز جلسه', nameEn: 'Meeting Table', category: 'tables', w: 220, h: 96, solid: true, defaultColor: '#B98C62', defaultAccent: '#9B7048', icon: '🪵' },
+  { kind: 'round_table', nameFa: 'میز گرد', nameEn: 'Round Table', category: 'tables', w: 96, h: 96, solid: true, defaultColor: '#C49A6C', defaultAccent: '#A57C50', icon: '⭕' },
+  { kind: 'umbrella_table', nameFa: 'میز چتری کافه', nameEn: 'Umbrella Table', category: 'tables', w: 84, h: 84, solid: true, defaultColor: '#D97757', defaultAccent: '#F6EDE1', icon: '⛱️' },
+  { kind: 'counter', nameFa: 'کانتر کافه / بار', nameEn: 'Espresso Counter', category: 'tables', w: 72, h: 196, solid: true, defaultColor: '#7D5A44', defaultAccent: '#EFE6D9', icon: '☕' },
+  { kind: 'podium', nameFa: 'تریبون ارائه', nameEn: 'Stage Podium', category: 'tables', w: 36, h: 52, solid: true, defaultColor: '#5E422E', defaultAccent: '#E8D5BC', icon: '🎙️' },
+
+  // Seating
+  { kind: 'sofa', nameFa: 'مبل دو نفره', nameEn: 'Lounge Sofa', category: 'seating', w: 136, h: 54, solid: true, defaultColor: '#D97757', defaultAccent: '#B35B3E', icon: '🛋️' },
+  { kind: 'bench', nameFa: 'نیمکت چوبی', nameEn: 'Wood Bench', category: 'seating', w: 118, h: 34, solid: true, defaultColor: '#A67C52', icon: '🪑' },
+  { kind: 'pouf', nameFa: 'پاف نشیمن', nameEn: 'Floor Pouf', category: 'seating', w: 42, h: 42, solid: false, defaultColor: '#C48B3F', icon: '🟠' },
+
+  // Nature & Water
+  { kind: 'plant', nameFa: 'گلدان گیاه', nameEn: 'Potted Plant', category: 'nature', w: 42, h: 42, solid: true, defaultColor: '#4B7D55', icon: '🪴' },
+  { kind: 'planter', nameFa: 'باغچه خطی', nameEn: 'Planter Box', category: 'nature', w: 112, h: 32, solid: true, defaultColor: '#8A6F55', defaultAccent: '#4B7D55', icon: '🌿' },
+  { kind: 'tree', nameFa: 'درخت حیاط', nameEn: 'Courtyard Tree', category: 'nature', w: 86, h: 86, solid: true, defaultColor: '#4E7B4E', defaultAccent: '#E59D3E', icon: '🌳' },
+  { kind: 'fountain', nameFa: 'آبنما / چشمه', nameEn: 'Water Fountain', category: 'nature', w: 104, h: 104, solid: true, defaultColor: '#7EB3B8', defaultAccent: '#C6DDD9', icon: '⛲' },
+  { kind: 'firepit', nameFa: 'آتشگاه', nameEn: 'Firepit', category: 'nature', w: 74, h: 74, solid: true, defaultColor: '#8A8177', defaultAccent: '#F08C42', icon: '🔥' },
+
+  // Decor & Tech
+  { kind: 'lamp', nameFa: 'چراغ ایستاده گرم', nameEn: 'Floor Lamp', category: 'decor', w: 28, h: 28, solid: true, defaultColor: '#C8A464', defaultAccent: '#FFF1CC', icon: '💡' },
+  { kind: 'bookshelf', nameFa: 'کتابخانه', nameEn: 'Bookshelf', category: 'decor', w: 104, h: 32, solid: true, defaultColor: '#8F6A49', defaultAccent: '#D97757', icon: '📚' },
+  { kind: 'screen', nameFa: 'نمایشگر / وایت‌برد', nameEn: 'Display / Board', category: 'decor', w: 148, h: 12, solid: true, defaultColor: '#272422', defaultAccent: '#5A7F68', icon: '🖥️' },
+  { kind: 'vinyl', nameFa: 'گرامافون', nameEn: 'Vinyl Player', category: 'decor', w: 60, h: 40, solid: true, defaultColor: '#5E4332', defaultAccent: '#1E1B18', icon: '🎵' },
+  { kind: 'rug', nameFa: 'فرش بافته‌شده', nameEn: 'Woven Rug', category: 'decor', w: 240, h: 168, solid: false, defaultColor: '#E4D6C2', defaultAccent: '#CFBFA6', icon: '🟫' },
+];
+
+export interface WallPreset {
+  material: WallMaterial;
+  nameFa: string;
+  nameEn: string;
+  thickness: number;
+  occlusionHz: number;
+  attenuation: number;
+  descFa: string;
+  descEn: string;
+  swatch: string;
+}
+
+export const WALL_PRESETS: WallPreset[] = [
+  {
+    material: 'brick',
+    nameFa: 'دیوار آجری (عایق قوی)',
+    nameEn: 'Brick Wall (Heavy)',
+    thickness: 20,
+    occlusionHz: 280,
+    attenuation: 0.1,
+    descFa: 'آجر مدرسه · قطع ۹۰٪ صدا (280Hz)',
+    descEn: 'Masonry brick · cuts 90% sound (280Hz)',
+    swatch: '#A84E3A',
+  },
+  {
+    material: 'solid',
+    nameFa: 'دیوار آکوستیک',
+    nameEn: 'Solid Acoustic',
+    thickness: 16,
+    occlusionHz: 520,
+    attenuation: 0.34,
+    descFa: 'خفگی قوی صدا (520Hz)',
+    descEn: 'Strong muffling (520Hz)',
+    swatch: '#4C433B',
+  },
+  {
+    material: 'glass',
+    nameFa: 'دیوار شیشه‌ای',
+    nameEn: 'Glass Partition',
+    thickness: 10,
+    occlusionHz: 1150,
+    attenuation: 0.52,
+    descFa: 'شفاف · خفگی ملایم (1150Hz)',
+    descEn: 'Framed glass (1150Hz)',
+    swatch: '#8BBAC7',
+  },
+  {
+    material: 'hedge',
+    nameFa: 'پرچین سبز',
+    nameEn: 'Cypress Hedge',
+    thickness: 20,
+    occlusionHz: 780,
+    attenuation: 0.42,
+    descFa: 'باغی · خفگی متوسط (780Hz)',
+    descEn: 'Leafy hedge (780Hz)',
+    swatch: '#4A7A4C',
+  },
+  {
+    material: 'half',
+    nameFa: 'نیم‌دیوار چوبی',
+    nameEn: 'Oak Half-Wall',
+    thickness: 12,
+    occlusionHz: 2400,
+    attenuation: 0.78,
+    descFa: 'کوتاه · عبور آزادتر صدا',
+    descEn: 'Low divider, light muffling',
+    swatch: '#B08963',
+  },
+];
+
+export interface FloorPreset {
+  surface: FloorSurfaceType;
+  nameFa: string;
+  nameEn: string;
+  color: string;
+  accentColor: string;
+}
+
+export const FLOOR_PRESETS: FloorPreset[] = [
+  { surface: 'terrazzo', nameFa: 'موزاییک مدرسه', nameEn: 'School Terrazzo', color: '#F4F0E6', accentColor: '#DFD6C7' },
+  { surface: 'stone', nameFa: 'سنگ حیاط/راهرو', nameEn: 'Stone / Court', color: '#E3DCD0', accentColor: '#CEC5B5' },
+  { surface: 'oak', nameFa: 'پارکت بلوط', nameEn: 'Oak Wood', color: '#F1E6D6', accentColor: '#E5D6C0' },
+  { surface: 'carpet', nameFa: 'کفپوش ورزشی', nameEn: 'Court Paint', color: '#D98E6C', accentColor: '#C67B5A' },
+  { surface: 'carpet', nameFa: 'موکت سبز', nameEn: 'Sage Carpet', color: '#E2EBE3', accentColor: '#CFDEC9' },
+  { surface: 'carpet', nameFa: 'موکت آبی', nameEn: 'Slate Carpet', color: '#E1E9EF', accentColor: '#CDD8E3' },
+  { surface: 'cafe_tile', nameFa: 'کاشی بوفه/کافه', nameEn: 'Canteen Tile', color: '#F6EDE1', accentColor: '#E6D0BA' },
+  { surface: 'grass', nameFa: 'چمن حیاط', nameEn: 'School Lawn', color: '#DCE5CC', accentColor: '#C9D6B2' },
+  { surface: 'water', nameFa: 'حوض آب', nameEn: 'Pool Water', color: '#6FB4B9', accentColor: '#98D2D6' },
+  { surface: 'stage_wood', nameFa: 'سکوی پای تخته', nameEn: 'Stage Deck', color: '#D5A97E', accentColor: '#BA8B5D' },
+];
+
+export const ZONE_STYLE_PRESETS: Record<
+  Exclude<ZoneKind, 'ambient'>,
+  Array<{ color: string; borderColor: string; swatch: string }>
+> = {
+  private: [
+    { color: 'rgba(74, 124, 89, 0.08)', borderColor: 'rgba(74, 124, 89, 0.55)', swatch: '#4A7C59' },
+    { color: 'rgba(59, 110, 140, 0.08)', borderColor: 'rgba(59, 110, 140, 0.55)', swatch: '#3B6E8C' },
+    { color: 'rgba(196, 139, 63, 0.09)', borderColor: 'rgba(196, 139, 63, 0.55)', swatch: '#C48B3F' },
+    { color: 'rgba(122, 92, 142, 0.09)', borderColor: 'rgba(122, 92, 142, 0.55)', swatch: '#7A5C8E' },
+    { color: 'rgba(217, 119, 87, 0.09)', borderColor: 'rgba(217, 119, 87, 0.55)', swatch: '#D97757' },
+  ],
+  stage: [
+    { color: 'rgba(217, 119, 87, 0.13)', borderColor: 'rgba(184, 84, 48, 0.65)', swatch: '#D97757' },
+  ],
+};
+
+export const BUILDER_COLORS = [
+  '#D8B68A',
+  '#B98C62',
+  '#9C714A',
+  '#264E3B',
+  '#48657C',
+  '#D97757',
+  '#4A7C59',
+  '#C48B3F',
+  '#7A5C8E',
+  '#2F343A',
+  '#F5F3EE',
+] as const;
+
+export function buildAutoSeatsForFurniture(
+  item: FurnitureItem,
+): Array<{ id: string; x: number; y: number; facing: number; color: string; style: 'office' | 'stool' | 'wood' }> {
+  const cx = item.x + item.w / 2;
+  const cy = item.y + item.h / 2;
+  const rot = item.rotation ?? 0;
+  const cosR = Math.cos(rot);
+  const sinR = Math.sin(rot);
+  const place = (lx: number, ly: number, localFacing: number, style: 'office' | 'stool' | 'wood', color: string) => ({
+    id: makeId('seat'),
+    x: Math.round(cx + lx * cosR - ly * sinR),
+    y: Math.round(cy + lx * sinR + ly * cosR),
+    facing: localFacing + rot,
+    color,
+    style,
+    ...(item.level === 1 ? { level: 1 as const } : {}),
+  });
+
+  if (item.kind === 'school_desk') {
+    const sy = item.h / 2 + 24;
+    const ox = Math.max(22, item.w * 0.24);
+    return [
+      place(-ox, sy, -Math.PI / 2, 'wood', '#A97F56'),
+      place(ox, sy, -Math.PI / 2, 'wood', '#A97F56'),
+    ];
+  }
+  if (item.kind === 'single_desk') {
+    return [place(0, item.h / 2 + 24, -Math.PI / 2, 'wood', '#A97F56')];
+  }
+  if (item.kind === 'teacher_desk') {
+    return [place(0, -(item.h / 2 + 28), Math.PI / 2, 'office', '#3B3632')];
+  }
+  if (item.kind === 'lab_table') {
+    const sy = item.h / 2 + 24;
+    return [
+      place(-item.w * 0.23, sy, -Math.PI / 2, 'stool', '#3B6E8C'),
+      place(item.w * 0.23, sy, -Math.PI / 2, 'stool', '#3B6E8C'),
+    ];
+  }
+  return [];
+}
+
+export const BUILD_GRID_PX = 32;
+
+export function snapCoord(val: number, enabled: boolean, step = BUILD_GRID_PX): number {
+  if (!enabled) return Math.round(val);
+  return Math.round(val / step) * step;
+}
+
+export function makeId(prefix: string): string {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function pointToSegmentDist(
+  px: number,
+  py: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-4) return Math.hypot(px - x1, py - y1);
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+function isPointInFurniture(f: FurnitureItem, wx: number, wy: number): boolean {
+  if (isCircularFurniture(f)) {
+    const r = Math.max(20, Math.max(f.w, f.h) * 0.52);
+    return Math.hypot(wx - f.x, wy - f.y) <= r;
+  }
+  const cx = f.x + f.w / 2;
+  const cy = f.y + f.h / 2;
+  const rot = -(f.rotation ?? 0);
+  const dx = wx - cx;
+  const dy = wy - cy;
+  const lx = dx * Math.cos(rot) - dy * Math.sin(rot);
+  const ly = dx * Math.sin(rot) + dy * Math.cos(rot);
+  return Math.abs(lx) <= f.w / 2 + 8 && Math.abs(ly) <= f.h / 2 + 8;
+}
+
+const LOW_PRIORITY_FURNITURE = new Set<FurnitureKind>(['rug', 'platform', 'roof_slab', 'canopy']);
+
+/** Curated architectural wall colors for classrooms, corridors & exterior facades */
+export const WALL_COLORS: string[] = [
+  '#F4EFE6', // Warm school plaster
+  '#FFFFFF', // Crisp ivory white
+  '#E9DEC9', // Sandstone cream
+  '#D8A47F', // Warm ochre / peach
+  '#B85D43', // Terracotta / brick
+  '#DCE6DB', // Soft sage school green
+  '#6E8B74', // Deep classroom sage
+  '#D3E0EA', // Pale sky blue
+  '#4A647B', // Slate campus blue
+  '#5A4E43', // Espresso walnut
+  '#C9CED4', // Modern concrete gray
+  '#3A3F45', // Charcoal architectural
+];
+
+export const WALL_HEIGHT_PRESETS: Array<{ value: number; labelFa: string; labelEn: string }> = [
+  { value: 1.8, labelFa: '1.8m کوتاه', labelEn: '1.8m Low' },
+  { value: 2.92, labelFa: '2.9m استاندارد', labelEn: '2.9m Std' },
+  { value: 3.6, labelFa: '3.6m بلند', labelEn: '3.6m Tall' },
+  { value: 4.8, labelFa: '4.8m سالن', labelEn: '4.8m Hall' },
+];
+
+export function matchesEraseFilter(target: HitTarget, filter: EraseFilter): boolean {
+  if (filter === 'all') return true;
+  return target.kind === filter;
+}
+
+/**
+ * Picks the top-most editable element under a world `(wx, wy)` point:
+ * regular furniture -> seats -> walls -> rugs/platforms -> zones -> custom floor patches (index > 0).
+ * Every wall (including outer walls) is pickable so the user always has complete creative freedom.
+ */
+export function hitTestMapElement(
+  map: MapDefinition,
+  wx: number,
+  wy: number,
+  filter: EraseFilter = 'all',
+  preferredLevel?: 0 | 1,
+): HitTarget | null {
+  const passLevels: Array<0 | 1 | undefined> =
+    preferredLevel === undefined ? [undefined] : [preferredLevel, preferredLevel === 1 ? 0 : 1];
+
+  for (const lvl of passLevels) {
+    const matchLvl = (v?: 0 | 1) => lvl === undefined || (v === 1 ? 1 : 0) === lvl;
+
+    // 1. Non-rug, non-platform, non-roof furniture (reverse order = newest on top)
+    if (filter === 'all' || filter === 'furniture') {
+      for (let i = map.furniture.length - 1; i >= 0; i--) {
+        const f = map.furniture[i];
+        if (!matchLvl(f.level)) continue;
+        if (LOW_PRIORITY_FURNITURE.has(f.kind)) continue;
+        if (isPointInFurniture(f, wx, wy)) return { kind: 'furniture', id: f.id };
+      }
+    }
+
+    // 2. Seats
+    if (filter === 'all' || filter === 'seat') {
+      for (let i = map.seats.length - 1; i >= 0; i--) {
+        const s = map.seats[i];
+        if (!matchLvl(s.level)) continue;
+        if (Math.hypot(wx - s.x, wy - s.y) <= 24) return { kind: 'seat', id: s.id };
+      }
+    }
+
+    // 3. Walls (every wall is editable & erasable!)
+    if (filter === 'all' || filter === 'wall') {
+      for (let i = map.walls.length - 1; i >= 0; i--) {
+        const w = map.walls[i];
+        if (!matchLvl(w.level)) continue;
+        if (pointToSegmentDist(wx, wy, w.x1, w.y1, w.x2, w.y2) <= Math.max(20, w.thickness * 1.1)) {
+          return { kind: 'wall', id: w.id };
+        }
+      }
+    }
+
+    // 4. Low-priority furniture (rugs, raised platforms, roofs & canopies)
+    if (filter === 'all' || filter === 'furniture') {
+      for (let i = map.furniture.length - 1; i >= 0; i--) {
+        const f = map.furniture[i];
+        if (!matchLvl(f.level)) continue;
+        if (!LOW_PRIORITY_FURNITURE.has(f.kind)) continue;
+        if (isPointInFurniture(f, wx, wy)) return { kind: 'furniture', id: f.id };
+      }
+    }
+
+    // 5. Zones (ground-level)
+    if ((lvl === undefined || lvl === 0) && (filter === 'all' || filter === 'zone')) {
+      for (let i = map.zones.length - 1; i >= 0; i--) {
+        const z = map.zones[i];
+        if (wx >= z.x && wx <= z.x + z.w && wy >= z.y && wy <= z.y + z.h) {
+          return { kind: 'zone', id: z.id };
+        }
+      }
+    }
+
+    // 6. Custom overlaid floor regions (keep index 0 endless base ground intact)
+    if (filter === 'all' || filter === 'floor') {
+      for (let i = map.floors.length - 1; i >= 1; i--) {
+        const fl = map.floors[i];
+        if (!matchLvl(fl.level)) continue;
+        if (wx >= fl.x && wx <= fl.x + fl.w && wy >= fl.y && wy <= fl.y + fl.h) {
+          return { kind: 'floor', index: i };
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+/** Human-readable bilingual label for any picked target (shown on Erase/Select hover chip) */
+export function describeHitTarget(
+  map: MapDefinition,
+  target: HitTarget | null,
+  locale: 'fa' | 'en',
+): string | null {
+  if (!target) return null;
+  if (target.kind === 'wall') {
+    const w = map.walls.find((x) => x.id === target.id);
+    if (!w) return null;
+    if (w.id.startsWith('win_')) return locale === 'fa' ? 'پنجره قاب‌دار' : 'Framed Window';
+    const wp = WALL_PRESETS.find((p) => p.material === w.material);
+    return wp ? (locale === 'fa' ? wp.nameFa : wp.nameEn) : locale === 'fa' ? 'دیوار' : 'Wall';
+  }
+  if (target.kind === 'furniture') {
+    const f = map.furniture.find((x) => x.id === target.id);
+    if (!f) return null;
+    const fp = FURNITURE_CATALOG.find((p) => p.kind === f.kind);
+    return fp ? (locale === 'fa' ? fp.nameFa : fp.nameEn) : f.kind;
+  }
+  if (target.kind === 'seat') {
+    return locale === 'fa' ? 'صندلی' : 'Seat';
+  }
+  if (target.kind === 'zone') {
+    const z = map.zones.find((x) => x.id === target.id);
+    return z ? (locale === 'fa' ? `ناحیه: ${z.nameFa}` : `Zone: ${z.nameEn}`) : locale === 'fa' ? 'ناحیه' : 'Zone';
+  }
+  if (target.kind === 'floor') {
+    const fl = map.floors[target.index];
+    if (!fl) return null;
+    const fp = FLOOR_PRESETS.find((p) => p.surface === fl.surface);
+    return fp
+      ? locale === 'fa'
+        ? `کف‌پوش ${fp.nameFa}`
+        : `${fp.nameEn} Floor`
+      : locale === 'fa'
+        ? 'کف‌پوش'
+        : 'Floor Patch';
+  }
+  return null;
+}
+
+/** Magnet-snap a point to the nearest existing wall endpoint for seamless zero-gap corners */
+export function snapToWallEndpoint(
+  walls: WallSegment[],
+  x: number,
+  y: number,
+  radius = 22,
+  level: 0 | 1 = 0,
+): { x: number; y: number; snapped: boolean } {
+  let bestX = x;
+  let bestY = y;
+  let bestD = radius;
+  let snapped = false;
+  for (let i = 0; i < walls.length; i++) {
+    const w = walls[i];
+    if ((w.level ?? 0) !== level) continue;
+    const d1 = Math.hypot(x - w.x1, y - w.y1);
+    if (d1 < bestD) {
+      bestD = d1;
+      bestX = w.x1;
+      bestY = w.y1;
+      snapped = true;
+    }
+    const d2 = Math.hypot(x - w.x2, y - w.y2);
+    if (d2 < bestD) {
+      bestD = d2;
+      bestX = w.x2;
+      bestY = w.y2;
+      snapped = true;
+    }
+  }
+  return { x: bestX, y: bestY, snapped };
+}
+
+/**
+ * Enhanced wall anchor snap: prioritizes exact existing wall endpoints (for 0-gap L/X corners),
+ * then falls back to snapping onto the centerline of any nearby wall segment (for crisp T-junctions).
+ */
+export function snapToWallAnchor(
+  walls: WallSegment[],
+  x: number,
+  y: number,
+  endpointRadius = 28,
+  segmentRadius = 20,
+  level: 0 | 1 = 0,
+): { x: number; y: number; snapped: boolean; kind: 'none' | 'endpoint' | 'segment' } {
+  const ep = snapToWallEndpoint(walls, x, y, endpointRadius, level);
+  if (ep.snapped) return { x: ep.x, y: ep.y, snapped: true, kind: 'endpoint' };
+
+  let bestX = x;
+  let bestY = y;
+  let bestD = segmentRadius;
+  let snapped = false;
+  for (let i = 0; i < walls.length; i++) {
+    const w = walls[i];
+    if ((w.level ?? 0) !== level) continue;
+    const dx = w.x2 - w.x1;
+    const dy = w.y2 - w.y1;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq < 16) continue;
+    const t = Math.max(0, Math.min(1, ((x - w.x1) * dx + (y - w.y1) * dy) / lenSq));
+    const px = w.x1 + dx * t;
+    const py = w.y1 + dy * t;
+    const d = Math.hypot(x - px, y - py);
+    if (d < bestD) {
+      bestD = d;
+      bestX = Math.round(px);
+      bestY = Math.round(py);
+      snapped = true;
+    }
+  }
+  return { x: bestX, y: bestY, snapped, kind: snapped ? 'segment' : 'none' };
+}
+
+export interface WallEndJoin {
+  /** Signed length adjustment in map px at start (x1,y1): >0 extends outward, <0 butts inward */
+  extStartPx: number;
+  /** Signed length adjustment in map px at end (x2,y2): >0 extends outward, <0 butts inward */
+  extEndPx: number;
+  /** True when start butts flush against another wall face */
+  buttStart: boolean;
+  /** True when end butts flush against another wall face */
+  buttEnd: boolean;
+  /** True when start connects collinearly to a continuing wall */
+  collinearStart: boolean;
+  /** True when end connects collinearly to a continuing wall */
+  collinearEnd: boolean;
+}
+
+export interface AngledCornerPost {
+  x: number;
+  y: number;
+  level: 0 | 1;
+  thicknessPx: number;
+  heightM: number;
+  material: WallMaterial;
+  color?: string;
+}
+
+function defaultWallHeightM(w: WallSegment): number {
+  if (typeof w.heightM === 'number' && Number.isFinite(w.heightM)) {
+    return Math.max(0.6, Math.min(6.5, w.heightM));
+  }
+  if (w.material === 'brick') return 2.92;
+  if (w.material === 'solid') {
+    return w.id.startsWith('cls_wall_') ? 2.92 : w.id.includes('outer_') ? 2.45 : 2.15;
+  }
+  if (w.material === 'glass') return w.id.startsWith('win_') ? 2.92 : 2.15;
+  if (w.material === 'hedge') return 1.55;
+  return 1.02;
+}
+
+const MAT_JOIN_RANK: Record<WallMaterial, number> = {
+  brick: 4,
+  solid: 3,
+  hedge: 2,
+  half: 1,
+  glass: 0,
+};
+
+function compareWallJoinPriority(
+  a: WallSegment,
+  aLen: number,
+  aIdx: number,
+  aHasCollinear: boolean,
+  b: WallSegment,
+  bLen: number,
+  bIdx: number,
+  bHasCollinear: boolean,
+): number {
+  const aStruct = a.material === 'glass' && !a.id.startsWith('win_') ? 0 : 1;
+  const bStruct = b.material === 'glass' && !b.id.startsWith('win_') ? 0 : 1;
+  if (aStruct !== bStruct) return aStruct - bStruct;
+
+  const ah = Math.round(defaultWallHeightM(a) * 100);
+  const bh = Math.round(defaultWallHeightM(b) * 100);
+  if (ah !== bh) return ah - bh;
+
+  // A straight collinear run through a T-junction wins over a dead-ending perpendicular stem
+  if (aHasCollinear !== bHasCollinear) return aHasCollinear ? 1 : -1;
+
+  const at = Math.round(a.thickness * 10);
+  const bt = Math.round(b.thickness * 10);
+  if (at !== bt) return at - bt;
+
+  const am = MAT_JOIN_RANK[a.material] ?? 0;
+  const bm = MAT_JOIN_RANK[b.material] ?? 0;
+  if (am !== bm) return am - bm;
+
+  // Prefer horizontal walls extending across vertical walls so rectangular rooms join symmetrically
+  const aHoriz = Math.abs(a.x2 - a.x1) >= Math.abs(a.y2 - a.y1) ? 1 : 0;
+  const bHoriz = Math.abs(b.x2 - b.x1) >= Math.abs(b.y2 - b.y1) ? 1 : 0;
+  if (aHoriz !== bHoriz) return aHoriz - bHoriz;
+
+  if (Math.abs(aLen - bLen) > 1) return aLen - bLen;
+  return bIdx - aIdx;
+}
+
+/**
+ * Computes exact, zero-notch, zero-Z-fighting corner join extensions for every wall segment:
+ * - At 90° L-corners: the winning wall extends outward by +otherHalfThick to the exact outer edge,
+ *   while the meeting wall retracts by -winnerHalfThick to butt strictly flush against its face.
+ * - At T-junctions: the stem wall adjusts cleanly to meet the continuous wall's exact surface.
+ * - At collinear straight joins: closes tiny sub-5px gaps and suppresses trim bumps.
+ * - At oblique (e.g. 45°) corners: emits a single matching cylindrical corner pier post.
+ */
+export function computeWallCornerJoins(walls: WallSegment[]): {
+  joins: WallEndJoin[];
+  angledPosts: AngledCornerPost[];
+} {
+  const n = walls.length;
+  const joins: WallEndJoin[] = new Array(n);
+  const lens = new Float64Array(n);
+  const uxs = new Float64Array(n);
+  const uys = new Float64Array(n);
+
+  for (let i = 0; i < n; i++) {
+    const w = walls[i];
+    const l = Math.hypot(w.x2 - w.x1, w.y2 - w.y1);
+    lens[i] = l;
+    if (l > 1e-4) {
+      uxs[i] = (w.x2 - w.x1) / l;
+      uys[i] = (w.y2 - w.y1) / l;
+    }
+    joins[i] = {
+      extStartPx: 0,
+      extEndPx: 0,
+      buttStart: false,
+      buttEnd: false,
+      collinearStart: false,
+      collinearEnd: false,
+    };
+  }
+
+  const END_TOL = 7; // closes exact & near-touching drawn corners seamlessly
+
+  // Pre-detect whether each endpoint (i, endIdx) has a collinear continuation partner
+  const hasCollinear: Array<[boolean, boolean]> = Array.from({ length: n }, () => [false, false]);
+  const collinearGap: Array<[number, number]> = Array.from({ length: n }, () => [0, 0]);
+
+  for (let i = 0; i < n; i++) {
+    if (lens[i] < 4) continue;
+    const wi = walls[i];
+    const lvlI = wi.level === 1 ? 1 : 0;
+    for (let eI = 0; eI < 2; eI++) {
+      const px = eI === 0 ? wi.x1 : wi.x2;
+      const py = eI === 0 ? wi.y1 : wi.y2;
+      const ox = eI === 0 ? -uxs[i] : uxs[i];
+      const oy = eI === 0 ? -uys[i] : uys[i];
+      for (let j = 0; j < n; j++) {
+        if (j === i || lens[j] < 4) continue;
+        const wj = walls[j];
+        if ((wj.level === 1 ? 1 : 0) !== lvlI) continue;
+        const cross = Math.abs(uxs[i] * uys[j] - uys[i] * uxs[j]);
+        if (cross >= 0.14) continue;
+        for (let eJ = 0; eJ < 2; eJ++) {
+          const qx = eJ === 0 ? wj.x1 : wj.x2;
+          const qy = eJ === 0 ? wj.y1 : wj.y2;
+          const d = Math.hypot(qx - px, qy - py);
+          if (d > END_TOL) continue;
+          const jox = eJ === 0 ? -uxs[j] : uxs[j];
+          const joy = eJ === 0 ? -uys[j] : uys[j];
+          if (ox * jox + oy * joy < -0.6) {
+            const sameH = Math.abs(defaultWallHeightM(wi) - defaultWallHeightM(wj)) < 0.08;
+            if (sameH && wi.material === wj.material) {
+              hasCollinear[i][eI] = true;
+            }
+            const along = (qx - px) * ox + (qy - py) * oy;
+            if (along > 0.2 && along <= END_TOL) {
+              collinearGap[i][eI] = Math.max(collinearGap[i][eI], along * 0.5);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const angledPosts: AngledCornerPost[] = [];
+  const registerAngledPost = (x: number, y: number, w: WallSegment) => {
+    const lvl: 0 | 1 = w.level === 1 ? 1 : 0;
+    const h = defaultWallHeightM(w);
+    const existing = angledPosts.find(
+      (p) => p.level === lvl && Math.hypot(p.x - x, p.y - y) <= END_TOL + 2,
+    );
+    if (existing) {
+      if (
+        h > existing.heightM ||
+        (Math.abs(h - existing.heightM) < 0.01 &&
+          (w.thickness > existing.thicknessPx ||
+            (MAT_JOIN_RANK[w.material] ?? 0) > (MAT_JOIN_RANK[existing.material] ?? 0)))
+      ) {
+        existing.heightM = Math.max(existing.heightM, h);
+        existing.thicknessPx = Math.max(existing.thicknessPx, w.thickness);
+        existing.material = w.material;
+        existing.color = w.color;
+      } else {
+        existing.thicknessPx = Math.max(existing.thicknessPx, w.thickness);
+        existing.heightM = Math.max(existing.heightM, h);
+      }
+      return;
+    }
+    angledPosts.push({
+      x: Math.round(x),
+      y: Math.round(y),
+      level: lvl,
+      thicknessPx: w.thickness,
+      heightM: h,
+      material: w.material,
+      color: w.color,
+    });
+  };
+
+  for (let i = 0; i < n; i++) {
+    const li = lens[i];
+    if (li < 4) continue;
+    const wi = walls[i];
+    const lvlI = wi.level === 1 ? 1 : 0;
+    const jRec = joins[i];
+
+    for (let eI = 0; eI < 2; eI++) {
+      const px = eI === 0 ? wi.x1 : wi.x2;
+      const py = eI === 0 ? wi.y1 : wi.y2;
+      const ox = eI === 0 ? -uxs[i] : uxs[i];
+      const oy = eI === 0 ? -uys[i] : uys[i];
+      const selfCol = hasCollinear[i][eI];
+
+      let ext = selfCol ? collinearGap[i][eI] : 0;
+      let butt = false;
+      const collinear = selfCol;
+
+      // Collect right-angle endpoint neighbors (L / T / + corner)
+      interface PerpNeighbor {
+        j: number;
+        eJ: number;
+        qx: number;
+        qy: number;
+        w: WallSegment;
+        col: boolean;
+      }
+      const perpNeighbors: PerpNeighbor[] = [];
+      let hitOblique = false;
+
+      for (let j = 0; j < n; j++) {
+        if (j === i || lens[j] < 4) continue;
+        const wj = walls[j];
+        if ((wj.level === 1 ? 1 : 0) !== lvlI) continue;
+        const dot = Math.abs(uxs[i] * uxs[j] + uys[i] * uys[j]);
+        const cross = Math.abs(uxs[i] * uys[j] - uys[i] * uxs[j]);
+        if (cross < 0.14) continue; // parallel / collinear already handled
+
+        let matchedEnd = false;
+        const perpEndTol = Math.max(END_TOL, (wi.thickness + wj.thickness) * 0.32);
+        for (let eJ = 0; eJ < 2; eJ++) {
+          const qx = eJ === 0 ? wj.x1 : wj.x2;
+          const qy = eJ === 0 ? wj.y1 : wj.y2;
+          const dEnd = Math.hypot(qx - px, qy - py);
+          if (dot < 0.22 ? dEnd <= perpEndTol : dEnd <= END_TOL) {
+            matchedEnd = true;
+            if (dot < 0.22) {
+              perpNeighbors.push({ j, eJ, qx, qy, w: wj, col: hasCollinear[j][eJ] });
+            } else {
+              hitOblique = true;
+              registerAngledPost((px + qx) / 2, (py + qy) / 2, wi);
+              registerAngledPost((px + qx) / 2, (py + qy) / 2, wj);
+            }
+          }
+        }
+        if (matchedEnd) continue;
+
+        // T-junction: endpoint (px, py) meets the interior of continuous wall j
+        const dxj = wj.x2 - wj.x1;
+        const dyj = wj.y2 - wj.y1;
+        const t = ((px - wj.x1) * dxj + (py - wj.y1) * dyj) / (lens[j] * lens[j]);
+        const distFromEnds = Math.min(t * lens[j], (1 - t) * lens[j]);
+        if (distFromEnds > END_TOL * 0.75) {
+          const projX = wj.x1 + dxj * t;
+          const projY = wj.y1 + dyj * t;
+          const perpD = Math.hypot(projX - px, projY - py);
+          const tol = Math.max(END_TOL, wj.thickness * 0.58 + 3);
+          if (perpD <= tol) {
+            const signedToCenter = (projX - px) * ox + (projY - py) * oy;
+            if (Math.abs(signedToCenter) <= wj.thickness * 0.7 + 4) {
+              const targetExt = signedToCenter - (wj.thickness * 0.5) / Math.max(0.55, cross);
+              if (!butt || targetExt < ext) {
+                ext = targetExt;
+                butt = true;
+              }
+            }
+          }
+        }
+      }
+
+      if (perpNeighbors.length > 0 && !butt) {
+        // Pick highest-priority perpendicular neighbor
+        let best = perpNeighbors[0];
+        for (let k = 1; k < perpNeighbors.length; k++) {
+          const cand = perpNeighbors[k];
+          if (
+            compareWallJoinPriority(
+              cand.w,
+              lens[cand.j],
+              cand.j,
+              cand.col,
+              best.w,
+              lens[best.j],
+              best.j,
+              best.col,
+            ) > 0
+          ) {
+            best = cand;
+          }
+        }
+        const maxPerpThick = perpNeighbors.reduce((m, p) => Math.max(m, p.w.thickness), 0);
+        const cmp = compareWallJoinPriority(
+          wi,
+          li,
+          i,
+          selfCol,
+          best.w,
+          lens[best.j],
+          best.j,
+          best.col,
+        );
+        const signedToCenter = (best.qx - px) * ox + (best.qy - py) * oy;
+        if (cmp > 0) {
+          // Winner wall: if collinear run passes through, stop cleanly at midpoint; else extend to outer corner face!
+          if (!selfCol) {
+            ext = signedToCenter + maxPerpThick * 0.5;
+          }
+        } else {
+          // Butting wall: stop strictly flush against winner wall's inner face (zero overlap, zero Z-fighting!)
+          ext = signedToCenter - best.w.thickness * 0.5;
+          butt = true;
+        }
+      } else if (hitOblique && !selfCol && !butt) {
+        // Taper trim cleanly into the cylindrical angled corner pier
+        butt = true;
+      }
+
+      if (eI === 0) {
+        jRec.extStartPx = ext;
+        jRec.buttStart = butt;
+        jRec.collinearStart = collinear;
+      } else {
+        jRec.extEndPx = ext;
+        jRec.buttEnd = butt;
+        jRec.collinearEnd = collinear;
+      }
+    }
+
+    // Guard against inverting very short wall stubs
+    if (li + jRec.extStartPx + jRec.extEndPx < 4) {
+      const avail = Math.max(0, li - 4);
+      const shrink = -(jRec.extStartPx + jRec.extEndPx);
+      if (shrink > 0) {
+        const ratio = avail / shrink;
+        if (jRec.extStartPx < 0) jRec.extStartPx *= ratio;
+        if (jRec.extEndPx < 0) jRec.extEndPx *= ratio;
+      }
+    }
+  }
+
+  return { joins, angledPosts };
+}
+
+/** Preview-align a doorway, double door, or window frame directly onto the nearest wall segment */
+export function snapOpeningToWall(
+  walls: WallSegment[],
+  item: FurnitureItem,
+  tolerance = 40,
+): { item: FurnitureItem; wallIndex: number; snapped: boolean } {
+  const cx = item.x + item.w / 2;
+  const cy = item.y + item.h / 2;
+  const targetLvl = item.level ?? 0;
+  let bestIdx = -1;
+  let bestDist = tolerance;
+  let bestT = 0.5;
+  for (let i = 0; i < walls.length; i++) {
+    const wl = walls[i];
+    if ((wl.level ?? 0) !== targetLvl) continue;
+    const dx = wl.x2 - wl.x1;
+    const dy = wl.y2 - wl.y1;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq < 36 * 36) continue;
+    const t = Math.max(0, Math.min(1, ((cx - wl.x1) * dx + (cy - wl.y1) * dy) / lenSq));
+    const px = wl.x1 + dx * t;
+    const py = wl.y1 + dy * t;
+    const d = Math.hypot(cx - px, cy - py);
+    if (d < bestDist) {
+      bestDist = d;
+      bestIdx = i;
+      bestT = t;
+    }
+  }
+  if (bestIdx < 0) return { item, wallIndex: -1, snapped: false };
+  const wl = walls[bestIdx];
+  const dx = wl.x2 - wl.x1;
+  const dy = wl.y2 - wl.y1;
+  const len = Math.hypot(dx, dy);
+  const ux = dx / len;
+  const uy = dy / len;
+  const halfGap = Math.min(item.w / 2, Math.max(24, len * 0.44));
+  const centerS = Math.max(halfGap, Math.min(len - halfGap, bestT * len));
+  const snapCx = wl.x1 + ux * centerS;
+  const snapCy = wl.y1 + uy * centerS;
+  return {
+    item: {
+      ...item,
+      x: Math.round(snapCx - item.w / 2),
+      y: Math.round(snapCy - item.h / 2),
+      rotation: Math.atan2(dy, dx),
+    },
+    wallIndex: bestIdx,
+    snapped: true,
+  };
+}
+
+export interface BuildRoomParams {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  wallMaterial: WallMaterial;
+  wallColor?: string;
+  wallHeightM?: number;
+  level?: 0 | 1;
+  floorPresetIdx: number;
+  doorSide: DoorSide;
+  withDoorFrame: boolean;
+  withWindows: boolean;
+  withPrivateZone: boolean;
+  roomName?: string;
+}
+
+/**
+ * Generates a full 4-wall room (walls with clean door gap + optional framed glass windows +
+ * interior floor + optional 3D open doorway + optional private acoustic zone) from a single drag.
+ */
+export function buildRoomElements(params: BuildRoomParams): {
+  walls: WallSegment[];
+  floor: FloorRegion;
+  doorway: FurnitureItem | null;
+  zone: MapZone | null;
+} {
+  const { x, y, w, h, wallMaterial, doorSide, withDoorFrame, withWindows, withPrivateZone } = params;
+  const wp = WALL_PRESETS.find((p) => p.material === wallMaterial) ?? WALL_PRESETS[0];
+  const fp = FLOOR_PRESETS[params.floorPresetIdx] ?? FLOOR_PRESETS[0];
+  const lvl = params.level === 1 ? (1 as const) : undefined;
+  const customColor = params.wallColor;
+  const customHeight = params.wallHeightM;
+
+  const makeWall = (x1: number, y1: number, x2: number, y2: number, isWin = false): WallSegment => ({
+    id: makeId(isWin ? 'win_r' : 'wall'),
+    x1: Math.round(x1),
+    y1: Math.round(y1),
+    x2: Math.round(x2),
+    y2: Math.round(y2),
+    thickness: isWin ? 12 : wp.thickness,
+    material: isWin ? 'glass' : wp.material,
+    occlusionHz: isWin ? 1150 : wp.occlusionHz,
+    attenuation: isWin ? 0.52 : wp.attenuation,
+    ...(customColor ? { color: customColor } : {}),
+    ...(customHeight ? { heightM: customHeight } : {}),
+    ...(lvl === 1 ? { level: 1 as const } : {}),
+  });
+
+  const walls: WallSegment[] = [];
+  let doorway: FurnitureItem | null = null;
+
+  const oppositeSide: DoorSide =
+    doorSide === 'south'
+      ? 'north'
+      : doorSide === 'north'
+        ? 'south'
+        : doorSide === 'east'
+          ? 'west'
+          : doorSide === 'west'
+            ? 'east'
+            : 'north';
+
+  const buildSide = (
+    side: Exclude<DoorSide, 'none'>,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+  ) => {
+    const len = Math.hypot(x2 - x1, y2 - y1);
+    const ux = (x2 - x1) / Math.max(1, len);
+    const uy = (y2 - y1) / Math.max(1, len);
+    const pt = (t: number) => [x1 + ux * t, y1 + uy * t] as const;
+
+    // Leave open walkable doorway gap
+    if (doorSide === side && len >= 140) {
+      const gap = Math.min(120, Math.max(84, Math.round(len * 0.24)));
+      const a = (len - gap) / 2;
+      const b = a + gap;
+      const [ax, ay] = pt(a);
+      const [bx, by] = pt(b);
+      if (a >= 16) walls.push(makeWall(x1, y1, ax, ay));
+      if (len - b >= 16) walls.push(makeWall(bx, by, x2, y2));
+
+      if (withDoorFrame) {
+        const cx = (ax + bx) / 2;
+        const cy = (ay + by) / 2;
+        const isVert = side === 'east' || side === 'west';
+        const doorH = 20;
+        doorway = {
+          id: makeId('door'),
+          kind: 'doorway',
+          x: Math.round(cx - gap / 2),
+          y: Math.round(cy - doorH / 2),
+          w: gap,
+          h: doorH,
+          rotation: isVert ? Math.PI / 2 : 0,
+          color: '#8A6340',
+          solid: false,
+          ...(lvl === 1 ? { level: 1 as const } : {}),
+        };
+      }
+      return;
+    }
+
+    // Add 1 or 2 framed classroom windows on the opposite wall when enabled
+    if (
+      withWindows &&
+      (wallMaterial === 'solid' || wallMaterial === 'brick') &&
+      side === oppositeSide &&
+      len >= 220
+    ) {
+      const count = len >= 480 ? 2 : 1;
+      const winW = count === 2 ? Math.min(180, Math.round(len * 0.24)) : Math.min(200, Math.round(len * 0.4));
+      const pad = (len - count * winW) / (count + 1);
+      let cursor = 0;
+      for (let i = 0; i < count; i++) {
+        const ws = pad * (i + 1) + winW * i;
+        const we = ws + winW;
+        const [p0x, p0y] = pt(cursor);
+        const [p1x, p1y] = pt(ws);
+        const [p2x, p2y] = pt(we);
+        if (ws - cursor >= 14) walls.push(makeWall(p0x, p0y, p1x, p1y));
+        walls.push(makeWall(p1x, p1y, p2x, p2y, true));
+        cursor = we;
+      }
+      const [plx, ply] = pt(cursor);
+      if (len - cursor >= 14) walls.push(makeWall(plx, ply, x2, y2));
+      return;
+    }
+
+    walls.push(makeWall(x1, y1, x2, y2));
+  };
+
+  buildSide('north', x, y, x + w, y);
+  buildSide('south', x, y + h, x + w, y + h);
+  buildSide('west', x, y, x, y + h);
+  buildSide('east', x + w, y, x + w, y + h);
+
+  const floor: FloorRegion = {
+    id: makeId('fl'),
+    x: Math.round(x),
+    y: Math.round(y),
+    w: Math.round(w),
+    h: Math.round(h),
+    surface: fp.surface,
+    color: fp.color,
+    accentColor: fp.accentColor,
+    ...(lvl === 1 ? { level: 1 as const } : {}),
+  };
+
+  let zone: MapZone | null = null;
+  if (withPrivateZone) {
+    const label = params.roomName?.trim();
+    zone = {
+      id: makeId('zone'),
+      nameFa: label || 'کلاس / اتاق',
+      nameEn: label || 'Classroom',
+      kind: 'private',
+      x: Math.round(x + 8),
+      y: Math.round(y + 8),
+      w: Math.max(32, Math.round(w - 16)),
+      h: Math.max(32, Math.round(h - 16)),
+      color: 'rgba(74, 124, 89, 0.06)',
+      borderColor: 'rgba(74, 124, 89, 0.42)',
+      labelPos: { x: Math.round(x + w / 2), y: Math.round(y + 28) },
+      rounded: 10,
+    };
+  }
+
+  return { walls, floor, doorway, zone };
+}
+
+/**
+ * When a `doorway` is placed near an existing wall, automatically cuts a clean walkable opening
+ * into that wall (splitting it into 0..2 collinear segments) and snaps the doorway onto the wall line.
+ */
+export function splitWallsForDoorway(
+  walls: WallSegment[],
+  door: FurnitureItem,
+): { walls: WallSegment[]; door: FurnitureItem; didCut: boolean } {
+  const cx = door.x + door.w / 2;
+  const cy = door.y + door.h / 2;
+  let bestIdx = -1;
+  let bestDist = 40; // snap tolerance in map px
+  let bestT = 0.5;
+
+  const doorLvl = door.level ?? 0;
+  for (let i = 0; i < walls.length; i++) {
+    const wl = walls[i];
+    if ((wl.level ?? 0) !== doorLvl) continue;
+    const dx = wl.x2 - wl.x1;
+    const dy = wl.y2 - wl.y1;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq < 36 * 36) continue;
+    const t = Math.max(0, Math.min(1, ((cx - wl.x1) * dx + (cy - wl.y1) * dy) / lenSq));
+    const px = wl.x1 + dx * t;
+    const py = wl.y1 + dy * t;
+    const dist = Math.hypot(cx - px, cy - py);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestIdx = i;
+      bestT = t;
+    }
+  }
+
+  if (bestIdx < 0) return { walls, door, didCut: false };
+
+  const wl = walls[bestIdx];
+  const dx = wl.x2 - wl.x1;
+  const dy = wl.y2 - wl.y1;
+  const len = Math.hypot(dx, dy);
+  const ux = dx / len;
+  const uy = dy / len;
+  const halfGap = Math.min(door.w / 2, Math.max(28, len * 0.42));
+  const centerS = Math.max(halfGap, Math.min(len - halfGap, bestT * len));
+  const s1 = centerS - halfGap;
+  const s2 = centerS + halfGap;
+
+  const replacement: WallSegment[] = [];
+  if (s1 >= 14) {
+    replacement.push({
+      ...wl,
+      id: makeId('wall'),
+      x2: Math.round(wl.x1 + ux * s1),
+      y2: Math.round(wl.y1 + uy * s1),
+    });
+  }
+  if (len - s2 >= 14) {
+    replacement.push({
+      ...wl,
+      id: makeId('wall'),
+      x1: Math.round(wl.x1 + ux * s2),
+      y1: Math.round(wl.y1 + uy * s2),
+    });
+  }
+
+  const nextWalls = walls.slice();
+  nextWalls.splice(bestIdx, 1, ...replacement);
+
+  const snapCx = wl.x1 + ux * centerS;
+  const snapCy = wl.y1 + uy * centerS;
+  const angle = Math.atan2(dy, dx);
+  const alignedDoor: FurnitureItem = {
+    ...door,
+    x: Math.round(snapCx - door.w / 2),
+    y: Math.round(snapCy - door.h / 2),
+    rotation: angle,
+  };
+
+  return { walls: nextWalls, door: alignedDoor, didCut: true };
+}
+
+/**
+ * When a `window_frame` is placed onto an existing wall, splits that wall cleanly and inserts
+ * a real 3D framed school glass window segment (`win_u_*`). If placed in open air, spawns a
+ * standalone framed window wall segment directly at the cursor!
+ */
+export function splitWallsForWindow(
+  walls: WallSegment[],
+  winItem: FurnitureItem,
+): { walls: WallSegment[]; windowWall: WallSegment; didCut: boolean } {
+  const cx = winItem.x + winItem.w / 2;
+  const cy = winItem.y + winItem.h / 2;
+  let bestIdx = -1;
+  let bestDist = 40;
+  let bestT = 0.5;
+
+  const winLvl = winItem.level ?? 0;
+  for (let i = 0; i < walls.length; i++) {
+    const wl = walls[i];
+    if ((wl.level ?? 0) !== winLvl) continue;
+    if (wl.id.startsWith('win_')) continue;
+    const dx = wl.x2 - wl.x1;
+    const dy = wl.y2 - wl.y1;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq < 36 * 36) continue;
+    const t = Math.max(0, Math.min(1, ((cx - wl.x1) * dx + (cy - wl.y1) * dy) / lenSq));
+    const px = wl.x1 + dx * t;
+    const py = wl.y1 + dy * t;
+    const dist = Math.hypot(cx - px, cy - py);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestIdx = i;
+      bestT = t;
+    }
+  }
+
+  if (bestIdx < 0) {
+    // Standalone framed window placed freely anywhere on the open ground!
+    const ang = winItem.rotation ?? 0;
+    const hw = winItem.w / 2;
+    const standalone: WallSegment = {
+      id: makeId('win_u'),
+      x1: Math.round(cx - Math.cos(ang) * hw),
+      y1: Math.round(cy - Math.sin(ang) * hw),
+      x2: Math.round(cx + Math.cos(ang) * hw),
+      y2: Math.round(cy + Math.sin(ang) * hw),
+      thickness: 12,
+      material: 'glass',
+      occlusionHz: 1150,
+      attenuation: 0.52,
+      ...(winItem.level === 1 ? { level: 1 as const } : {}),
+    };
+    return { walls: [...walls, standalone], windowWall: standalone, didCut: false };
+  }
+
+  const wl = walls[bestIdx];
+  const dx = wl.x2 - wl.x1;
+  const dy = wl.y2 - wl.y1;
+  const len = Math.hypot(dx, dy);
+  const ux = dx / len;
+  const uy = dy / len;
+  const halfGap = Math.min(winItem.w / 2, Math.max(24, len * 0.44));
+  const centerS = Math.max(halfGap, Math.min(len - halfGap, bestT * len));
+  const s1 = centerS - halfGap;
+  const s2 = centerS + halfGap;
+
+  const wx1 = Math.round(wl.x1 + ux * s1);
+  const wy1 = Math.round(wl.y1 + uy * s1);
+  const wx2 = Math.round(wl.x1 + ux * s2);
+  const wy2 = Math.round(wl.y1 + uy * s2);
+
+  const windowWall: WallSegment = {
+    id: makeId('win_u'),
+    x1: wx1,
+    y1: wy1,
+    x2: wx2,
+    y2: wy2,
+    thickness: 12,
+    material: 'glass',
+    occlusionHz: 1150,
+    attenuation: 0.52,
+    ...(wl.color ? { color: wl.color } : {}),
+    ...(wl.heightM ? { heightM: wl.heightM } : {}),
+    ...(wl.level === 1 ? { level: 1 as const } : {}),
+  };
+
+  const replacement: WallSegment[] = [];
+  if (s1 >= 14) {
+    replacement.push({ ...wl, id: makeId('wall'), x2: wx1, y2: wy1 });
+  }
+  replacement.push(windowWall);
+  if (len - s2 >= 14) {
+    replacement.push({ ...wl, id: makeId('wall'), x1: wx2, y1: wy2 });
+  }
+
+  const nextWalls = walls.slice();
+  nextWalls.splice(bestIdx, 1, ...replacement);
+  return { walls: nextWalls, windowWall, didCut: true };
+}
+
+// ============================================================================
+// Interactive Full-Room Corner Resizing & Automatic Wall-Opening / Merging
+// ============================================================================
+
+export type RectCorner = 'nw' | 'ne' | 'sw' | 'se';
+export type RoomSide = 'north' | 'south' | 'west' | 'east';
+
+export interface RoomRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  level: 0 | 1;
+}
+
+export interface ResizableRoomInfo {
+  kind: 'room' | 'floor' | 'zone';
+  floorIndex: number; // -1 for standalone zone
+  zoneId: string | null;
+  rect: RoomRect;
+  wallCount: number;
+}
+
+export interface OpenedWallHighlight {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  level: 0 | 1;
+}
+
+interface MountedPropRecord {
+  item: FurnitureItem;
+  t: number;
+  perpOffset: number;
+}
+
+interface RoomSideSnapshot {
+  side: RoomSide;
+  walls: WallSegment[];
+  doors: FurnitureItem[];
+  mounts: MountedPropRecord[];
+  templateWall?: WallSegment;
+  adjacentFloorSpans: Array<[number, number]>;
+}
+
+export interface RoomResizeSnapshot {
+  kind: 'room' | 'floor' | 'zone';
+  floorIndex: number;
+  zoneId: string | null;
+  origRect: RoomRect;
+  sides: Record<RoomSide, RoomSideSnapshot>;
+  ownedWallIds: Set<string>;
+  ownedDoorIds: Set<string>;
+  ownedMountIds: Set<string>;
+  /** Foreign walls already touching origRect before drag began (avoid opening untouched sides) */
+  preExistingTouchedWallIds: Set<string>;
+  fallbackWallTemplate?: WallSegment;
+  baseWalls: WallSegment[];
+  baseFurniture: FurnitureItem[];
+  baseFloor?: FloorRegion;
+  baseZone?: MapZone;
+}
+
+const ROOM_EDGE_TOL = 18;
+const ROOM_MIN_OVERLAP = 28;
+const ROOM_MIN_STUB = 14;
+const ROOM_INTERIOR_EPS = 2;
+const WALL_MOUNT_KINDS = new Set<FurnitureKind>(['chalkboard', 'noticeboard', 'screen']);
+
+function isHorizontalWall(w: WallSegment): boolean {
+  return Math.abs(w.y1 - w.y2) <= 4 && Math.abs(w.x2 - w.x1) > 4;
+}
+
+function isVerticalWall(w: WallSegment): boolean {
+  return Math.abs(w.x1 - w.x2) <= 4 && Math.abs(w.y2 - w.y1) > 4;
+}
+
+function mergeIntervals(spans: Array<[number, number]>): Array<[number, number]> {
+  if (spans.length <= 1) return spans.slice();
+  const sorted = spans
+    .filter(([a, b]) => b > a)
+    .slice()
+    .sort((a, b) => a[0] - b[0]);
+  if (sorted.length === 0) return [];
+  const out: Array<[number, number]> = [[sorted[0][0], sorted[0][1]]];
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = out[out.length - 1];
+    const [a, b] = sorted[i];
+    if (a <= prev[1] + 2) {
+      prev[1] = Math.max(prev[1], b);
+    } else {
+      out.push([a, b]);
+    }
+  }
+  return out;
+}
+
+function subtractIntervals(
+  lo: number,
+  hi: number,
+  cuts: Array<[number, number]>,
+  minLen = ROOM_MIN_STUB,
+): Array<[number, number]> {
+  if (hi - lo < minLen) return [];
+  const merged = mergeIntervals(cuts);
+  let cur: Array<[number, number]> = [[lo, hi]];
+  for (const [ca, cb] of merged) {
+    const next: Array<[number, number]> = [];
+    for (const [sa, sb] of cur) {
+      if (cb <= sa || ca >= sb) {
+        next.push([sa, sb]);
+      } else {
+        if (ca - sa >= minLen) next.push([sa, ca]);
+        if (sb - cb >= minLen) next.push([cb, sb]);
+      }
+    }
+    cur = next;
+  }
+  return cur.filter(([a, b]) => b - a >= minLen);
+}
+
+function intervalsOverlap(a0: number, a1: number, b0: number, b1: number, minOv = 12): boolean {
+  return Math.min(a1, b1) - Math.max(a0, b0) >= minOv;
+}
+
+/**
+ * Liang–Barsky clip of segment (x1,y1)->(x2,y2) against axis-aligned rectangle [rx,rx+rw]×[ry,ry+rh].
+ * Returns normalized t-intervals inside and outside the rectangle.
+ */
+function clipSegmentAgainstRect(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  rx: number,
+  ry: number,
+  rw: number,
+  rh: number,
+): { inside: [number, number] | null; outside: Array<[number, number]> } {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  let t0 = 0;
+  let t1 = 1;
+  const p = [-dx, dx, -dy, dy];
+  const q = [x1 - rx, rx + rw - x1, y1 - ry, ry + rh - y1];
+  for (let i = 0; i < 4; i++) {
+    if (Math.abs(p[i]) < 1e-8) {
+      if (q[i] < 0) return { inside: null, outside: [[0, 1]] };
+    } else {
+      const r = q[i] / p[i];
+      if (p[i] < 0) {
+        if (r > t1) return { inside: null, outside: [[0, 1]] };
+        if (r > t0) t0 = r;
+      } else {
+        if (r < t0) return { inside: null, outside: [[0, 1]] };
+        if (r < t1) t1 = r;
+      }
+    }
+  }
+  if (t1 <= t0) return { inside: null, outside: [[0, 1]] };
+  const outside: Array<[number, number]> = [];
+  if (t0 > 1e-6) outside.push([0, t0]);
+  if (t1 < 1 - 1e-6) outside.push([t1, 1]);
+  return { inside: [t0, t1], outside };
+}
+
+function classifyWallOnRectSide(
+  w: WallSegment,
+  rect: RoomRect,
+  tol = ROOM_EDGE_TOL,
+  requireContained = true,
+): RoomSide | null {
+  if ((w.level ?? 0) !== rect.level) return null;
+  const left = rect.x;
+  const right = rect.x + rect.w;
+  const top = rect.y;
+  const bottom = rect.y + rect.h;
+
+  if (isHorizontalWall(w)) {
+    const wy = (w.y1 + w.y2) / 2;
+    const lo = Math.min(w.x1, w.x2);
+    const hi = Math.max(w.x1, w.x2);
+    if (requireContained) {
+      if (lo < left - tol || hi > right + tol || hi - lo < 8) return null;
+    } else if (Math.min(hi, right) - Math.max(lo, left) < ROOM_MIN_OVERLAP) {
+      return null;
+    }
+    const dN = Math.abs(wy - top);
+    const dS = Math.abs(wy - bottom);
+    if (dN <= tol && dN <= dS) return 'north';
+    if (dS <= tol) return 'south';
+    return null;
+  }
+
+  if (isVerticalWall(w)) {
+    const wx = (w.x1 + w.x2) / 2;
+    const lo = Math.min(w.y1, w.y2);
+    const hi = Math.max(w.y1, w.y2);
+    if (requireContained) {
+      if (lo < top - tol || hi > bottom + tol || hi - lo < 8) return null;
+    } else if (Math.min(hi, bottom) - Math.max(lo, top) < ROOM_MIN_OVERLAP) {
+      return null;
+    }
+    const dW = Math.abs(wx - left);
+    const dE = Math.abs(wx - right);
+    if (dW <= tol && dW <= dE) return 'west';
+    if (dE <= tol) return 'east';
+    return null;
+  }
+
+  return null;
+}
+
+function findMatchingZoneForFloor(map: MapDefinition, fl: FloorRegion): MapZone | null {
+  if ((fl.level ?? 0) !== 0) return null;
+  const tol = 24;
+  for (let i = map.zones.length - 1; i >= 0; i--) {
+    const z = map.zones[i];
+    if (
+      Math.abs(z.x - fl.x) <= tol &&
+      Math.abs(z.y - fl.y) <= tol &&
+      Math.abs(z.x + z.w - (fl.x + fl.w)) <= tol &&
+      Math.abs(z.y + z.h - (fl.y + fl.h)) <= tol
+    ) {
+      return z;
+    }
+  }
+  return null;
+}
+
+export function getRoomCornerPos(rect: RoomRect, corner: RectCorner): { x: number; y: number } {
+  switch (corner) {
+    case 'nw':
+      return { x: rect.x, y: rect.y };
+    case 'ne':
+      return { x: rect.x + rect.w, y: rect.y };
+    case 'sw':
+      return { x: rect.x, y: rect.y + rect.h };
+    case 'se':
+      return { x: rect.x + rect.w, y: rect.y + rect.h };
+  }
+}
+
+export function hitTestRoomCorner2D(
+  rect: RoomRect,
+  wx: number,
+  wy: number,
+  radius = 28,
+): RectCorner | null {
+  const corners: RectCorner[] = ['nw', 'ne', 'sw', 'se'];
+  let best: RectCorner | null = null;
+  let bestD = radius;
+  for (const c of corners) {
+    const p = getRoomCornerPos(rect, c);
+    const d = Math.hypot(wx - p.x, wy - p.y);
+    if (d <= bestD) {
+      bestD = d;
+      best = c;
+    }
+  }
+  return best;
+}
+
+/**
+ * Magnet-snap a point's X to nearby vertical wall lines and Y to nearby horizontal wall lines
+ * on the same level so dragging/resizing a room aligns seamlessly edge-to-edge onto any wall.
+ */
+export function snapPointToWallLines(
+  walls: WallSegment[],
+  x: number,
+  y: number,
+  radius = 18,
+  level: 0 | 1 = 0,
+  excludeWallIds?: Set<string>,
+): { x: number; y: number; snappedX: boolean; snappedY: boolean } {
+  let bestX = x;
+  let bestY = y;
+  let distX = radius;
+  let distY = radius;
+  let snappedX = false;
+  let snappedY = false;
+
+  for (let i = 0; i < walls.length; i++) {
+    const w = walls[i];
+    if ((w.level ?? 0) !== level) continue;
+    if (excludeWallIds && excludeWallIds.has(w.id)) continue;
+    if (isVerticalWall(w)) {
+      const lo = Math.min(w.y1, w.y2);
+      const hi = Math.max(w.y1, w.y2);
+      if (y < lo - 240 || y > hi + 240) continue;
+      const wx = Math.round((w.x1 + w.x2) / 2);
+      const d = Math.abs(x - wx);
+      if (d < distX) {
+        distX = d;
+        bestX = wx;
+        snappedX = true;
+      }
+    } else if (isHorizontalWall(w)) {
+      const lo = Math.min(w.x1, w.x2);
+      const hi = Math.max(w.x1, w.x2);
+      if (x < lo - 240 || x > hi + 240) continue;
+      const wy = Math.round((w.y1 + w.y2) / 2);
+      const d = Math.abs(y - wy);
+      if (d < distY) {
+        distY = d;
+        bestY = wy;
+        snappedY = true;
+      }
+    }
+  }
+
+  return { x: bestX, y: bestY, snappedX, snappedY };
+}
+
+/** Compute the new room rectangle when dragging one corner while pinning the opposite corner */
+export function computeResizedRect(
+  orig: RoomRect,
+  corner: RectCorner,
+  targetX: number,
+  targetY: number,
+  opts?: {
+    minW?: number;
+    minH?: number;
+    maxW?: number;
+    maxH?: number;
+    mapW?: number;
+    mapH?: number;
+  },
+): RoomRect {
+  const minW = opts?.minW ?? 96;
+  const minH = opts?.minH ?? 96;
+  const maxW = opts?.maxW ?? 2400;
+  const maxH = opts?.maxH ?? 2400;
+  const mapW = opts?.mapW ?? 20000;
+  const mapH = opts?.mapH ?? 20000;
+
+  let left = orig.x;
+  let right = orig.x + orig.w;
+  let top = orig.y;
+  let bottom = orig.y + orig.h;
+
+  const clampedX = Math.max(0, Math.min(mapW, Math.round(targetX)));
+  const clampedY = Math.max(0, Math.min(mapH, Math.round(targetY)));
+
+  if (corner === 'nw' || corner === 'sw') {
+    left = Math.max(Math.max(0, right - maxW), Math.min(right - minW, clampedX));
+  } else {
+    right = Math.min(Math.min(mapW, left + maxW), Math.max(left + minW, clampedX));
+  }
+
+  if (corner === 'nw' || corner === 'ne') {
+    top = Math.max(Math.max(0, bottom - maxH), Math.min(bottom - minH, clampedY));
+  } else {
+    bottom = Math.min(Math.min(mapH, top + maxH), Math.max(top + minH, clampedY));
+  }
+
+  return {
+    x: Math.round(left),
+    y: Math.round(top),
+    w: Math.round(right - left),
+    h: Math.round(bottom - top),
+    level: orig.level,
+  };
+}
+
+/**
+ * Given any selected target (`floor`, `zone`, or a room's perimeter `wall`), returns the
+ * enclosing resizable room/floor/zone bounds so corner resize handles show automatically.
+ */
+export function resolveResizableBounds(
+  map: MapDefinition,
+  target: HitTarget | null,
+): ResizableRoomInfo | null {
+  if (!target) return null;
+
+  const inspectFloor = (idx: number): ResizableRoomInfo | null => {
+    if (idx < 1 || idx >= map.floors.length) return null;
+    const fl = map.floors[idx];
+    if (!fl || fl.w < 24 || fl.h < 24) return null;
+    const rect: RoomRect = {
+      x: fl.x,
+      y: fl.y,
+      w: fl.w,
+      h: fl.h,
+      level: fl.level === 1 ? 1 : 0,
+    };
+    let wallCount = 0;
+    for (let i = 0; i < map.walls.length; i++) {
+      if (classifyWallOnRectSide(map.walls[i], rect, ROOM_EDGE_TOL, true)) wallCount++;
+    }
+    const zone = findMatchingZoneForFloor(map, fl);
+    return {
+      kind: wallCount >= 1 && fl.surface !== 'water' ? 'room' : 'floor',
+      floorIndex: idx,
+      zoneId: zone?.id ?? null,
+      rect,
+      wallCount,
+    };
+  };
+
+  if (target.kind === 'floor') {
+    return inspectFloor(target.index);
+  }
+
+  if (target.kind === 'zone') {
+    const z = map.zones.find((it) => it.id === target.id);
+    if (!z) return null;
+    for (let i = map.floors.length - 1; i >= 1; i--) {
+      const fl = map.floors[i];
+      if ((fl.level ?? 0) !== 0) continue;
+      if (
+        Math.abs(z.x - fl.x) <= 24 &&
+        Math.abs(z.y - fl.y) <= 24 &&
+        Math.abs(z.x + z.w - (fl.x + fl.w)) <= 24 &&
+        Math.abs(z.y + z.h - (fl.y + fl.h)) <= 24
+      ) {
+        const info = inspectFloor(i);
+        if (info) return { ...info, zoneId: z.id };
+      }
+    }
+    return {
+      kind: 'zone',
+      floorIndex: -1,
+      zoneId: z.id,
+      rect: { x: z.x, y: z.y, w: z.w, h: z.h, level: 0 },
+      wallCount: 0,
+    };
+  }
+
+  if (target.kind === 'wall') {
+    const w = map.walls.find((it) => it.id === target.id);
+    if (!w) return null;
+    const wLvl: 0 | 1 = w.level === 1 ? 1 : 0;
+    let best: ResizableRoomInfo | null = null;
+    let bestArea = Infinity;
+    for (let i = map.floors.length - 1; i >= 1; i--) {
+      const fl = map.floors[i];
+      if ((fl.level ?? 0) !== wLvl) continue;
+      if (fl.surface === 'water' || fl.w > 2400 || fl.h > 2400) continue;
+      const rect: RoomRect = { x: fl.x, y: fl.y, w: fl.w, h: fl.h, level: wLvl };
+      if (!classifyWallOnRectSide(w, rect, ROOM_EDGE_TOL, true)) continue;
+      const info = inspectFloor(i);
+      if (!info || info.wallCount < 1) continue;
+      const area = fl.w * fl.h;
+      if (!best || info.wallCount > best.wallCount || (info.wallCount === best.wallCount && area < bestArea)) {
+        best = info;
+        bestArea = area;
+      }
+    }
+    return best;
+  }
+
+  return null;
+}
+
+/** Captures an immutable pre-drag snapshot of a room (walls, doors, windows, mounts, floor, zone) */
+export function captureRoomResizeSnapshot(
+  map: MapDefinition,
+  info: ResizableRoomInfo,
+): RoomResizeSnapshot | null {
+  const emptySide = (side: RoomSide): RoomSideSnapshot => ({
+    side,
+    walls: [],
+    doors: [],
+    mounts: [],
+    adjacentFloorSpans: [],
+  });
+  const sides: Record<RoomSide, RoomSideSnapshot> = {
+    north: emptySide('north'),
+    south: emptySide('south'),
+    west: emptySide('west'),
+    east: emptySide('east'),
+  };
+  const ownedWallIds = new Set<string>();
+  const ownedDoorIds = new Set<string>();
+  const ownedMountIds = new Set<string>();
+  const preExistingTouchedWallIds = new Set<string>();
+
+  const baseWalls = map.walls.map((w) => ({ ...w }));
+  const baseFurniture = map.furniture.map((f) => ({ ...f }));
+  const baseFloor = info.floorIndex >= 1 && map.floors[info.floorIndex] ? { ...map.floors[info.floorIndex] } : undefined;
+  const baseZone = info.zoneId
+    ? (() => {
+        const z = map.zones.find((it) => it.id === info.zoneId);
+        return z ? { ...z, labelPos: z.labelPos ? { ...z.labelPos } : undefined } : undefined;
+      })()
+    : undefined;
+
+  const rect = { ...info.rect };
+  if (info.kind === 'room' && baseFloor) {
+    const left = rect.x;
+    const right = rect.x + rect.w;
+    const top = rect.y;
+    const bottom = rect.y + rect.h;
+
+    for (const w of baseWalls) {
+      const side = classifyWallOnRectSide(w, rect, ROOM_EDGE_TOL, true);
+      if (side) {
+        sides[side].walls.push(w);
+        ownedWallIds.add(w.id);
+      } else if (classifyWallOnRectSide(w, rect, ROOM_EDGE_TOL, false)) {
+        preExistingTouchedWallIds.add(w.id);
+      }
+    }
+
+    const sortSideWalls = (side: RoomSide) => {
+      const horiz = side === 'north' || side === 'south';
+      sides[side].walls.sort((a, b) =>
+        horiz
+          ? Math.min(a.x1, a.x2) - Math.min(b.x1, b.x2)
+          : Math.min(a.y1, a.y2) - Math.min(b.y1, b.y2),
+      );
+      const nonWin = sides[side].walls.find((w) => !w.id.startsWith('win_') && w.material !== 'glass');
+      sides[side].templateWall = nonWin ?? sides[side].walls[0];
+    };
+    sortSideWalls('north');
+    sortSideWalls('south');
+    sortSideWalls('west');
+    sortSideWalls('east');
+
+    for (const f of baseFurniture) {
+      if ((f.level ?? 0) !== rect.level) continue;
+      const cx = f.x + f.w / 2;
+      const cy = f.y + f.h / 2;
+      const isVert = Math.abs(Math.sin(f.rotation ?? 0)) > 0.707;
+      if (f.kind === 'doorway' || f.kind === 'double_door') {
+        if (!isVert && cx >= left - 8 && cx <= right + 8) {
+          const dN = Math.abs(cy - top);
+          const dS = Math.abs(cy - bottom);
+          if (dN <= 22 && dN <= dS) {
+            sides.north.doors.push(f);
+            ownedDoorIds.add(f.id);
+          } else if (dS <= 22) {
+            sides.south.doors.push(f);
+            ownedDoorIds.add(f.id);
+          }
+        } else if (isVert && cy >= top - 8 && cy <= bottom + 8) {
+          const dW = Math.abs(cx - left);
+          const dE = Math.abs(cx - right);
+          if (dW <= 22 && dW <= dE) {
+            sides.west.doors.push(f);
+            ownedDoorIds.add(f.id);
+          } else if (dE <= 22) {
+            sides.east.doors.push(f);
+            ownedDoorIds.add(f.id);
+          }
+        }
+      } else if (WALL_MOUNT_KINDS.has(f.kind)) {
+        if (!isVert && cx >= left + 8 && cx <= right - 8) {
+          const dN = Math.abs(cy - top);
+          const dS = Math.abs(cy - bottom);
+          if (dN <= 24 && dN <= dS) {
+            sides.north.mounts.push({ item: f, t: (cx - left) / Math.max(1, rect.w), perpOffset: cy - top });
+            ownedMountIds.add(f.id);
+          } else if (dS <= 24) {
+            sides.south.mounts.push({ item: f, t: (cx - left) / Math.max(1, rect.w), perpOffset: cy - bottom });
+            ownedMountIds.add(f.id);
+          }
+        } else if (isVert && cy >= top + 8 && cy <= bottom - 8) {
+          const dW = Math.abs(cx - left);
+          const dE = Math.abs(cx - right);
+          if (dW <= 24 && dW <= dE) {
+            sides.west.mounts.push({ item: f, t: (cy - top) / Math.max(1, rect.h), perpOffset: cx - left });
+            ownedMountIds.add(f.id);
+          } else if (dE <= 24) {
+            sides.east.mounts.push({ item: f, t: (cy - top) / Math.max(1, rect.h), perpOffset: cx - right });
+            ownedMountIds.add(f.id);
+          }
+        }
+      }
+    }
+
+    // Track adjacent same-level room floors right outside each side (locks merged open passages!)
+    for (let j = 1; j < map.floors.length; j++) {
+      if (j === info.floorIndex) continue;
+      const other = map.floors[j];
+      if ((other.level ?? 0) !== rect.level || other.surface === 'water') continue;
+      const oL = other.x;
+      const oR = other.x + other.w;
+      const oT = other.y;
+      const oB = other.y + other.h;
+      if (oL < left - 16 && oR >= left - ROOM_EDGE_TOL) {
+        const ov0 = Math.max(top, oT);
+        const ov1 = Math.min(bottom, oB);
+        if (ov1 - ov0 >= 20) sides.west.adjacentFloorSpans.push([ov0, ov1]);
+      }
+      if (oR > right + 16 && oL <= right + ROOM_EDGE_TOL) {
+        const ov0 = Math.max(top, oT);
+        const ov1 = Math.min(bottom, oB);
+        if (ov1 - ov0 >= 20) sides.east.adjacentFloorSpans.push([ov0, ov1]);
+      }
+      if (oT < top - 16 && oB >= top - ROOM_EDGE_TOL) {
+        const ov0 = Math.max(left, oL);
+        const ov1 = Math.min(right, oR);
+        if (ov1 - ov0 >= 20) sides.north.adjacentFloorSpans.push([ov0, ov1]);
+      }
+      if (oB > bottom + 16 && oT <= bottom + ROOM_EDGE_TOL) {
+        const ov0 = Math.max(left, oL);
+        const ov1 = Math.min(right, oR);
+        if (ov1 - ov0 >= 20) sides.south.adjacentFloorSpans.push([ov0, ov1]);
+      }
+    }
+    sides.north.adjacentFloorSpans = mergeIntervals(sides.north.adjacentFloorSpans);
+    sides.south.adjacentFloorSpans = mergeIntervals(sides.south.adjacentFloorSpans);
+    sides.west.adjacentFloorSpans = mergeIntervals(sides.west.adjacentFloorSpans);
+    sides.east.adjacentFloorSpans = mergeIntervals(sides.east.adjacentFloorSpans);
+  }
+
+  const fallbackWallTemplate =
+    sides.north.templateWall ??
+    sides.south.templateWall ??
+    sides.west.templateWall ??
+    sides.east.templateWall;
+
+  return {
+    kind: info.kind,
+    floorIndex: info.floorIndex,
+    zoneId: info.zoneId,
+    origRect: rect,
+    sides,
+    ownedWallIds,
+    ownedDoorIds,
+    ownedMountIds,
+    preExistingTouchedWallIds,
+    fallbackWallTemplate,
+    baseWalls,
+    baseFurniture,
+    baseFloor,
+    baseZone,
+  };
+}
+
+function makeAxisWallFromTemplate(
+  side: RoomSide,
+  template: WallSegment,
+  id: string,
+  a: number,
+  b: number,
+  perp: number,
+): WallSegment {
+  const horiz = side === 'north' || side === 'south';
+  return {
+    ...template,
+    id,
+    x1: Math.round(horiz ? a : perp),
+    y1: Math.round(horiz ? perp : a),
+    x2: Math.round(horiz ? b : perp),
+    y2: Math.round(horiz ? perp : b),
+  };
+}
+
+function resizeRoomSide(
+  snap: RoomSideSnapshot,
+  oldStart: number,
+  oldEnd: number,
+  newStart: number,
+  newEnd: number,
+  newPerp: number,
+  perpMoved: boolean,
+  idPrefix: string,
+  fallbackTemplate?: WallSegment,
+): { walls: WallSegment[]; doors: FurnitureItem[]; mounts: FurnitureItem[] } {
+  const horiz = snap.side === 'north' || snap.side === 'south';
+  const oldLen = Math.max(1, oldEnd - oldStart);
+  const newLen = Math.max(1, newEnd - newStart);
+  const structTemplate = snap.templateWall ?? fallbackTemplate;
+
+  // Remap wall-mounted items (chalkboard / noticeboard / screen)
+  const mounts: FurnitureItem[] = snap.mounts.map((m) => {
+    const f = { ...m.item };
+    const halfAlong = f.w / 2;
+    const minC = newStart + Math.min(halfAlong + 6, newLen * 0.5);
+    const maxC = newEnd - Math.min(halfAlong + 6, newLen * 0.5);
+    const centerAlong = Math.max(minC, Math.min(maxC, newStart + m.t * newLen));
+    const centerPerp = newPerp + m.perpOffset;
+    if (horiz) {
+      f.x = Math.round(centerAlong - f.w / 2);
+      f.y = Math.round(centerPerp - f.h / 2);
+    } else {
+      f.x = Math.round(centerPerp - f.w / 2);
+      f.y = Math.round(centerAlong - f.h / 2);
+    }
+    return f;
+  });
+
+  // Case 1: completely open side (e.g. merged wall with adjacent room)
+  if (snap.walls.length === 0 && snap.doors.length === 0) {
+    const walls: WallSegment[] = [];
+    // If side was merged against an adjacent room and extended past it, seal newly exposed stubs
+    if (!perpMoved && snap.adjacentFloorSpans.length > 0 && structTemplate) {
+      if (oldStart - newStart >= ROOM_MIN_STUB) {
+        walls.push(
+          makeAxisWallFromTemplate(
+            snap.side,
+            structTemplate,
+            `wall_${idPrefix}_ext_${snap.side}_a`,
+            newStart,
+            oldStart,
+            newPerp,
+          ),
+        );
+      }
+      if (newEnd - oldEnd >= ROOM_MIN_STUB) {
+        walls.push(
+          makeAxisWallFromTemplate(
+            snap.side,
+            structTemplate,
+            `wall_${idPrefix}_ext_${snap.side}_b`,
+            oldEnd,
+            newEnd,
+            newPerp,
+          ),
+        );
+      }
+    }
+    return { walls, doors: [], mounts };
+  }
+
+  const isWindowWall = (w: WallSegment): boolean =>
+    w.id.startsWith('win_') ||
+    (Boolean(structTemplate) && structTemplate!.material !== 'glass' && w.material === 'glass');
+
+  const spanOf = (w: WallSegment): [number, number] =>
+    horiz ? [Math.min(w.x1, w.x2), Math.max(w.x1, w.x2)] : [Math.min(w.y1, w.y2), Math.max(w.y1, w.y2)];
+
+  const structuralOriginals = snap.walls.filter((w) => !isWindowWall(w));
+  const windowOriginals = snap.walls.filter((w) => isWindowWall(w));
+  const reuseIds = structuralOriginals.map((w) => w.id);
+  let reuseCursor = 0;
+  const nextStructId = (fallbackIdx: number) =>
+    reuseCursor < reuseIds.length ? reuseIds[reuseCursor++] : `wall_${idPrefix}_rs_${snap.side}_${fallbackIdx}`;
+
+  // Simple single full wall spanning the whole side
+  if (
+    snap.walls.length === 1 &&
+    snap.doors.length === 0 &&
+    !isWindowWall(snap.walls[0])
+  ) {
+    const [lo, hi] = spanOf(snap.walls[0]);
+    const pinStart = Math.abs(lo - oldStart) <= ROOM_EDGE_TOL;
+    const pinEnd = Math.abs(hi - oldEnd) <= ROOM_EDGE_TOL;
+    if (pinStart && pinEnd) {
+      return {
+        walls: [makeAxisWallFromTemplate(snap.side, snap.walls[0], snap.walls[0].id, newStart, newEnd, newPerp)],
+        doors: [],
+        mounts,
+      };
+    }
+  }
+
+  // Collect original solid/window + door spans to detect frameless open gaps (e.g. merged archways!)
+  const occupiedOrig: Array<[number, number]> = snap.walls.map(spanOf);
+  for (const d of snap.doors) {
+    const c = horiz ? d.x + d.w / 2 : d.y + d.h / 2;
+    occupiedOrig.push([c - d.w / 2 - 4, c + d.w / 2 + 4]);
+  }
+  const emptyOrigGaps = subtractIntervals(oldStart, oldEnd, occupiedOrig, 24);
+
+  // Build non-overlapping feature intervals (doors, framed windows, and frameless open gaps)
+  interface PlacedFeature {
+    kind: 'door' | 'window' | 'gap';
+    origCenter: number;
+    t: number;
+    desiredW: number;
+    minW: number;
+    lockedSpan?: [number, number];
+    door?: FurnitureItem;
+    winWall?: WallSegment;
+  }
+
+  const features: PlacedFeature[] = [];
+
+  for (const d of snap.doors) {
+    const origC = horiz ? d.x + d.w / 2 : d.y + d.h / 2;
+    features.push({
+      kind: 'door',
+      origCenter: origC,
+      t: Math.max(0, Math.min(1, (origC - oldStart) / oldLen)),
+      desiredW: d.w,
+      minW: Math.min(d.w, 56),
+      door: d,
+    });
+  }
+
+  for (const ww of windowOriginals) {
+    const [lo, hi] = spanOf(ww);
+    const len = hi - lo;
+    const origC = (lo + hi) / 2;
+    features.push({
+      kind: 'window',
+      origCenter: origC,
+      t: Math.max(0, Math.min(1, (origC - oldStart) / oldLen)),
+      desiredW: len,
+      minW: Math.min(len, 32),
+      winWall: ww,
+    });
+  }
+
+  for (const [ga, gb] of emptyOrigGaps) {
+    const backedByAdj =
+      !perpMoved &&
+      snap.adjacentFloorSpans.some(([aa, ab]) => intervalsOverlap(ga, gb, aa, ab, 18));
+    if (backedByAdj) {
+      const clampedA = Math.max(newStart, ga);
+      const clampedB = Math.min(newEnd, gb);
+      if (clampedB - clampedA >= 18) {
+        features.push({
+          kind: 'gap',
+          origCenter: (ga + gb) / 2,
+          t: ((ga + gb) / 2 - oldStart) / oldLen,
+          desiredW: clampedB - clampedA,
+          minW: 18,
+          lockedSpan: [clampedA, clampedB],
+        });
+      }
+    } else {
+      const scaledA = newStart + ((ga - oldStart) / oldLen) * newLen;
+      const scaledB = newStart + ((gb - oldStart) / oldLen) * newLen;
+      if (scaledB - scaledA >= 18) {
+        features.push({
+          kind: 'gap',
+          origCenter: (ga + gb) / 2,
+          t: ((ga + gb) / 2 - oldStart) / oldLen,
+          desiredW: scaledB - scaledA,
+          minW: 18,
+          lockedSpan: [scaledA, scaledB],
+        });
+      }
+    }
+  }
+
+  features.sort((a, b) => a.origCenter - b.origCenter);
+
+  // Compute real-world widths for doors & windows (shrink proportionally ONLY if wall is too short!)
+  const dynamicFeats = features.filter((ft) => !ft.lockedSpan);
+  const lockedUsed = features
+    .filter((ft) => Boolean(ft.lockedSpan))
+    .reduce((acc, ft) => acc + (ft.lockedSpan![1] - ft.lockedSpan![0]), 0);
+  const pierReserve = dynamicFeats.length > 0 ? Math.min(newLen * 0.28, (dynamicFeats.length + 1) * 16) : 0;
+  const availForDynamic = Math.max(0, newLen - lockedUsed - pierReserve);
+  const desiredDynamicSum = dynamicFeats.reduce((acc, ft) => acc + ft.desiredW, 0);
+  const dynScale =
+    desiredDynamicSum > 0 && desiredDynamicSum > availForDynamic
+      ? Math.max(0.25, availForDynamic / desiredDynamicSum)
+      : 1;
+
+  const cutIntervals: Array<[number, number]> = [];
+  const outWalls: WallSegment[] = [];
+  const outDoors: FurnitureItem[] = [];
+
+  // Place features sequentially left-to-right with zero overlap
+  const placedSpans: Array<{ ft: PlacedFeature; a: number; b: number }> = [];
+  for (const ft of features) {
+    if (ft.lockedSpan) {
+      placedSpans.push({ ft, a: ft.lockedSpan[0], b: ft.lockedSpan[1] });
+      continue;
+    }
+    const w = Math.max(16, Math.round(ft.desiredW * dynScale));
+    const pad = Math.min(16, Math.max(0, (newLen - w) / 2));
+    const desiredC = newStart + ft.t * newLen;
+    const a = Math.max(newStart + pad, Math.min(newEnd - pad - w, desiredC - w / 2));
+    placedSpans.push({ ft, a, b: a + w });
+  }
+
+  // Forward pass to prevent collisions between adjacent features
+  for (let i = 1; i < placedSpans.length; i++) {
+    const prev = placedSpans[i - 1];
+    const cur = placedSpans[i];
+    if (cur.ft.lockedSpan) continue;
+    const minSep = prev.ft.kind === 'gap' ? 0 : 14;
+    if (cur.a < prev.b + minSep) {
+      const shift = prev.b + minSep - cur.a;
+      const w = cur.b - cur.a;
+      cur.a = Math.min(newEnd - w, cur.a + shift);
+      cur.b = cur.a + w;
+    }
+  }
+  // Backward pass to keep everything inside [newStart, newEnd]
+  for (let i = placedSpans.length - 1; i >= 0; i--) {
+    const cur = placedSpans[i];
+    if (cur.ft.lockedSpan) continue;
+    const limit = i === placedSpans.length - 1 ? newEnd : placedSpans[i + 1].a - (placedSpans[i + 1].ft.kind === 'gap' ? 0 : 14);
+    if (cur.b > limit) {
+      const w = Math.min(cur.b - cur.a, Math.max(16, limit - newStart));
+      cur.b = limit;
+      cur.a = Math.max(newStart, limit - w);
+    }
+  }
+
+  for (const ps of placedSpans) {
+    const spanW = ps.b - ps.a;
+    if (spanW < 14) continue;
+    if (ps.ft.kind === 'door' && ps.ft.door) {
+      const d = { ...ps.ft.door };
+      const finalW = Math.max(36, Math.round(spanW));
+      const c = (ps.a + ps.b) / 2;
+      d.w = finalW;
+      if (horiz) {
+        d.x = Math.round(c - finalW / 2);
+        d.y = Math.round(newPerp - d.h / 2);
+      } else {
+        d.x = Math.round(newPerp - finalW / 2);
+        d.y = Math.round(c - d.h / 2);
+      }
+      outDoors.push(d);
+      cutIntervals.push([c - finalW / 2, c + finalW / 2]);
+    } else if (ps.ft.kind === 'window' && ps.ft.winWall) {
+      outWalls.push(
+        makeAxisWallFromTemplate(snap.side, ps.ft.winWall, ps.ft.winWall.id, ps.a, ps.b, newPerp),
+      );
+      cutIntervals.push([ps.a, ps.b]);
+    } else if (ps.ft.kind === 'gap') {
+      cutIntervals.push([ps.a, ps.b]);
+    }
+  }
+
+  // Fill remaining intervals with crisp structural walls (brick / solid / etc.)
+  if (structTemplate) {
+    const solidSpans = subtractIntervals(newStart, newEnd, cutIntervals, 12);
+    for (let i = 0; i < solidSpans.length; i++) {
+      const [sa, sb] = solidSpans[i];
+      outWalls.push(
+        makeAxisWallFromTemplate(snap.side, structTemplate, nextStructId(i), sa, sb, newPerp),
+      );
+    }
+  }
+
+  return { walls: outWalls, doors: outDoors, mounts };
+}
+
+/**
+ * Computes lossless resized room elements (floor, zone, walls, doors, wall-mounted props)
+ * directly from the pre-drag snapshot.
+ */
+export function computeResizedRoomFromSnapshot(
+  snapshot: RoomResizeSnapshot,
+  newRect: RoomRect,
+): {
+  foreignWalls: WallSegment[];
+  roomWalls: WallSegment[];
+  furniture: FurnitureItem[];
+  floor?: FloorRegion;
+  zone?: MapZone;
+} {
+  const foreignWalls = snapshot.baseWalls
+    .filter((w) => !snapshot.ownedWallIds.has(w.id))
+    .map((w) => ({ ...w }));
+
+  const floor = snapshot.baseFloor
+    ? {
+        ...snapshot.baseFloor,
+        x: Math.round(newRect.x),
+        y: Math.round(newRect.y),
+        w: Math.round(newRect.w),
+        h: Math.round(newRect.h),
+      }
+    : undefined;
+
+  const zone = snapshot.baseZone
+    ? (() => {
+        const inset = snapshot.floorIndex >= 1 ? 8 : 0;
+        const zx = Math.round(newRect.x + inset);
+        const zy = Math.round(newRect.y + inset);
+        const zw = Math.max(32, Math.round(newRect.w - inset * 2));
+        const zh = Math.max(32, Math.round(newRect.h - inset * 2));
+        return {
+          ...snapshot.baseZone,
+          x: zx,
+          y: zy,
+          w: zw,
+          h: zh,
+          labelPos: snapshot.baseZone.labelPos
+            ? { x: Math.round(zx + zw / 2), y: Math.round(zy + 26) }
+            : undefined,
+        };
+      })()
+    : undefined;
+
+  if (snapshot.kind !== 'room') {
+    return {
+      foreignWalls,
+      roomWalls: [],
+      furniture: snapshot.baseFurniture.map((f) => ({ ...f })),
+      floor,
+      zone,
+    };
+  }
+
+  const orig = snapshot.origRect;
+  const oL = orig.x;
+  const oR = orig.x + orig.w;
+  const oT = orig.y;
+  const oB = orig.y + orig.h;
+  const nL = newRect.x;
+  const nR = newRect.x + newRect.w;
+  const nT = newRect.y;
+  const nB = newRect.y + newRect.h;
+
+  const idPrefix = (snapshot.baseFloor?.id || `f${snapshot.floorIndex}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(-10);
+  const rN = resizeRoomSide(snapshot.sides.north, oL, oR, nL, nR, nT, Math.abs(nT - oT) > 2, idPrefix, snapshot.fallbackWallTemplate);
+  const rS = resizeRoomSide(snapshot.sides.south, oL, oR, nL, nR, nB, Math.abs(nB - oB) > 2, idPrefix, snapshot.fallbackWallTemplate);
+  const rW = resizeRoomSide(snapshot.sides.west, oT, oB, nT, nB, nL, Math.abs(nL - oL) > 2, idPrefix, snapshot.fallbackWallTemplate);
+  const rE = resizeRoomSide(snapshot.sides.east, oT, oB, nT, nB, nR, Math.abs(nR - oR) > 2, idPrefix, snapshot.fallbackWallTemplate);
+
+  const roomWalls = [...rN.walls, ...rS.walls, ...rW.walls, ...rE.walls];
+  const updatedDoorMap = new Map<string, FurnitureItem>();
+  for (const d of [...rN.doors, ...rS.doors, ...rW.doors, ...rE.doors]) {
+    updatedDoorMap.set(d.id, d);
+  }
+  const updatedMountMap = new Map<string, FurnitureItem>();
+  for (const m of [...rN.mounts, ...rS.mounts, ...rW.mounts, ...rE.mounts]) {
+    updatedMountMap.set(m.id, m);
+  }
+
+  const furniture = snapshot.baseFurniture.map((f) => {
+    const ud = updatedDoorMap.get(f.id);
+    if (ud) return ud;
+    const um = updatedMountMap.get(f.id);
+    if (um) return um;
+    return { ...f };
+  });
+
+  return { foreignWalls, roomWalls, furniture, floor, zone };
+}
+
+export interface MergeRoomWallsParams {
+  existingWalls: WallSegment[];
+  existingFloors: FloorRegion[];
+  existingFurniture: FurnitureItem[];
+  newRoomRect: RoomRect;
+  newRoomWalls: WallSegment[];
+  newRoomDoorway?: FurnitureItem | null;
+  /** Skip this floor index in existingFloors (used when merging a resized room itself) */
+  ignoreFloorIndex?: number;
+  /** Skip opening collinear boundary overlap for these existing wall IDs (untouched pre-existing walls) */
+  ignoreCollinearWallIds?: Set<string>;
+}
+
+export interface MergeRoomWallsResult {
+  existingWalls: WallSegment[];
+  newRoomWalls: WallSegment[];
+  existingFurniture: FurnitureItem[];
+  keepNewDoorway: boolean;
+  openedSegments: OpenedWallHighlight[];
+  openedCount: number;
+}
+
+function pointStrictlyInFloor(fl: FloorRegion, px: number, py: number): boolean {
+  return px > fl.x + 2 && px < fl.x + fl.w - 2 && py > fl.y + 2 && py < fl.y + fl.h - 2;
+}
+
+/**
+ * Boolean-merges a newly drawn (or resized) room against any existing walls / rooms on the same
+ * story level:
+ * - Walls passing strictly inside the new room are opened cleanly at the room's border.
+ * - Dividing walls shared edge-to-edge between two rooms (or touched standalone walls) open on BOTH sides.
+ * - Co-exterior overlapping walls (both rooms on the same side of an outer wall) stay CLOSED without duplicates!
+ * - New room walls that fall inside a merged adjacent room's interior are clipped away cleanly.
+ * - Orphaned doorway frames left hovering in opened wall spans are removed.
+ */
+export function mergeRoomWalls(params: MergeRoomWallsParams): MergeRoomWallsResult {
+  const {
+    existingWalls,
+    existingFloors,
+    existingFurniture,
+    newRoomRect,
+    newRoomWalls,
+    newRoomDoorway,
+    ignoreFloorIndex = -1,
+    ignoreCollinearWallIds,
+  } = params;
+
+  const lvl = newRoomRect.level;
+  const rx = newRoomRect.x;
+  const ry = newRoomRect.y;
+  const rw = newRoomRect.w;
+  const rh = newRoomRect.h;
+  const right = rx + rw;
+  const bottom = ry + rh;
+
+  // Candidate existing room floors (never base ground index 0, never water pools, same level)
+  const candidateFloors: Array<{ index: number; fl: FloorRegion; rect: RoomRect }> = [];
+  for (let i = 1; i < existingFloors.length; i++) {
+    if (i === ignoreFloorIndex) continue;
+    const fl = existingFloors[i];
+    if ((fl.level ?? 0) !== lvl || fl.surface === 'water') continue;
+    candidateFloors.push({
+      index: i,
+      fl,
+      rect: { x: fl.x, y: fl.y, w: fl.w, h: fl.h, level: lvl },
+    });
+  }
+
+  const mergedFloorIndices = new Set<number>();
+  const openedSegments: OpenedWallHighlight[] = [];
+  let openedCount = 0;
+
+  const newWallCuts: Record<RoomSide, Array<[number, number]>> = {
+    north: [],
+    south: [],
+    west: [],
+    east: [],
+  };
+  const coExteriorCuts: Record<RoomSide, Array<[number, number]>> = {
+    north: [],
+    south: [],
+    west: [],
+    east: [],
+  };
+
+  const markFloorsContainingWall = (w: WallSegment) => {
+    for (const cf of candidateFloors) {
+      if (classifyWallOnRectSide(w, cf.rect, ROOM_EDGE_TOL + 4, false)) {
+        mergedFloorIndices.add(cf.index);
+      }
+    }
+  };
+
+  // Track walls clipped strictly inside newRoomRect (also helps detect manual floorless co-exterior walls)
+  const interiorClippedWalls: WallSegment[] = [];
+  const nearEdgeOfNewRoom = (w: WallSegment): RoomSide | null =>
+    classifyWallOnRectSide(w, newRoomRect, ROOM_EDGE_TOL, false);
+
+  // Pass 1: identify walls strictly inside newRoomRect vs collinear on its boundary
+  const deferredCollinear: Array<{ w: WallSegment; side: RoomSide; origIdx: number }> = [];
+  const wallOutputs: WallSegment[][] = existingWalls.map((w) => [w]);
+
+  for (let i = 0; i < existingWalls.length; i++) {
+    const w = existingWalls[i];
+    if ((w.level ?? 0) !== lvl) continue;
+
+    const edgeSide = nearEdgeOfNewRoom(w);
+    if (edgeSide) {
+      deferredCollinear.push({ w, side: edgeSide, origIdx: i });
+      continue;
+    }
+
+    const segLen = Math.hypot(w.x2 - w.x1, w.y2 - w.y1);
+    if (segLen < 8) continue;
+
+    const clip = clipSegmentAgainstRect(
+      w.x1,
+      w.y1,
+      w.x2,
+      w.y2,
+      rx + ROOM_INTERIOR_EPS,
+      ry + ROOM_INTERIOR_EPS,
+      Math.max(1, rw - ROOM_INTERIOR_EPS * 2),
+      Math.max(1, rh - ROOM_INTERIOR_EPS * 2),
+    );
+    if (!clip.inside) continue;
+    const [ti0, ti1] = clip.inside;
+    if ((ti1 - ti0) * segLen < 12) continue;
+
+    // Wall runs strictly inside the new room -> open it!
+    const dx = w.x2 - w.x1;
+    const dy = w.y2 - w.y1;
+    openedSegments.push({
+      x1: Math.round(w.x1 + dx * ti0),
+      y1: Math.round(w.y1 + dy * ti0),
+      x2: Math.round(w.x1 + dx * ti1),
+      y2: Math.round(w.y1 + dy * ti1),
+      level: lvl,
+    });
+    openedCount += 1;
+    interiorClippedWalls.push(w);
+    markFloorsContainingWall(w);
+
+    const kept: WallSegment[] = [];
+    for (let k = 0; k < clip.outside.length; k++) {
+      const [ta, tb] = clip.outside[k];
+      if ((tb - ta) * segLen < ROOM_MIN_STUB) continue;
+      kept.push({
+        ...w,
+        id: kept.length === 0 ? w.id : makeId('wall'),
+        x1: Math.round(w.x1 + dx * ta),
+        y1: Math.round(w.y1 + dy * ta),
+        x2: Math.round(w.x1 + dx * tb),
+        y2: Math.round(w.y1 + dy * tb),
+      });
+    }
+    wallOutputs[i] = kept;
+  }
+
+  // Helper: determine if an overlapping interval [ov0, ov1] on `side` is a co-exterior wall
+  const isCoExteriorOverlap = (side: RoomSide, edgeCoord: number, ov0: number, ov1: number): boolean => {
+    const mid = (ov0 + ov1) / 2;
+    const sampleOffset = 24;
+    let inX = mid;
+    let inY = edgeCoord;
+    let outX = mid;
+    let outY = edgeCoord;
+    if (side === 'north') {
+      inY = edgeCoord + sampleOffset;
+      outY = edgeCoord - sampleOffset;
+    } else if (side === 'south') {
+      inY = edgeCoord - sampleOffset;
+      outY = edgeCoord + sampleOffset;
+    } else if (side === 'west') {
+      inX = edgeCoord + sampleOffset;
+      outX = edgeCoord - sampleOffset;
+    } else {
+      inX = edgeCoord - sampleOffset;
+      outX = edgeCoord + sampleOffset;
+    }
+
+    let hasFloorOut = false;
+    let hasFloorIn = false;
+    for (const cf of candidateFloors) {
+      if (pointStrictlyInFloor(cf.fl, outX, outY)) hasFloorOut = true;
+      if (pointStrictlyInFloor(cf.fl, inX, inY)) hasFloorIn = true;
+    }
+    if (hasFloorIn && !hasFloorOut) return true;
+    if (hasFloorOut) return false;
+
+    // Extra guard for floorless hand-built 4-wall rooms overlapped along a shared exterior wall
+    if (interiorClippedWalls.length > 0) {
+      const horiz = side === 'north' || side === 'south';
+      let perpInside = false;
+      let perpOutside = false;
+      for (const cw of interiorClippedWalls) {
+        if (horiz && isVerticalWall(cw)) {
+          const cx = (cw.x1 + cw.x2) / 2;
+          if (cx < ov0 - ROOM_EDGE_TOL || cx > ov1 + ROOM_EDGE_TOL) continue;
+          const loY = Math.min(cw.y1, cw.y2);
+          const hiY = Math.max(cw.y1, cw.y2);
+          if (side === 'north') {
+            if (Math.abs(loY - edgeCoord) <= ROOM_EDGE_TOL && hiY > edgeCoord + 24) perpInside = true;
+            if (loY < edgeCoord - 24) perpOutside = true;
+          } else {
+            if (Math.abs(hiY - edgeCoord) <= ROOM_EDGE_TOL && loY < edgeCoord - 24) perpInside = true;
+            if (hiY > edgeCoord + 24) perpOutside = true;
+          }
+        } else if (!horiz && isHorizontalWall(cw)) {
+          const cy = (cw.y1 + cw.y2) / 2;
+          if (cy < ov0 - ROOM_EDGE_TOL || cy > ov1 + ROOM_EDGE_TOL) continue;
+          const loX = Math.min(cw.x1, cw.x2);
+          const hiX = Math.max(cw.x1, cw.x2);
+          if (side === 'west') {
+            if (Math.abs(loX - edgeCoord) <= ROOM_EDGE_TOL && hiX > edgeCoord + 24) perpInside = true;
+            if (loX < edgeCoord - 24) perpOutside = true;
+          } else {
+            if (Math.abs(hiX - edgeCoord) <= ROOM_EDGE_TOL && loX < edgeCoord - 24) perpInside = true;
+            if (hiX > edgeCoord + 24) perpOutside = true;
+          }
+        }
+      }
+      if (perpInside && !perpOutside) return true;
+    }
+
+    return false;
+  };
+
+  // Pass 2: process collinear boundary walls
+  for (const { w, side, origIdx } of deferredCollinear) {
+    if (ignoreCollinearWallIds && ignoreCollinearWallIds.has(w.id)) continue;
+    const horiz = side === 'north' || side === 'south';
+    const edgeCoord =
+      side === 'north' ? ry : side === 'south' ? bottom : side === 'west' ? rx : right;
+    const wallCoord = Math.round(horiz ? (w.y1 + w.y2) / 2 : (w.x1 + w.x2) / 2);
+    const wLo = horiz ? Math.min(w.x1, w.x2) : Math.min(w.y1, w.y2);
+    const wHi = horiz ? Math.max(w.x1, w.x2) : Math.max(w.y1, w.y2);
+    const eLo = horiz ? rx : ry;
+    const eHi = horiz ? right : bottom;
+
+    const ov0 = Math.max(wLo, eLo);
+    const ov1 = Math.min(wHi, eHi);
+    if (ov1 - ov0 < ROOM_MIN_OVERLAP) continue;
+
+    if (isCoExteriorOverlap(side, edgeCoord, ov0, ov1)) {
+      // Shared outer wall: keep existing outer wall intact, drop duplicate new wall segment!
+      newWallCuts[side].push([ov0, ov1]);
+      coExteriorCuts[side].push([ov0, ov1]);
+      continue;
+    }
+
+    // Dividing wall between two spaces -> OPEN both existing wall and new room wall!
+    newWallCuts[side].push([ov0, ov1]);
+    openedSegments.push(
+      horiz
+        ? { x1: Math.round(ov0), y1: wallCoord, x2: Math.round(ov1), y2: wallCoord, level: lvl }
+        : { x1: wallCoord, y1: Math.round(ov0), x2: wallCoord, y2: Math.round(ov1), level: lvl },
+    );
+    openedCount += 1;
+    markFloorsContainingWall(w);
+
+    const remnants = subtractIntervals(wLo, wHi, [[ov0, ov1]], ROOM_MIN_STUB);
+    wallOutputs[origIdx] = remnants.map(([ra, rb], idx) => ({
+      ...w,
+      id: idx === 0 ? w.id : makeId('wall'),
+      x1: Math.round(horiz ? ra : wallCoord),
+      y1: Math.round(horiz ? wallCoord : ra),
+      x2: Math.round(horiz ? rb : wallCoord),
+      y2: Math.round(horiz ? wallCoord : rb),
+    }));
+  }
+
+  // Pass 2b: honor existing doorways sitting directly on a touched edge so new room never bricks them up
+  const removedDoorIds = new Set<string>();
+  for (const f of existingFurniture) {
+    if ((f.level ?? 0) !== lvl) continue;
+    if (f.kind !== 'doorway' && f.kind !== 'double_door') continue;
+    const cx = f.x + f.w / 2;
+    const cy = f.y + f.h / 2;
+    const isVert = Math.abs(Math.sin(f.rotation ?? 0)) > 0.707;
+    const half = f.w / 2;
+
+    // Strictly inside new room -> remove orphaned door frame
+    if (
+      cx > rx + ROOM_EDGE_TOL &&
+      cx < right - ROOM_EDGE_TOL &&
+      cy > ry + ROOM_EDGE_TOL &&
+      cy < bottom - ROOM_EDGE_TOL
+    ) {
+      removedDoorIds.add(f.id);
+      continue;
+    }
+
+    // Lying along one of the 4 edges of the new room
+    const checkDoorEdge = (side: RoomSide, edgeCoord: number, alongCoord: number, eLo: number, eHi: number) => {
+      const ov0 = Math.max(alongCoord - half, eLo);
+      const ov1 = Math.min(alongCoord + half, eHi);
+      if (ov1 - ov0 < 24) return;
+      newWallCuts[side].push([ov0 - 4, ov1 + 4]);
+      if (isCoExteriorOverlap(side, edgeCoord, ov0, ov1)) {
+        coExteriorCuts[side].push([ov0 - 4, ov1 + 4]);
+      } else {
+        // Doorway on a newly opened wall between two rooms -> open passage seamlessly!
+        removedDoorIds.add(f.id);
+        const horiz = side === 'north' || side === 'south';
+        openedSegments.push(
+          horiz
+            ? { x1: Math.round(ov0), y1: Math.round(edgeCoord), x2: Math.round(ov1), y2: Math.round(edgeCoord), level: lvl }
+            : { x1: Math.round(edgeCoord), y1: Math.round(ov0), x2: Math.round(edgeCoord), y2: Math.round(ov1), level: lvl },
+        );
+        if (openedCount === 0) openedCount = 1;
+      }
+    };
+
+    if (!isVert) {
+      if (Math.abs(cy - ry) <= ROOM_EDGE_TOL) checkDoorEdge('north', ry, cx, rx, right);
+      else if (Math.abs(cy - bottom) <= ROOM_EDGE_TOL) checkDoorEdge('south', bottom, cx, rx, right);
+    } else {
+      if (Math.abs(cx - rx) <= ROOM_EDGE_TOL) checkDoorEdge('west', rx, cy, ry, bottom);
+      else if (Math.abs(cx - right) <= ROOM_EDGE_TOL) checkDoorEdge('east', right, cy, ry, bottom);
+    }
+  }
+
+  // Pass 3: clip newRoomWalls against per-side cuts AND strict interiors of merged adjacent floors
+  let nextNewWalls: WallSegment[] = [];
+  for (const nw of newRoomWalls) {
+    const side = classifyWallOnRectSide(nw, newRoomRect, ROOM_EDGE_TOL, true);
+    if (!side || newWallCuts[side].length === 0) {
+      nextNewWalls.push(nw);
+      continue;
+    }
+    const horiz = side === 'north' || side === 'south';
+    const wCoord = Math.round(horiz ? (nw.y1 + nw.y2) / 2 : (nw.x1 + nw.x2) / 2);
+    const wLo = horiz ? Math.min(nw.x1, nw.x2) : Math.min(nw.y1, nw.y2);
+    const wHi = horiz ? Math.max(nw.x1, nw.x2) : Math.max(nw.y1, nw.y2);
+    const pieces = subtractIntervals(wLo, wHi, newWallCuts[side], ROOM_MIN_STUB);
+    for (let k = 0; k < pieces.length; k++) {
+      const [pa, pb] = pieces[k];
+      nextNewWalls.push({
+        ...nw,
+        id: k === 0 ? nw.id : makeId('wall'),
+        x1: Math.round(horiz ? pa : wCoord),
+        y1: Math.round(horiz ? wCoord : pa),
+        x2: Math.round(horiz ? pb : wCoord),
+        y2: Math.round(horiz ? wCoord : pb),
+      });
+    }
+  }
+
+  for (const cf of candidateFloors) {
+    if (!mergedFloorIndices.has(cf.index)) continue;
+    const fl = cf.fl;
+    const clipped: WallSegment[] = [];
+    for (const nw of nextNewWalls) {
+      const segLen = Math.hypot(nw.x2 - nw.x1, nw.y2 - nw.y1);
+      if (segLen < ROOM_MIN_STUB) continue;
+      // Keep segments lying cleanly on a true outer co-exterior edge of `fl`
+      // (skip if another merged floor lies on the opposite side of that same seam!)
+      const onFlEdge = classifyWallOnRectSide(nw, cf.rect, ROOM_EDGE_TOL - 4, false);
+      if (onFlEdge) {
+        const mx = (nw.x1 + nw.x2) / 2;
+        const my = (nw.y1 + nw.y2) / 2;
+        const off = 22;
+        const ox = onFlEdge === 'west' ? mx - off : onFlEdge === 'east' ? mx + off : mx;
+        const oy = onFlEdge === 'north' ? my - off : onFlEdge === 'south' ? my + off : my;
+        const insideOtherMerged = candidateFloors.some(
+          (o) => o.index !== cf.index && mergedFloorIndices.has(o.index) && pointStrictlyInFloor(o.fl, ox, oy),
+        );
+        if (!insideOtherMerged) {
+          clipped.push(nw);
+          continue;
+        }
+      }
+      const clip = clipSegmentAgainstRect(
+        nw.x1,
+        nw.y1,
+        nw.x2,
+        nw.y2,
+        fl.x + ROOM_INTERIOR_EPS,
+        fl.y + ROOM_INTERIOR_EPS,
+        Math.max(1, fl.w - ROOM_INTERIOR_EPS * 2),
+        Math.max(1, fl.h - ROOM_INTERIOR_EPS * 2),
+      );
+      if (!clip.inside || (clip.inside[1] - clip.inside[0]) * segLen < 12) {
+        clipped.push(nw);
+        continue;
+      }
+      const dx = nw.x2 - nw.x1;
+      const dy = nw.y2 - nw.y1;
+      for (let k = 0; k < clip.outside.length; k++) {
+        const [ta, tb] = clip.outside[k];
+        if ((tb - ta) * segLen < ROOM_MIN_STUB) continue;
+        clipped.push({
+          ...nw,
+          id: k === 0 ? nw.id : makeId('wall'),
+          x1: Math.round(nw.x1 + dx * ta),
+          y1: Math.round(nw.y1 + dy * ta),
+          x2: Math.round(nw.x1 + dx * tb),
+          y2: Math.round(nw.y1 + dy * tb),
+        });
+      }
+    }
+    nextNewWalls = clipped;
+  }
+
+  // Pass 4: drop orphaned doorway frames on opened spans or inside merged rooms
+  const pointNearOpened = (px: number, py: number): boolean => {
+    for (const seg of openedSegments) {
+      if (pointToSegmentDist(px, py, seg.x1, seg.y1, seg.x2, seg.y2) <= ROOM_EDGE_TOL + 4) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  let keepNewDoorway = Boolean(newRoomDoorway);
+  if (newRoomDoorway) {
+    const dcx = newRoomDoorway.x + newRoomDoorway.w / 2;
+    const dcy = newRoomDoorway.y + newRoomDoorway.h / 2;
+    if (pointNearOpened(dcx, dcy)) {
+      keepNewDoorway = false;
+    } else {
+      for (const cf of candidateFloors) {
+        if (mergedFloorIndices.has(cf.index) && pointStrictlyInFloor(cf.fl, dcx, dcy)) {
+          keepNewDoorway = false;
+          break;
+        }
+      }
+    }
+    // Also drop if overlapping a kept co-exterior existing wall so it doesn't bury inside masonry
+    if (keepNewDoorway) {
+      const checkCo = (side: RoomSide, edgeCoord: number, along: number, perp: number) => {
+        if (Math.abs(perp - edgeCoord) > ROOM_EDGE_TOL) return false;
+        return coExteriorCuts[side].some(([a, b]) =>
+          intervalsOverlap(along - newRoomDoorway.w / 2, along + newRoomDoorway.w / 2, a, b, 16),
+        );
+      };
+      if (
+        checkCo('north', ry, dcx, dcy) ||
+        checkCo('south', bottom, dcx, dcy) ||
+        checkCo('west', rx, dcy, dcx) ||
+        checkCo('east', right, dcy, dcx)
+      ) {
+        keepNewDoorway = false;
+      }
+    }
+  }
+
+  const nextExistingFurniture = existingFurniture.filter((f) => {
+    if (removedDoorIds.has(f.id)) return false;
+    if ((f.level ?? 0) === lvl && (f.kind === 'doorway' || f.kind === 'double_door')) {
+      const cx = f.x + f.w / 2;
+      const cy = f.y + f.h / 2;
+      if (pointNearOpened(cx, cy)) return false;
+    }
+    return true;
+  });
+
+  const nextExistingWalls: WallSegment[] = [];
+  for (const list of wallOutputs) {
+    for (const w of list) nextExistingWalls.push(w);
+  }
+
+  return {
+    existingWalls: nextExistingWalls,
+    newRoomWalls: nextNewWalls,
+    existingFurniture: nextExistingFurniture,
+    keepNewDoorway,
+    openedSegments,
+    openedCount,
+  };
+}
+

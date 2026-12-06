@@ -1,0 +1,194 @@
+export type MapId = 'studio' | 'classroom' | 'garden' | 'blank';
+
+export type LightingMood = 'day' | 'sunset' | 'night';
+
+export type WallMaterial = 'solid' | 'brick' | 'glass' | 'hedge' | 'half';
+
+export interface WallSegment {
+  id: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  thickness: number;
+  material: WallMaterial;
+  /** Low-pass cutoff target Hz when acoustic ray crosses this wall */
+  occlusionHz: number;
+  /** Gain attenuation factor (0..1) per crossing */
+  attenuation: number;
+  /** Optional custom architectural tint hex (e.g. '#F4EFE6') */
+  color?: string;
+  /** Optional custom wall height in meters (0.8 .. 6.5) */
+  heightM?: number;
+  /** Story level: 0 = ground floor (default), 1 = second floor (+3.0m) */
+  level?: 0 | 1;
+}
+
+export type ZoneKind = 'private' | 'stage' | 'ambient';
+
+export interface MapZone {
+  id: string;
+  nameFa: string;
+  nameEn: string;
+  kind: ZoneKind;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  color: string;
+  borderColor: string;
+  labelPos?: { x: number; y: number };
+  rounded?: number;
+}
+
+export type FloorSurfaceType =
+  | 'oak'
+  | 'terrazzo'
+  | 'carpet'
+  | 'cafe_tile'
+  | 'stone'
+  | 'grass'
+  | 'gravel'
+  | 'stage_wood'
+  | 'water';
+
+export interface FloorRegion {
+  id?: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  surface: FloorSurfaceType;
+  color: string;
+  accentColor?: string;
+  rounded?: number;
+  /** Story level: 0 = ground floor, 1 = walkable second-floor deck slab (+3.0m) */
+  level?: 0 | 1;
+}
+
+export type FurnitureKind =
+  | 'rect_table'
+  | 'round_table'
+  | 'desk'
+  | 'sofa'
+  | 'pouf'
+  | 'plant'
+  | 'tree'
+  | 'bookshelf'
+  | 'counter'
+  | 'vinyl'
+  | 'fountain'
+  | 'firepit'
+  | 'rug'
+  | 'screen'
+  | 'podium'
+  | 'umbrella_table'
+  | 'bench'
+  | 'planter'
+  | 'lamp'
+  | 'school_desk'
+  | 'single_desk'
+  | 'teacher_desk'
+  | 'chalkboard'
+  | 'locker'
+  | 'noticeboard'
+  | 'lab_table'
+  | 'water_cooler'
+  | 'trash_bin'
+  | 'doorway'
+  | 'double_door'
+  | 'window_frame'
+  | 'stairs'
+  | 'tall_stairs'
+  | 'step_stairs'
+  | 'platform'
+  | 'roof_slab'
+  | 'canopy'
+  | 'pillar'
+  | 'railing'
+  | 'basketball_hoop'
+  | 'soccer_goal'
+  | 'volleyball_net';
+
+export interface FurnitureItem {
+  id: string;
+  kind: FurnitureKind;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  rotation?: number;
+  color?: string;
+  accent?: string;
+  solid: boolean;
+  /** Story level: 0 = ground floor, 1 = second floor (+3.0m) */
+  level?: 0 | 1;
+  labelFa?: string;
+  labelEn?: string;
+}
+
+export interface SeatPoint {
+  id: string;
+  x: number;
+  y: number;
+  facing: number; // radians
+  color?: string;
+  style?: 'office' | 'stool' | 'lounge' | 'cushion' | 'wood';
+  /** Story level: 0 = ground floor, 1 = second floor (+3.0m) */
+  level?: 0 | 1;
+}
+
+export interface WindowLight {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  side: 'north' | 'south' | 'east' | 'west';
+}
+
+export type DemoSourceKind = 'bot_voice_a' | 'bot_voice_b' | 'vinyl' | 'fountain' | 'firepit';
+
+export interface DemoSourceDef {
+  id: string;
+  kind: DemoSourceKind;
+  nameFa: string;
+  nameEn: string;
+  roleFa: string;
+  roleEn: string;
+  x: number;
+  y: number;
+  color: string;
+  emoji: string;
+  isPerson: boolean;
+  facing?: number;
+  zoneId: string | null;
+  maxDistance?: number;
+}
+
+export interface MapDefinition {
+  id: MapId;
+  nameFa: string;
+  nameEn: string;
+  lighting?: LightingMood;
+  /** Optional map scale override (pixels per real-world meter; defaults to PX_PER_METER = 44). */
+  pxPerMeter?: number;
+  width: number;
+  height: number;
+  background: string;
+  outerBounds: { x: number; y: number; w: number; h: number };
+  defaultSpawn: { x: number; y: number };
+  spawnJitter: number;
+  floors: FloorRegion[];
+  zones: MapZone[];
+  walls: WallSegment[];
+  furniture: FurnitureItem[];
+  seats: SeatPoint[];
+  windows: WindowLight[];
+  demoSources: DemoSourceDef[];
+  hints: Array<{
+    x: number;
+    y: number;
+    textFa: string;
+    textEn: string;
+  }>;
+}
