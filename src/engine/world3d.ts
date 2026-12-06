@@ -32,6 +32,7 @@ import {
   getRoomCornerPos,
   getWallPlasterVerticalBounds,
   isDoorKind,
+  isRadiatorKind,
   isWallPlasterable,
   matchesEraseFilter,
   mergeRoomWalls,
@@ -1687,8 +1688,11 @@ export class World3DEngine {
         obj.position.y = levelBaseY;
       } else if (
         item.kind === 'chalkboard' ||
+        item.kind === 'free_whiteboard' ||
         item.kind === 'noticeboard' ||
-        item.kind === 'upper_cabinet'
+        item.kind === 'upper_cabinet' ||
+        item.kind === 'wall_window' ||
+        isRadiatorKind(item.kind)
       ) {
         obj.position.y = levelBaseY;
       } else {
@@ -1700,9 +1704,12 @@ export class World3DEngine {
       const isWallMount =
         isDoorKind(item.kind) ||
         item.kind === 'window_frame' ||
+        item.kind === 'wall_window' ||
         item.kind === 'chalkboard' ||
+        item.kind === 'free_whiteboard' ||
         item.kind === 'noticeboard' ||
-        item.kind === 'upper_cabinet';
+        item.kind === 'upper_cabinet' ||
+        isRadiatorKind(item.kind);
       const isLowSurface =
         item.kind === 'rug' ||
         item.kind === 'stone_dais' ||
@@ -2210,97 +2217,192 @@ export class World3DEngine {
       }
     } else if (wall.material === 'glass') {
       const isFramedWindow = wall.id.startsWith('win_');
+      const isUserWindow = wall.id.startsWith('win_u_');
+      const isBrickBase = isFramedWindow && wall.winBaseMaterial === 'brick';
       const defaultH = isFramedWindow ? 2.92 : 2.15;
       const h =
         typeof wall.heightM === 'number' && Number.isFinite(wall.heightM)
           ? Math.max(1.2, Math.min(6.5, wall.heightM))
           : defaultH;
-      const customPlasterHex =
-        wall.color && /^#[0-9a-fA-F]{6}$/.test(wall.color) ? wall.color : '#F4EFE6';
-      const sillY = isFramedWindow ? Math.min(0.86, h * 0.3) : 0;
-      const headY = isFramedWindow ? Math.max(sillY + 0.6, h - 0.44) : h;
-      const paneH = Math.max(0.4, headY - sillY - 0.1);
+      const customWallHex =
+        wall.color && /^#[0-9a-fA-F]{6}$/.test(wall.color)
+          ? wall.color
+          : isBrickBase
+            ? '#A84E3A'
+            : '#F4EFE6';
+      const defaultSill = Math.min(0.86, h * 0.3);
+      const sillY = isFramedWindow
+        ? typeof wall.winSillM === 'number' && Number.isFinite(wall.winSillM)
+          ? Math.max(0.12, Math.min(Math.max(0.15, h - 0.42), wall.winSillM))
+          : defaultSill
+        : 0;
+      const headY = isFramedWindow
+        ? typeof wall.winHeightM === 'number' && Number.isFinite(wall.winHeightM)
+          ? Math.max(sillY + 0.28, Math.min(h - 0.1, sillY + wall.winHeightM))
+          : Math.max(sillY + 0.55, h - 0.44)
+        : h;
+      const openH = Math.max(0.26, headY - sillY);
+      const paneH = Math.max(0.18, openH - 0.09);
+      const customFrameHex =
+        wall.winFrameColor && /^#[0-9a-fA-F]{6}$/.test(wall.winFrameColor)
+          ? wall.winFrameColor
+          : isFramedWindow
+            ? '#47433E'
+            : '#343230';
 
       if (isFramedWindow) {
-        // Warm Venetian plaster knee wall below window sill + baseboard (inherits custom wall color!)
-        const knee = new THREE.Mesh(
-          new THREE.BoxGeometry(len, sillY, thick),
-          ghost
-            ? new THREE.MeshStandardMaterial({ color: customPlasterHex, roughness: 0.78, transparent: true, opacity: 0.58 })
-            : this.makePlasterMaterial(wall.color ? customPlasterHex : '#ECE4D7', len),
-        );
-        knee.position.y = sillY / 2;
-        knee.castShadow = !ghost;
-        knee.receiveShadow = !ghost;
-        group.add(knee);
+        // Knee wall below window sill (preserves brick masonry when cut into a brick wall!)
+        const makeMasonryMats = (segH: number) => {
+          if (ghost) {
+            return new THREE.MeshStandardMaterial({
+              color: customWallHex,
+              roughness: isBrickBase ? 0.88 : 0.78,
+              transparent: true,
+              opacity: 0.58,
+            });
+          }
+          if (isBrickBase) {
+            const repY = Math.max(0.22, segH / 1.36);
+            const face = this.makeBrickMaterial(customWallHex, Math.max(0.25, len / 1.12), repY);
+            const side = this.makeBrickMaterial(customWallHex, Math.max(0.16, thick / 1.12), repY);
+            const topB = new THREE.MeshStandardMaterial({ color: '#9E9488', roughness: 0.9 });
+            return [side, side, topB, topB, face, face];
+          }
+          return this.makePlasterMaterial(wall.color ? customWallHex : '#ECE4D7', Math.max(0.35, len));
+        };
 
-        if (!ghost) {
-          const wBase = new THREE.Mesh(
-            new THREE.BoxGeometry(len + 0.02, 0.14, thick + 0.05),
-            this.makeWoodMaterial('#6B533E', false, 0.54),
-          );
-          wBase.position.y = 0.07;
-          group.add(wBase);
+        if (sillY > 0.04) {
+          const knee = new THREE.Mesh(new THREE.BoxGeometry(len, sillY, thick), makeMasonryMats(sillY));
+          knee.position.y = sillY / 2;
+          knee.castShadow = !ghost;
+          knee.receiveShadow = !ghost;
+          group.add(knee);
+
+          if (!ghost) {
+            if (isBrickBase) {
+              const plinthH = Math.min(0.22, sillY * 0.65);
+              const plinth = new THREE.Mesh(
+                new THREE.BoxGeometry(len + 0.02, plinthH, thick + 0.044),
+                new THREE.MeshStandardMaterial({ color: '#A59E94', roughness: 0.88 }),
+              );
+              plinth.position.y = plinthH / 2;
+              plinth.receiveShadow = true;
+              group.add(plinth);
+            } else {
+              const wBase = new THREE.Mesh(
+                new THREE.BoxGeometry(len + 0.02, Math.min(0.14, sillY * 0.5), thick + 0.05),
+                this.makeWoodMaterial('#6B533E', false, 0.54),
+              );
+              wBase.position.y = Math.min(0.14, sillY * 0.5) / 2;
+              group.add(wBase);
+            }
+          }
         }
 
-        // Protruding beveled oak windowsill ledge
-        const sill = new THREE.Mesh(
-          new RoundedBoxGeometry(len + 0.18, 0.095, thick + 0.3, 2, 0.016),
-          ghost
+        // Protruding beveled windowsill ledge (cast stone on brick walls, warm oak on plaster walls)
+        const sillMat = isBrickBase
+          ? this.makeStoneMaterial('#D8D2C6', ghost, 0.62)
+          : ghost
             ? new THREE.MeshStandardMaterial({ color: '#D8C7B0', roughness: 0.55 })
-            : this.makeWoodMaterial('#D8BE9B', false, 0.46),
+            : this.makeWoodMaterial('#D8BE9B', false, 0.46);
+        const sillThick = 0.072;
+        const sill = new THREE.Mesh(
+          new RoundedBoxGeometry(len + 0.12, sillThick, thick + (isUserWindow ? 0.14 : 0.28), 2, 0.014),
+          sillMat,
         );
-        sill.position.y = sillY + 0.032;
+        sill.position.y = sillY + sillThick * 0.35;
         sill.castShadow = !ghost;
         sill.receiveShadow = !ghost;
         group.add(sill);
 
-        // Upper plaster header & top coping cap
-        const headerH = Math.max(0.12, h - headY);
+        // Upper masonry header / lintel & top coping cap matching parent wall
+        const headerH = Math.max(0.08, h - headY);
         const header = new THREE.Mesh(
           new THREE.BoxGeometry(len, headerH, thick),
-          ghost
-            ? new THREE.MeshStandardMaterial({ color: customPlasterHex, roughness: 0.78 })
-            : this.makePlasterMaterial(customPlasterHex, len),
+          makeMasonryMats(headerH),
         );
         header.position.y = headY + headerH / 2;
+        header.castShadow = !ghost;
+        header.receiveShadow = !ghost;
         group.add(header);
+
+        // Preserve any remapped one-sided plaster or independent brick-color patches on knee & header!
+        if (!ghost && wall.plasters && wall.plasters.length > 0) {
+          const baseMin = isBrickBase ? Math.min(0.22, h * 0.22) : Math.min(0.14, h * 0.16);
+          const shaftH = Math.max(0.08, h - baseMin);
+          const bands: Array<{ y0: number; y1: number }> = [];
+          if (sillY - baseMin > 0.04) bands.push({ y0: baseMin, y1: sillY });
+          if (h - headY > 0.04) bands.push({ y0: headY, y1: h });
+          for (const patch of wall.plasters) {
+            const pu1 = Math.max(0, Math.min(1, Math.min(patch.u1, patch.u2)));
+            const pu2 = Math.max(0, Math.min(1, Math.max(patch.u1, patch.u2)));
+            if (pu2 - pu1 < 0.01) continue;
+            const py1 = baseMin + Math.max(0, Math.min(1, patch.v1 ?? 0)) * shaftH;
+            const py2 = baseMin + Math.max(0, Math.min(1, patch.v2 ?? 1)) * shaftH;
+            const isBrickCoat = patch.finish === 'brick';
+            const coatD = isBrickCoat ? 0.014 : 0.024;
+            const pLen = Math.max(0.04, (pu2 - pu1) * len);
+            const pCx = -len / 2 + ((pu1 + pu2) / 2) * len;
+            const sideSign = patch.side === 'back' ? -1 : 1;
+            const pHex = /^#[0-9a-fA-F]{6}$/.test(patch.color)
+              ? patch.color
+              : isBrickCoat
+                ? '#B46248'
+                : '#F4EFE6';
+            for (const b of bands) {
+              const cy0 = Math.max(py1, b.y0);
+              const cy1 = Math.min(py2, b.y1);
+              if (cy1 - cy0 < 0.04) continue;
+              const segMat = isBrickCoat
+                ? this.makeBrickMaterial(pHex, Math.max(0.25, pLen / 1.12), Math.max(0.2, (cy1 - cy0) / 1.36))
+                : this.makePlasterMaterial(pHex, Math.max(0.35, pLen));
+              const coat = new THREE.Mesh(new THREE.BoxGeometry(pLen, cy1 - cy0, coatD), segMat);
+              coat.position.set(pCx, (cy0 + cy1) / 2, sideSign * (thick / 2 + coatD / 2 - 0.003));
+              coat.receiveShadow = true;
+              group.add(coat);
+            }
+          }
+        }
 
         if (!ghost) {
           const cap = new THREE.Mesh(
-            new THREE.BoxGeometry(len + 0.04, 0.09, thick + 0.06),
-            new THREE.MeshStandardMaterial({ color: '#403831', roughness: 0.5 }),
+            new THREE.BoxGeometry(len + 0.04, isBrickBase ? 0.095 : 0.09, thick + (isBrickBase ? 0.075 : 0.06)),
+            new THREE.MeshStandardMaterial({
+              color: isBrickBase ? '#CFC7BA' : '#403831',
+              roughness: isBrickBase ? 0.78 : 0.5,
+            }),
           );
-          cap.position.y = h + 0.04;
+          cap.position.y = h + (isBrickBase ? 0.044 : 0.04);
           group.add(cap);
 
-          // Rolled linen sun-blind valance tucked neatly above window glass
-          const blindRoll = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.055, 0.055, len - 0.08, 12),
-            new THREE.MeshStandardMaterial({ color: '#F5EFE3', roughness: 0.85 }),
-          );
-          blindRoll.rotation.z = Math.PI / 2;
-          blindRoll.position.set(0, headY - 0.08, thick * 0.42);
-          group.add(blindRoll);
+          // Decorative linen blind & potted succulent on preset classroom windows (not user free-size windows)
+          if (!isUserWindow && len >= 0.9 && openH >= 0.85) {
+            const blindRoll = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.055, 0.055, len - 0.08, 12),
+              new THREE.MeshStandardMaterial({ color: '#F5EFE3', roughness: 0.85 }),
+            );
+            blindRoll.rotation.z = Math.PI / 2;
+            blindRoll.position.set(0, headY - 0.08, thick * 0.42);
+            group.add(blindRoll);
 
-          // Tiny sunlit ceramic potted succulent sitting on the inner windowsill!
-          const potX = len * 0.28 * (wall.id.endsWith('1') ? 1 : -1);
-          const potZ = thick * 0.42;
-          const pot = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.075, 0.055, 0.11, 14),
-            new THREE.MeshStandardMaterial({ color: '#C97B5A', roughness: 0.72 }),
-          );
-          pot.position.set(potX, sillY + 0.135, potZ);
-          pot.castShadow = true;
-          group.add(pot);
-          const succMat = new THREE.MeshStandardMaterial({ color: '#588B59', roughness: 0.65 });
-          for (let s = 0; s < 5; s++) {
-            const sa = (s * Math.PI * 2) / 5;
-            const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.042, 8, 8), succMat);
-            leaf.scale.set(1.2, 0.65, 0.7);
-            leaf.position.set(potX + Math.cos(sa) * 0.04, sillY + 0.205, potZ + Math.sin(sa) * 0.04);
-            leaf.rotation.y = -sa;
-            group.add(leaf);
+            const potX = len * 0.28 * (wall.id.endsWith('1') ? 1 : -1);
+            const potZ = thick * 0.42;
+            const pot = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.075, 0.055, 0.11, 14),
+              new THREE.MeshStandardMaterial({ color: '#C97B5A', roughness: 0.72 }),
+            );
+            pot.position.set(potX, sillY + 0.125, potZ);
+            pot.castShadow = true;
+            group.add(pot);
+            const succMat = new THREE.MeshStandardMaterial({ color: '#588B59', roughness: 0.65 });
+            for (let s = 0; s < 5; s++) {
+              const sa = (s * Math.PI * 2) / 5;
+              const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.042, 8, 8), succMat);
+              leaf.scale.set(1.2, 0.65, 0.7);
+              leaf.position.set(potX + Math.cos(sa) * 0.04, sillY + 0.195, potZ + Math.sin(sa) * 0.04);
+              leaf.rotation.y = -sa;
+              group.add(leaf);
+            }
           }
         }
       }
@@ -2317,39 +2419,56 @@ export class World3DEngine {
         envMapIntensity: 1.45,
         depthWrite: false,
       });
-      const pane = new THREE.Mesh(new THREE.BoxGeometry(len, paneH, thick * 0.36), glassMat);
+      const pane = new THREE.Mesh(
+        new THREE.BoxGeometry(Math.max(0.08, len - 0.06), paneH, Math.min(0.06, thick * 0.28)),
+        glassMat,
+      );
       pane.position.y = (sillY + headY) / 2;
       group.add(pane);
 
+      const isLightFrame = isLightHex(customFrameHex);
       const frameMat = new THREE.MeshStandardMaterial({
-        color: isFramedWindow ? '#47433E' : '#343230',
-        roughness: 0.35,
-        metalness: 0.5,
+        color: customFrameHex,
+        roughness: isLightFrame ? 0.28 : 0.35,
+        metalness: isLightFrame ? 0.12 : 0.48,
         transparent: ghost,
         opacity: ghost ? 0.6 : 1,
       });
-      const topBar = new THREE.Mesh(new THREE.BoxGeometry(len + 0.04, 0.08, thick * 0.78), frameMat);
-      topBar.position.y = headY - 0.03;
+      const frameDepth = isFramedWindow ? Math.min(thick * 0.76, 0.22) : thick * 0.78;
+      const barH = Math.min(0.068, openH * 0.16);
+      const topBar = new THREE.Mesh(new THREE.BoxGeometry(len + 0.02, barH, frameDepth), frameMat);
+      topBar.position.y = headY - barH / 2;
       group.add(topBar);
-      const botBar = new THREE.Mesh(new THREE.BoxGeometry(len + 0.04, 0.08, thick * 0.78), frameMat);
-      botBar.position.y = sillY + (isFramedWindow ? 0.09 : 0.04);
+      const botBar = new THREE.Mesh(new THREE.BoxGeometry(len + 0.02, barH, frameDepth), frameMat);
+      botBar.position.y = sillY + (isFramedWindow ? 0.062 + barH * 0.2 : barH / 2);
       group.add(botBar);
 
-      if (isFramedWindow) {
-        // Horizontal transom mullion across upper third of classroom window
-        const trans = new THREE.Mesh(new THREE.BoxGeometry(len, 0.05, thick * 0.58), frameMat);
-        trans.position.y = sillY + paneH * 0.72;
+      if (isFramedWindow && openH >= 1.15) {
+        // Horizontal transom mullion across upper third of taller windows
+        const trans = new THREE.Mesh(
+          new THREE.BoxGeometry(len - 0.04, 0.042, frameDepth * 0.72),
+          frameMat,
+        );
+        trans.position.y = sillY + openH * 0.73;
         group.add(trans);
       }
 
-      // Vertical mullions
+      // Vertical outer jambs + intermediate mullions scaled naturally to exact drawn window width
       const postCount = isFramedWindow
-        ? Math.max(3, Math.round(len / (this.isCompactScale ? 0.5 : 1.7)) + 1)
+        ? isUserWindow
+          ? len < 0.85
+            ? 2
+            : Math.max(3, Math.round(len / 0.92) + 1)
+          : Math.max(3, Math.round(len / (this.isCompactScale ? 0.5 : 1.7)) + 1)
         : Math.max(2, Math.round(len / 2.2) + 1);
+      const postW = this.isCompactScale ? 0.034 : 0.056;
       for (let i = 0; i < postCount; i++) {
-        const px = -len / 2 + (i * len) / (postCount - 1);
+        const isEdge = i === 0 || i === postCount - 1;
+        const px = isEdge
+          ? (i === 0 ? -len / 2 + postW / 2 : len / 2 - postW / 2)
+          : -len / 2 + (i * len) / (postCount - 1);
         const post = new THREE.Mesh(
-          new THREE.BoxGeometry(this.isCompactScale ? 0.036 : 0.07, headY - sillY, thick * 0.82),
+          new THREE.BoxGeometry(isEdge ? postW * 1.1 : postW * 0.78, openH, isEdge ? frameDepth : frameDepth * 0.76),
           frameMat,
         );
         post.position.set(px, (sillY + headY) / 2, 0);
@@ -5180,69 +5299,168 @@ export class World3DEngine {
       }
 
       case 'teacher_desk': {
-        const wood = this.makeWoodMaterial(item.color ?? '#9C714A', ghost, 0.44);
-        const darkWood = this.makeWoodMaterial('#6B4A2E', ghost, 0.54);
-        const brass = std('#D4B06A', 0.24, 0.84);
-        const deskY = 0.76;
-        const topThick = 0.072;
-        const apronH = deskY - topThick - 0.08;
+        // Slim sculpted architectural honed-stone semi-round teacher desk (میز معلم نیم‌گرد سنگی!)
+        const rawHex = item.color ?? '#CEC8BD';
+        const stoneHex = rawHex.toUpperCase() === '#9C714A' ? '#CEC8BD' : rawHex;
+        const baseCol = new THREE.Color(stoneHex);
+        const bodyHex = '#' + baseCol.clone().lerp(new THREE.Color('#6A655D'), 0.22).getHexString();
+        const darkHex = '#' + baseCol.clone().lerp(new THREE.Color('#34312C'), 0.56).getHexString();
+        const seamHex = '#' + baseCol.clone().lerp(new THREE.Color('#2E2B27'), 0.42).getHexString();
+        const topStone = this.makeStoneMaterial(stoneHex, ghost, 0.34);
+        const bodyStone = this.makeStoneMaterial(bodyHex, ghost, 0.62);
+        const darkGranite = this.makeStoneMaterial(darkHex, ghost, 0.52);
+        const seamMat = std(seamHex, 0.85, 0.04);
+        const bronze = std('#B99F6E', 0.28, 0.76);
 
-        // Beveled walnut main top + smooth curved D-front conference bow facing students (+Z)
-        const top = new THREE.Mesh(new RoundedBoxGeometry(w, topThick, h * 0.78, 3, 0.018), wood);
-        top.position.set(0, deskY, -h * 0.11);
-        top.castShadow = !ghost;
-        top.receiveShadow = !ghost;
-        group.add(top);
+        // Balanced compact footprint (even legacy wider saved items stay trim relative to depth!)
+        const dw = Math.max(0.55, w);
+        const dd = Math.max(0.32, h);
+        const deskY = 0.75;
+        const topThick = 0.068;
+        const plinthH = 0.055;
+        const apronH = deskY - topThick * 0.5 - plinthH;
+        const rectD = dd * 0.62;
+        const bowDepth = Math.min(dd * 0.38, dw * 0.32);
+        const bowScaleZ = Math.max(0.16, bowDepth / (dw / 2));
+        const bowZ = -dd * 0.5 + rectD;
 
-        const bow = new THREE.Mesh(
-          new THREE.CylinderGeometry(w / 2, w / 2, topThick, 32, 1, false, -Math.PI / 2, Math.PI),
-          wood,
+        // 1. Honed beveled stone slab top (rectangular back + graceful compact semi-round bow toward +Z)
+        const topRect = new THREE.Mesh(
+          new RoundedBoxGeometry(dw, topThick, rectD, 3, 0.014),
+          topStone,
         );
-        bow.scale.set(1, 1, Math.max(0.28, (h * 0.42) / (w / 2)));
-        bow.position.set(0, deskY, h * 0.24);
-        bow.castShadow = !ghost;
-        bow.receiveShadow = !ghost;
-        group.add(bow);
+        topRect.position.set(0, deskY, -dd * 0.5 + rectD * 0.5);
+        topRect.castShadow = !ghost;
+        topRect.receiveShadow = !ghost;
+        group.add(topRect);
 
-        // Curved front modesty apron with subtle decorative brass trim line
-        const frontArc = new THREE.Mesh(
+        const topBow = new THREE.Mesh(
+          new THREE.CylinderGeometry(dw / 2, dw / 2, topThick, 32, 1, false, -Math.PI / 2, Math.PI),
+          topStone,
+        );
+        topBow.scale.set(1, 1, bowScaleZ);
+        topBow.position.set(0, deskY, bowZ);
+        topBow.castShadow = !ghost;
+        topBow.receiveShadow = !ghost;
+        group.add(topBow);
+
+        // Subtle dark-granite under-lip reveal tucked right below the cantilevered stone slab
+        const lipRect = new THREE.Mesh(
+          new THREE.BoxGeometry(Math.max(0.1, dw - 0.04), 0.018, Math.max(0.06, rectD - 0.03)),
+          darkGranite,
+        );
+        lipRect.position.set(0, deskY - topThick * 0.5 - 0.008, -dd * 0.5 + rectD * 0.5);
+        group.add(lipRect);
+
+        const lipBow = new THREE.Mesh(
           new THREE.CylinderGeometry(
-            Math.max(0.08, w / 2 - 0.05),
-            Math.max(0.08, w / 2 - 0.05),
-            apronH,
-            32,
+            Math.max(0.08, dw / 2 - 0.02),
+            Math.max(0.08, dw / 2 - 0.02),
+            0.018,
+            28,
             1,
             false,
             -Math.PI / 2,
             Math.PI,
           ),
-          darkWood,
+          darkGranite,
         );
-        frontArc.scale.set(1, 1, Math.max(0.22, (h * 0.34) / (w / 2)));
-        frontArc.position.set(0, apronH / 2 + 0.08, h * 0.22);
+        lipBow.scale.set(1, 1, bowScaleZ * 0.96);
+        lipBow.position.set(0, deskY - topThick * 0.5 - 0.008, bowZ);
+        group.add(lipBow);
+
+        // 2. Monolithic curved stone front modesty apron + recessed dark granite kickplate plinth
+        const arcR = Math.max(0.08, dw / 2 - 0.045);
+        const frontArc = new THREE.Mesh(
+          new THREE.CylinderGeometry(arcR, arcR, apronH, 32, 1, false, -Math.PI / 2, Math.PI),
+          bodyStone,
+        );
+        frontArc.scale.set(1, 1, Math.max(0.14, bowScaleZ * 0.88));
+        frontArc.position.set(0, plinthH + apronH / 2, bowZ - 0.015);
         frontArc.castShadow = !ghost;
         frontArc.receiveShadow = !ghost;
         group.add(frontArc);
 
-        // Side drawer pedestals with crisp framed drawer fronts & brass pulls
-        const pedW = Math.min(0.56, w * 0.24);
-        const pedH = deskY - topThick * 0.5;
-        for (const sx of [-w / 2 + pedW * 0.54, w / 2 - pedW * 0.54]) {
-          const ped = new THREE.Mesh(new RoundedBoxGeometry(pedW, pedH, h * 0.68, 2, 0.012), wood);
-          ped.position.set(sx, pedH / 2, -h * 0.1);
+        const plinthArc = new THREE.Mesh(
+          new THREE.CylinderGeometry(
+            Math.max(0.06, arcR - 0.025),
+            Math.max(0.06, arcR - 0.025),
+            plinthH,
+            28,
+            1,
+            false,
+            -Math.PI / 2,
+            Math.PI,
+          ),
+          darkGranite,
+        );
+        plinthArc.scale.set(1, 1, Math.max(0.12, bowScaleZ * 0.84));
+        plinthArc.position.set(0, plinthH / 2, bowZ - 0.02);
+        group.add(plinthArc);
+
+        if (!ghost) {
+          // Architectural vertical carved stone panel ribs along the curved front bow + horizontal bronze accent strip
+          const ribCount = Math.max(5, Math.min(11, Math.round(dw * 5.2)));
+          for (let r = 0; r < ribCount; r++) {
+            const ang = -Math.PI * 0.42 + (r / Math.max(1, ribCount - 1)) * (Math.PI * 0.84);
+            const rx = Math.sin(ang) * (arcR + 0.004);
+            const rz = bowZ - 0.015 + Math.cos(ang) * arcR * Math.max(0.14, bowScaleZ * 0.88);
+            const seam = new THREE.Mesh(new THREE.BoxGeometry(0.012, apronH - 0.04, 0.014), seamMat);
+            seam.position.set(rx, plinthH + apronH / 2, rz);
+            seam.rotation.y = ang;
+            group.add(seam);
+          }
+          const bronzeArc = new THREE.Mesh(
+            new THREE.CylinderGeometry(
+              arcR + 0.005,
+              arcR + 0.005,
+              0.016,
+              32,
+              1,
+              true,
+              -Math.PI / 2,
+              Math.PI,
+            ),
+            bronze,
+          );
+          bronzeArc.scale.set(1, 1, Math.max(0.14, bowScaleZ * 0.88));
+          bronzeArc.position.set(0, plinthH + 0.055, bowZ - 0.015);
+          group.add(bronzeArc);
+        }
+
+        // 3. Twin carved stone side pedestal piers with dark granite drawer fronts facing teacher (-Z)
+        const pedW = Math.min(0.36, dw * 0.22);
+        const pedD = Math.max(0.18, rectD * 0.9);
+        const pedH = deskY - topThick * 0.5 - plinthH;
+        for (const side of [-1, 1] as const) {
+          const sx = side * (dw / 2 - pedW * 0.5 - 0.025);
+          const sz = -dd * 0.5 + pedD * 0.5 + 0.02;
+          const pedPlinth = new THREE.Mesh(
+            new THREE.BoxGeometry(pedW - 0.02, plinthH, pedD - 0.02),
+            darkGranite,
+          );
+          pedPlinth.position.set(sx, plinthH / 2, sz);
+          const ped = new THREE.Mesh(
+            new RoundedBoxGeometry(pedW, pedH, pedD, 2, 0.008),
+            bodyStone,
+          );
+          ped.position.set(sx, plinthH + pedH / 2, sz);
           ped.castShadow = !ghost;
           ped.receiveShadow = !ghost;
-          group.add(ped);
-          if (!ghost) {
+          group.add(pedPlinth, ped);
+          if (!ghost && pedW >= 0.14) {
             for (let dr = 0; dr < 3; dr++) {
-              const dy = 0.17 + dr * 0.19;
+              const dy = plinthH + 0.12 + dr * (pedH * 0.31);
               const front = new THREE.Mesh(
-                new RoundedBoxGeometry(pedW * 0.86, 0.155, 0.022, 2, 0.005),
-                darkWood,
+                new RoundedBoxGeometry(pedW * 0.84, pedH * 0.24, 0.018, 2, 0.004),
+                darkGranite,
               );
-              front.position.set(sx, dy, -h * 0.44 - 0.008);
-              const pull = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.016, 0.025), brass);
-              pull.position.set(sx, dy, -h * 0.44 - 0.024);
+              front.position.set(sx, dy, sz - pedD * 0.5 - 0.006);
+              const pull = new THREE.Mesh(
+                new THREE.BoxGeometry(Math.min(0.09, pedW * 0.38), 0.013, 0.02),
+                bronze,
+              );
+              pull.position.set(sx, dy, sz - pedD * 0.5 - 0.018);
               group.add(front, pull);
             }
           }
@@ -5250,53 +5468,68 @@ export class World3DEngine {
 
         if (!ghost) {
           const surfY = deskY + topThick / 2;
-          // Dark leather writing blotter mat in center
+          const ps = Math.max(0.45, Math.min(0.88, Math.min(dw / 1.75, dd / 0.85)));
+
+          // Slim dark-slate leather desk blotter pad in center
           const matPad = new THREE.Mesh(
-            new RoundedBoxGeometry(Math.min(1.15, w * 0.44), 0.008, Math.min(0.62, h * 0.5), 2, 0.004),
-            std('#2E3238', 0.62, 0.05),
+            new RoundedBoxGeometry(dw * 0.36, 0.006, dd * 0.42, 2, 0.003),
+            std('#2B2E33', 0.62, 0.05),
           );
-          matPad.position.set(-w * 0.04, surfY + 0.004, -h * 0.04);
+          matPad.position.set(-dw * 0.02, surfY + 0.003, -dd * 0.08);
           group.add(matPad);
 
-          // Detailed textured classroom globe with brass tilted meridian arc
-          const gr = 0.19;
-          const gx = w * 0.34;
-          const gz = h * 0.14;
-          const globeBase = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.135, 0.032, 20), darkWood);
-          globeBase.position.set(gx, surfY + 0.016, gz);
-          const globeStem = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.02, 0.12, 12), brass);
-          globeStem.position.set(gx, surfY + 0.08, gz);
-          const arc = new THREE.Mesh(
-            new THREE.TorusGeometry(gr + 0.028, 0.011, 8, 28, Math.PI * 1.1),
-            brass,
+          // Compact classroom globe on right wing (+X)
+          const gr = 0.135 * ps;
+          const gx = dw * 0.34;
+          const gz = dd * 0.06;
+          const globeBase = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.075 * ps, 0.095 * ps, 0.024 * ps, 18),
+            darkGranite,
           );
-          arc.position.set(gx, surfY + 0.14 + gr, gz);
+          globeBase.position.set(gx, surfY + 0.012 * ps, gz);
+          const globeStem = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.012 * ps, 0.015 * ps, 0.085 * ps, 10),
+            bronze,
+          );
+          globeStem.position.set(gx, surfY + 0.055 * ps, gz);
+          const arc = new THREE.Mesh(
+            new THREE.TorusGeometry(gr + 0.02 * ps, 0.008 * ps, 8, 24, Math.PI * 1.1),
+            bronze,
+          );
+          arc.position.set(gx, surfY + 0.095 * ps + gr, gz);
           arc.rotation.z = -Math.PI / 2 - 0.36;
           const globe = new THREE.Mesh(
-            new THREE.SphereGeometry(gr, 28, 20),
+            new THREE.SphereGeometry(gr, 24, 18),
             new THREE.MeshStandardMaterial({
               map: this.getGlobeTex(),
               roughness: 0.34,
               metalness: 0.04,
             }),
           );
-          globe.position.set(gx, surfY + 0.14 + gr, gz);
+          globe.position.set(gx, surfY + 0.095 * ps + gr, gz);
           globe.rotation.z = 0.38;
           globe.rotation.y = 0.8;
           globe.castShadow = true;
           group.add(globeBase, globeStem, arc, globe);
 
-          // Brushed aluminum laptop with softly glowing display facing teacher (-Z)
-          const lapW = 0.46;
-          const lapD = 0.32;
+          // Proportionally scaled brushed-aluminum laptop facing teacher (-Z)
+          const lapW = 0.36 * ps;
+          const lapD = 0.25 * ps;
           const alu = std('#C8CDD2', 0.25, 0.78);
-          const laptopBase = new THREE.Mesh(new RoundedBoxGeometry(lapW, 0.016, lapD, 2, 0.005), alu);
-          laptopBase.position.set(-w * 0.04, surfY + 0.016, -h * 0.05);
-          const kb = new THREE.Mesh(new THREE.BoxGeometry(lapW * 0.84, 0.004, lapD * 0.48), std('#2A2D32', 0.7));
-          kb.position.set(-w * 0.04, surfY + 0.025, -h * 0.02);
-          const lidH = 0.29;
-          const laptopLid = new THREE.Mesh(new RoundedBoxGeometry(lapW, lidH, 0.014, 2, 0.004), alu);
-          laptopLid.position.set(-w * 0.04, surfY + 0.02 + lidH * 0.47, -h * 0.05 + lapD * 0.54);
+          const laptopBase = new THREE.Mesh(new RoundedBoxGeometry(lapW, 0.013 * ps, lapD, 2, 0.004), alu);
+          laptopBase.position.set(-dw * 0.02, surfY + 0.012 * ps, -dd * 0.08);
+          const kb = new THREE.Mesh(
+            new THREE.BoxGeometry(lapW * 0.84, 0.003, lapD * 0.48),
+            std('#2A2D32', 0.7),
+          );
+          kb.position.set(-dw * 0.02, surfY + 0.019 * ps, -dd * 0.06);
+          const lidH = 0.23 * ps;
+          const laptopLid = new THREE.Mesh(new RoundedBoxGeometry(lapW, lidH, 0.011 * ps, 2, 0.003), alu);
+          laptopLid.position.set(
+            -dw * 0.02,
+            surfY + 0.015 * ps + lidH * 0.47,
+            -dd * 0.08 + lapD * 0.52,
+          );
           laptopLid.rotation.x = -0.26;
           const screen = new THREE.Mesh(
             new THREE.PlaneGeometry(lapW * 0.9, lidH * 0.84),
@@ -5308,72 +5541,51 @@ export class World3DEngine {
             }),
           );
           screen.rotation.y = Math.PI;
-          screen.position.z = -0.008;
+          screen.position.z = -0.007 * ps;
           laptopLid.add(screen);
           group.add(laptopBase, kb, laptopLid);
 
-          // Warm ceramic coffee mug + pen cup holder
+          // Compact mug + pen cup + notebook stack
           const mug = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.044, 0.04, 0.095, 16),
+            new THREE.CylinderGeometry(0.036 * ps, 0.032 * ps, 0.08 * ps, 14),
             std('#F4EDE2', 0.22, 0.04),
           );
-          mug.position.set(w * 0.17, surfY + 0.048, -h * 0.14);
-          mug.castShadow = true;
-          const coffee = new THREE.Mesh(new THREE.CircleGeometry(0.036, 14), std('#4B2E1E', 0.15));
-          coffee.rotation.x = -Math.PI / 2;
-          coffee.position.set(mug.position.x, surfY + 0.088, mug.position.z);
-          const penCup = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.04, 0.11, 14), std('#3D5A73', 0.38));
-          penCup.position.set(-w * 0.24, surfY + 0.055, h * 0.16);
-          for (let p = 0; p < 3; p++) {
-            const st = new THREE.Mesh(
-              new THREE.CylinderGeometry(0.006, 0.006, 0.15, 6),
-              std(['#D97757', '#E8B948', '#2E7D6B'][p], 0.4),
-            );
-            st.position.set(penCup.position.x + (p - 1) * 0.014, surfY + 0.105, penCup.position.z);
-            st.rotation.z = (p - 1) * 0.16;
-            group.add(st);
-          }
-          group.add(mug, coffee, penCup);
+          mug.position.set(dw * 0.18, surfY + 0.04 * ps, -dd * 0.14);
+          group.add(mug);
 
-          // Neatly stacked graded notebooks
-          const bW = 0.32;
-          const bD = 0.24;
-          const bk1 = new THREE.Mesh(new RoundedBoxGeometry(bW, 0.034, bD, 2, 0.006), std('#D97757', 0.72));
-          bk1.position.set(-w * 0.34, surfY + 0.017, -h * 0.02);
-          bk1.castShadow = true;
-          const bk2 = new THREE.Mesh(new RoundedBoxGeometry(bW * 0.94, 0.028, bD * 0.94, 2, 0.005), std('#4A7C59', 0.72));
-          bk2.position.set(-w * 0.33, surfY + 0.048, -h * 0.03);
-          bk2.rotation.y = 0.16;
-          bk2.castShadow = true;
-          const bk3 = new THREE.Mesh(new RoundedBoxGeometry(bW * 0.88, 0.024, bD * 0.88, 2, 0.005), std('#3B6E8C', 0.72));
-          bk3.position.set(-w * 0.34, surfY + 0.074, -h * 0.02);
-          bk3.rotation.y = -0.1;
-          group.add(bk1, bk2, bk3);
+          const bW = 0.24 * ps;
+          const bD = 0.18 * ps;
+          const bk1 = new THREE.Mesh(new RoundedBoxGeometry(bW, 0.026 * ps, bD, 2, 0.005), std('#3B6E8C', 0.72));
+          bk1.position.set(-dw * 0.32, surfY + 0.013 * ps, -dd * 0.06);
+          const bk2 = new THREE.Mesh(new RoundedBoxGeometry(bW * 0.92, 0.022 * ps, bD * 0.92, 2, 0.004), std('#D97757', 0.72));
+          bk2.position.set(-dw * 0.31, surfY + 0.037 * ps, -dd * 0.07);
+          bk2.rotation.y = 0.14;
+          group.add(bk1, bk2);
 
-          // Architect brass desk lamp on left corner (glows warmly at sunset/night)
-          const lx = -w * 0.37;
-          const lz = h * 0.2;
-          const lampBase = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 0.024, 16), brass);
-          lampBase.position.set(lx, surfY + 0.012, lz);
-          const lampArm = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.34, 8), brass);
-          lampArm.position.set(lx + 0.02, surfY + 0.18, lz - 0.02);
+          // Sleek bronze desk lamp on left edge
+          const lx = -dw * 0.35;
+          const lz = dd * 0.14;
+          const lampBase = new THREE.Mesh(new THREE.CylinderGeometry(0.058 * ps, 0.066 * ps, 0.018 * ps, 14), bronze);
+          lampBase.position.set(lx, surfY + 0.009 * ps, lz);
+          const lampArm = new THREE.Mesh(new THREE.CylinderGeometry(0.009 * ps, 0.011 * ps, 0.26 * ps, 8), bronze);
+          lampArm.position.set(lx + 0.015 * ps, surfY + 0.14 * ps, lz - 0.015 * ps);
           lampArm.rotation.z = -0.18;
           const shade = new THREE.Mesh(
-            new THREE.ConeGeometry(0.11, 0.12, 18, 1, true),
+            new THREE.ConeGeometry(0.082 * ps, 0.092 * ps, 16, 1, true),
             std('#2E4A3E', 0.32, 0.35),
           );
-          shade.position.set(lx + 0.08, surfY + 0.34, lz - 0.04);
+          shade.position.set(lx + 0.06 * ps, surfY + 0.26 * ps, lz - 0.03 * ps);
           shade.rotation.z = -0.32;
           shade.material.side = THREE.DoubleSide;
           const bulb = new THREE.Mesh(
-            new THREE.SphereGeometry(0.032, 10, 10),
+            new THREE.SphereGeometry(0.024 * ps, 10, 10),
             new THREE.MeshStandardMaterial({
               color: '#FFF9E8',
               emissive: '#FFD98E',
               emissiveIntensity: mood === 'day' ? 0.3 : 1.6,
             }),
           );
-          bulb.position.set(lx + 0.08, surfY + 0.31, lz - 0.04);
+          bulb.position.set(lx + 0.06 * ps, surfY + 0.238 * ps, lz - 0.03 * ps);
           group.add(lampBase, lampArm, shade, bulb);
         }
         break;
@@ -5476,6 +5688,144 @@ export class World3DEngine {
             );
             dial.position.set(clockX, clockY, thick / 2 + 0.045);
             group.add(rim, dial);
+          }
+        }
+        break;
+      }
+
+      case 'free_whiteboard': {
+        // True-to-size magnetic porcelain dry-erase whiteboard (وایت‌برد آزاد با ابعاد دلخواه!)
+        const boardColor = item.color ?? '#F7F9FB';
+        const aluHex = item.accent ?? '#C2C8CE';
+        const bw = Math.max(0.32, w);
+        const bh =
+          typeof item.heightM === 'number' && Number.isFinite(item.heightM)
+            ? Math.max(0.28, Math.min(4.2, item.heightM))
+            : 1.2;
+        const bottomY =
+          typeof item.mountY === 'number' && Number.isFinite(item.mountY)
+            ? Math.max(0.08, Math.min(4.5, item.mountY))
+            : 0.95;
+        const centerY = bottomY + bh / 2;
+        const railW = Math.min(0.038, Math.min(bw, bh) * 0.09);
+        const panelD = 0.028;
+        const innerW = Math.max(0.18, bw - railW * 2);
+        const innerH = Math.max(0.18, bh - railW * 2);
+        const zBase = 0;
+
+        const aluMat = std(aluHex, 0.28, 0.72);
+        const cornerCapMat = std('#4A5158', 0.55, 0.14);
+        const backMat = std('#B6BCC2', 0.68, 0.38);
+
+        // Galvanized rear backing core
+        const backing = new THREE.Mesh(
+          new THREE.BoxGeometry(bw - 0.008, bh - 0.008, panelD),
+          backMat,
+        );
+        backing.position.set(0, centerY, zBase);
+        backing.castShadow = !ghost;
+        backing.receiveShadow = !ghost;
+        group.add(backing);
+
+        // Anodized brushed aluminum perimeter frame rails (top, bottom, left, right)
+        const topRail = new THREE.Mesh(new THREE.BoxGeometry(bw - railW, railW, panelD + 0.012), aluMat);
+        topRail.position.set(0, centerY + bh / 2 - railW / 2, zBase + 0.004);
+        const botRail = new THREE.Mesh(new THREE.BoxGeometry(bw - railW, railW, panelD + 0.012), aluMat);
+        botRail.position.set(0, centerY - bh / 2 + railW / 2, zBase + 0.004);
+        const leftRail = new THREE.Mesh(new THREE.BoxGeometry(railW, bh - railW, panelD + 0.012), aluMat);
+        leftRail.position.set(-bw / 2 + railW / 2, centerY, zBase + 0.004);
+        const rightRail = new THREE.Mesh(new THREE.BoxGeometry(railW, bh - railW, panelD + 0.012), aluMat);
+        rightRail.position.set(bw / 2 - railW / 2, centerY, zBase + 0.004);
+        group.add(topRail, botRail, leftRail, rightRail);
+
+        // 4 signature rounded dark ABS corner protectors
+        for (const sx of [-1, 1] as const) {
+          for (const sy of [-1, 1] as const) {
+            const cap = new THREE.Mesh(
+              new RoundedBoxGeometry(railW * 1.28, railW * 1.28, panelD + 0.018, 2, railW * 0.24),
+              cornerCapMat,
+            );
+            cap.position.set(
+              sx * (bw / 2 - railW * 0.56),
+              centerY + sy * (bh / 2 - railW * 0.56),
+              zBase + 0.005,
+            );
+            group.add(cap);
+          }
+        }
+
+        // Clean glossy porcelain magnetic dry-erase surface (+Z faces room)
+        const isLight = isLightHex(boardColor);
+        const isDarkChalk = boardColor.toUpperCase() === '#264E3B';
+        const faceMat = isDarkChalk
+          ? new THREE.MeshStandardMaterial({
+              color: boardColor,
+              roughness: 0.86,
+              metalness: 0.02,
+              transparent: ghost,
+              opacity: ghost ? 0.65 : 1,
+            })
+          : new THREE.MeshPhysicalMaterial({
+              color: boardColor,
+              roughness: isLight ? 0.11 : 0.14,
+              metalness: 0.03,
+              clearcoat: ghost ? 0 : 0.78,
+              clearcoatRoughness: 0.08,
+              reflectivity: 0.8,
+              envMapIntensity: 1.1,
+              transparent: ghost,
+              opacity: ghost ? 0.68 : 1,
+            });
+        const frontFace = new THREE.Mesh(new THREE.PlaneGeometry(innerW, innerH), faceMat);
+        frontFace.position.set(0, centerY, zBase + panelD / 2 + 0.003);
+        frontFace.receiveShadow = !ghost;
+        group.add(frontFace);
+
+        // Slim snap-on aluminum marker pen tray along lower edge
+        const trayW = Math.min(bw - railW * 2, Math.max(0.28, bw * 0.62));
+        const trayD = 0.068;
+        const tray = new THREE.Mesh(
+          new RoundedBoxGeometry(trayW, 0.016, trayD, 2, 0.004),
+          aluMat,
+        );
+        tray.position.set(0, bottomY + 0.01, zBase + panelD / 2 + trayD / 2);
+        const trayLip = new THREE.Mesh(new THREE.BoxGeometry(trayW, 0.018, 0.008), aluMat);
+        trayLip.position.set(0, bottomY + 0.019, zBase + panelD / 2 + trayD - 0.003);
+        group.add(tray, trayLip);
+
+        if (!ghost && trayW >= 0.34) {
+          // Magnetic blue & black felt whiteboard eraser
+          const erTop = new THREE.Mesh(
+            new RoundedBoxGeometry(0.115, 0.022, 0.044, 2, 0.006),
+            std('#1D5CA8', 0.38),
+          );
+          erTop.position.set(-trayW * 0.28, bottomY + 0.034, zBase + panelD / 2 + trayD * 0.5);
+          const erPad = new THREE.Mesh(
+            new THREE.BoxGeometry(0.112, 0.014, 0.042),
+            std('#25282C', 0.95),
+          );
+          erPad.position.set(-trayW * 0.28, bottomY + 0.022, zBase + panelD / 2 + trayD * 0.5);
+          group.add(erTop, erPad);
+
+          // 4 dry-erase markers (blue, black, red, green) with white barrels & colored caps
+          const markerCaps = ['#1D4ED8', '#1F2937', '#DC2626', '#15803D'];
+          const count = trayW >= 0.72 ? 4 : 2;
+          for (let m = 0; m < count; m++) {
+            const mx = trayW * 0.04 + m * 0.135;
+            if (mx + 0.06 > trayW * 0.46) break;
+            const barrel = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.009, 0.009, 0.085, 8),
+              std('#F8FAFC', 0.25),
+            );
+            barrel.rotation.z = Math.PI / 2;
+            barrel.position.set(mx, bottomY + 0.026, zBase + panelD / 2 + trayD * 0.52);
+            const mCap = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.01, 0.0095, 0.032, 8),
+              std(markerCaps[m], 0.32),
+            );
+            mCap.rotation.z = Math.PI / 2;
+            mCap.position.set(mx + 0.048, bottomY + 0.026, zBase + panelD / 2 + trayD * 0.52);
+            group.add(barrel, mCap);
           }
         }
         break;
@@ -6225,6 +6575,192 @@ export class World3DEngine {
         const pane = new THREE.Mesh(new THREE.BoxGeometry(ww - 0.16, winH - 0.06, 0.04), glassMat);
         pane.position.set(0, sillY + winH / 2, 0);
         group.add(knee, sill, header, lj, rj, mul, pane);
+        break;
+      }
+
+      case 'wall_window': {
+        // Translucent live drag/hover preview for wall-only free-size framed glass window!
+        const ww = Math.max(0.32, w);
+        const wh =
+          typeof item.heightM === 'number' && Number.isFinite(item.heightM)
+            ? Math.max(0.28, Math.min(5.0, item.heightM))
+            : 1.45;
+        const sillY =
+          typeof item.mountY === 'number' && Number.isFinite(item.mountY)
+            ? Math.max(0.12, Math.min(4.8, item.mountY))
+            : 0.86;
+        const depth = Math.max(0.28, h + 0.09);
+        const frameMat = new THREE.MeshStandardMaterial({
+          color: item.color ?? '#F3EFE7',
+          roughness: 0.32,
+          metalness: 0.25,
+          transparent: true,
+          opacity: 0.9,
+        });
+        const glassMat = new THREE.MeshBasicMaterial({
+          color: '#38BDF8',
+          transparent: true,
+          opacity: 0.44,
+          depthWrite: false,
+        });
+        const cy = sillY + wh / 2;
+        const pane = new THREE.Mesh(new THREE.BoxGeometry(Math.max(0.1, ww - 0.06), Math.max(0.1, wh - 0.06), depth * 0.92), glassMat);
+        pane.position.set(0, cy, 0);
+        const outline = new THREE.LineSegments(
+          new THREE.EdgesGeometry(new THREE.BoxGeometry(ww + 0.02, wh + 0.02, depth + 0.02)),
+          new THREE.LineBasicMaterial({ color: '#7DD3FC' }),
+        );
+        outline.position.set(0, cy, 0);
+        const sill = new THREE.Mesh(new THREE.BoxGeometry(ww + 0.14, 0.068, depth + 0.12), frameMat);
+        sill.position.set(0, sillY + 0.02, 0);
+        const topB = new THREE.Mesh(new THREE.BoxGeometry(ww + 0.04, 0.056, depth), frameMat);
+        topB.position.set(0, sillY + wh - 0.028, 0);
+        group.add(pane, outline, sill, topB);
+
+        const postCount = ww < 0.85 ? 2 : Math.max(3, Math.round(ww / 0.92) + 1);
+        for (let i = 0; i < postCount; i++) {
+          const px = -ww / 2 + (i * ww) / (postCount - 1);
+          const post = new THREE.Mesh(new THREE.BoxGeometry(0.048, wh, depth), frameMat);
+          post.position.set(px, cy, 0);
+          group.add(post);
+        }
+        if (wh >= 1.15) {
+          const trans = new THREE.Mesh(new THREE.BoxGeometry(ww, 0.04, depth * 0.96), frameMat);
+          trans.position.set(0, sillY + wh * 0.73, 0);
+          group.add(trans);
+        }
+        break;
+      }
+
+      case 'radiator_sm':
+      case 'radiator_md':
+      case 'radiator_lg': {
+        // Classic Iranian sculpted finned aluminum/steel radiator (شوفاژ پره‌ای · fits right beneath window sills!)
+        const bodyHex = item.color ?? '#F1F2F4';
+        const isDark = !isLightHex(bodyHex);
+        const enamelMat = new THREE.MeshPhysicalMaterial({
+          color: bodyHex,
+          roughness: isDark ? 0.34 : 0.22,
+          metalness: isDark ? 0.35 : 0.16,
+          clearcoat: ghost ? 0 : 0.52,
+          clearcoatRoughness: 0.18,
+          transparent: ghost,
+          opacity: ghost ? 0.6 : 1,
+        });
+        const gapHex =
+          '#' + new THREE.Color(bodyHex).lerp(new THREE.Color('#1F242A'), isDark ? 0.55 : 0.44).getHexString();
+        const gapMat = std(gapHex, 0.75, 0.2);
+        const chromeMat = std(item.accent ?? '#C8D0D8', 0.18, 0.88);
+        const brassMat = std('#CFA85A', 0.24, 0.84);
+        const dialMat = std('#F8FAFC', 0.28, 0.05);
+
+        const rw = Math.max(0.42, w);
+        const radH = 0.56;
+        const botY = 0.14;
+        const cy = botY + radH / 2;
+        const rd = 0.095;
+        const finCount =
+          item.kind === 'radiator_sm'
+            ? Math.max(4, Math.min(14, Math.round(rw / 0.105)))
+            : item.kind === 'radiator_lg'
+              ? Math.max(10, Math.min(28, Math.round(rw / 0.094)))
+              : Math.max(6, Math.min(20, Math.round(rw / 0.098)));
+        const pitch = rw / finCount;
+        const finW = Math.max(0.038, pitch * 0.78);
+        const pipeReserve = 0.05;
+        const coreW = Math.max(0.28, rw - pipeReserve * 2);
+        const finStartX = -coreW / 2 + coreW / (finCount * 2);
+        const finStep = coreW / finCount;
+
+        // Horizontal internal upper & lower steel manifold cores linking every fin
+        for (const my of [botY + 0.055, botY + radH - 0.055]) {
+          const manifold = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.022, 0.022, coreW + 0.02, 12),
+            gapMat,
+          );
+          manifold.rotation.z = Math.PI / 2;
+          manifold.position.set(0, my, 0);
+          group.add(manifold);
+        }
+
+        // Individual sculpted vertical radiator fins with rounded shoulders & front convection slots
+        const finGeo = new RoundedBoxGeometry(
+          Math.min(finW, finStep * 0.82),
+          radH,
+          rd,
+          2,
+          0.011,
+        );
+        const fluteGeo = new THREE.BoxGeometry(Math.min(finW, finStep * 0.82) * 0.44, radH - 0.12, 0.008);
+        const louverGeo = new THREE.BoxGeometry(Math.min(finW, finStep * 0.82) * 0.72, 0.018, rd * 0.55);
+        for (let i = 0; i < finCount; i++) {
+          const fx = finStartX + i * finStep;
+          const fin = new THREE.Mesh(finGeo, enamelMat);
+          fin.position.set(fx, cy, 0);
+          fin.castShadow = !ghost;
+          fin.receiveShadow = !ghost;
+          group.add(fin);
+
+          if (!ghost) {
+            const flute = new THREE.Mesh(fluteGeo, gapMat);
+            flute.position.set(fx, cy, rd / 2 + 0.001);
+            group.add(flute);
+
+            const louver = new THREE.Mesh(louverGeo, enamelMat);
+            louver.position.set(fx, botY + radH - 0.012, rd * 0.24);
+            louver.rotation.x = -0.35;
+            group.add(louver);
+          }
+        }
+
+        if (!ghost) {
+          // Subtle recessed rear mounting brackets attaching radiator cleanly to wall face (-Z)
+          const brkOffsets = finCount >= 14 ? [-0.38, 0, 0.38] : [-0.32, 0.32];
+          for (const bxFrac of brkOffsets) {
+            for (const by of [botY + 0.09, botY + radH - 0.09]) {
+              const brk = new THREE.Mesh(
+                new THREE.BoxGeometry(0.022, 0.032, 0.068),
+                std('#7A828A', 0.45, 0.65),
+              );
+              brk.position.set(coreW * bxFrac, by, -rd / 2 - 0.028);
+              group.add(brk);
+            }
+          }
+
+          // Left-side thermostatic radiator valve (TRV / شیر رادیاتور) + supply & return chrome pipes
+          const leftX = -coreW / 2;
+          const topPipeY = botY + radH - 0.055;
+          const botPipeY = botY + 0.055;
+
+          // Upper inlet valve body + white ribbed TRV dial + vertical chrome drop stub into wall
+          const topNut = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.034, 8), brassMat);
+          topNut.rotation.z = Math.PI / 2;
+          topNut.position.set(leftX - 0.018, topPipeY, 0);
+          const trvBody = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.038, 10), chromeMat);
+          trvBody.position.set(leftX - 0.036, topPipeY + 0.016, 0);
+          const trvDial = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.019, 0.044, 14), dialMat);
+          trvDial.position.set(leftX - 0.036, topPipeY + 0.048, 0);
+          const topWallPipe = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.08, 8), chromeMat);
+          topWallPipe.rotation.x = Math.PI / 2;
+          topWallPipe.position.set(leftX - 0.036, topPipeY, -0.042);
+
+          // Lower return lockshield valve + floor/wall pipe
+          const botNut = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.034, 8), brassMat);
+          botNut.rotation.z = Math.PI / 2;
+          botNut.position.set(leftX - 0.018, botPipeY, 0);
+          const botDrop = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, botPipeY, 8), chromeMat);
+          botDrop.position.set(leftX - 0.036, botPipeY / 2, 0);
+          const botWallPipe = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.08, 8), chromeMat);
+          botWallPipe.rotation.x = Math.PI / 2;
+          botWallPipe.position.set(leftX - 0.036, botPipeY, -0.042);
+
+          // Right-side chrome air bleed valve plug (شیر هواگیری)
+          const bleed = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.022, 8), chromeMat);
+          bleed.rotation.z = Math.PI / 2;
+          bleed.position.set(coreW / 2 + 0.012, topPipeY, 0);
+
+          group.add(topNut, trvBody, trvDial, topWallPipe, botNut, botDrop, botWallPipe, bleed);
+        }
         break;
       }
 
@@ -8479,8 +9015,11 @@ export class World3DEngine {
         ghost.position.y = itLvl * LEVEL_HEIGHT_M;
       } else if (
         preview.item.kind === 'chalkboard' ||
+        preview.item.kind === 'free_whiteboard' ||
         preview.item.kind === 'noticeboard' ||
-        preview.item.kind === 'upper_cabinet'
+        preview.item.kind === 'upper_cabinet' ||
+        preview.item.kind === 'wall_window' ||
+        isRadiatorKind(preview.item.kind)
       ) {
         ghost.position.y = itLvl * LEVEL_HEIGHT_M;
       } else {
@@ -8502,6 +9041,56 @@ export class World3DEngine {
         tag.position.set(
           (preview.item.x + preview.item.w / 2) * this.s,
           itLvl * LEVEL_HEIGHT_M + 0.72,
+          (preview.item.y + preview.item.h / 2) * this.s,
+        );
+        this.previewGroup.add(tag);
+      } else if (preview.item.kind === 'free_whiteboard') {
+        const wM = (preview.item.w / this.ppm).toFixed(2);
+        const bh = (preview.item.heightM ?? 1.2).toFixed(2);
+        const my = preview.item.mountY ?? 0.95;
+        const tag = this.makePillSprite(`${wM}×${bh}m`, locale, {
+          bg: 'rgba(15, 23, 42, 0.92)',
+          fg: '#FFFFFF',
+          border: '#38BDF8',
+          scale: 0.36,
+        });
+        tag.position.set(
+          (preview.item.x + preview.item.w / 2) * this.s,
+          itLvl * LEVEL_HEIGHT_M + my + (preview.item.heightM ?? 1.2) + 0.28,
+          (preview.item.y + preview.item.h / 2) * this.s,
+        );
+        this.previewGroup.add(tag);
+      } else if (preview.item.kind === 'wall_window') {
+        const wM = (preview.item.w / this.ppm).toFixed(2);
+        const wh = (preview.item.heightM ?? 1.45).toFixed(2);
+        const sill = preview.item.mountY ?? 0.86;
+        const label =
+          locale === 'fa'
+            ? `🪟 ${wM}×${wh}m · کف ${sill.toFixed(2)}m`
+            : `🪟 ${wM}×${wh}m · sill ${sill.toFixed(2)}m`;
+        const tag = this.makePillSprite(label, locale, {
+          bg: 'rgba(3, 105, 161, 0.94)',
+          fg: '#FFFFFF',
+          border: '#7DD3FC',
+          scale: 0.38,
+        });
+        tag.position.set(
+          (preview.item.x + preview.item.w / 2) * this.s,
+          itLvl * LEVEL_HEIGHT_M + sill + (preview.item.heightM ?? 1.45) + 0.32,
+          (preview.item.y + preview.item.h / 2) * this.s,
+        );
+        this.previewGroup.add(tag);
+      } else if (isRadiatorKind(preview.item.kind)) {
+        const wM = (preview.item.w / this.ppm).toFixed(2);
+        const tag = this.makePillSprite(`♨️ ${wM}m`, locale, {
+          bg: 'rgba(51, 65, 85, 0.9)',
+          fg: '#FFFFFF',
+          border: '#CBD5E1',
+          scale: 0.3,
+        });
+        tag.position.set(
+          (preview.item.x + preview.item.w / 2) * this.s,
+          itLvl * LEVEL_HEIGHT_M + 0.96,
           (preview.item.y + preview.item.h / 2) * this.s,
         );
         this.previewGroup.add(tag);

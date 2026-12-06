@@ -45,6 +45,14 @@ export interface WallSegment {
   level?: StoryLevel;
   /** Optional partial / one-sided plaster or brick coat regions painted onto this wall */
   plasters?: WallPlasterPatch[];
+  /** For framed `win_*` segments: custom sill height above floor in meters */
+  winSillM?: number;
+  /** For framed `win_*` segments: custom glass opening height in meters */
+  winHeightM?: number;
+  /** For framed `win_*` segments: parent wall material preserved on knee wall & header */
+  winBaseMaterial?: 'solid' | 'brick';
+  /** For framed `win_*` segments: custom aluminum/uPVC/wood frame hex color */
+  winFrameColor?: string;
 }
 
 export type ZoneKind = 'private' | 'stage' | 'ambient';
@@ -121,6 +129,7 @@ export type FurnitureKind =
   | 'tufted_chair'
   | 'tablet_chair'
   | 'chalkboard'
+  | 'free_whiteboard'
   | 'locker'
   | 'noticeboard'
   | 'lab_table'
@@ -132,6 +141,10 @@ export type FurnitureKind =
   | 'iron_door'
   | 'iron_double_door'
   | 'window_frame'
+  | 'wall_window'
+  | 'radiator_sm'
+  | 'radiator_md'
+  | 'radiator_lg'
   | 'stairs'
   | 'tall_stairs'
   | 'step_stairs'
@@ -172,6 +185,10 @@ export interface FurnitureItem {
   level?: StoryLevel;
   /** Optional starting vertical elevation offset in meters above its story floor (e.g. chained stairs: 0, 1, 2m) */
   baseElevM?: number;
+  /** Optional custom vertical height in meters (e.g. free-size whiteboard height) */
+  heightM?: number;
+  /** Optional custom bottom mounting height in meters above story floor (e.g. free-size whiteboard sill) */
+  mountY?: number;
   labelFa?: string;
   labelEn?: string;
 }

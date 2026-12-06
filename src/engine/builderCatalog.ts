@@ -62,7 +62,11 @@ export const FURNITURE_CATALOG: FurniturePreset[] = [
   { kind: 'iron_door', nameFa: 'تک‌درِ آهنی سنگین', nameEn: 'Single Iron Door', category: 'arch', w: 70, h: 22, solid: false, defaultColor: '#3B424A', defaultAccent: '#9FB6C3', icon: '🛡️', autoCutWall: 'door' },
   { kind: 'iron_double_door', nameFa: 'درِ آهنی دولنگه ورودی', nameEn: 'Double Iron Gate Door', category: 'arch', w: 168, h: 24, solid: false, defaultColor: '#2E5A88', defaultAccent: '#1E242B', icon: '🔩', autoCutWall: 'door' },
   { kind: 'double_door', nameFa: 'درِ دوتکه چوبی ورودی', nameEn: 'Double Wood Entrance', category: 'arch', w: 156, h: 22, solid: false, defaultColor: '#7A5434', defaultAccent: '#B8D4DF', icon: '🏛️', autoCutWall: 'door' },
+  { kind: 'wall_window', nameFa: 'پنجره آزاد (فقط روی دیوار)', nameEn: 'Free-Size Window (Wall Only)', category: 'arch', w: 72, h: 16, solid: false, defaultColor: '#F3EFE7', defaultAccent: '#8BBAC7', icon: '🪟', autoCutWall: 'window' },
   { kind: 'window_frame', nameFa: 'پنجره قاب‌دار (برش دیوار)', nameEn: 'Framed Window (Auto-Cut)', category: 'arch', w: 168, h: 16, solid: false, defaultColor: '#F3EFE7', defaultAccent: '#8BBAC7', icon: '🪟', autoCutWall: 'window' },
+  { kind: 'radiator_sm', nameFa: 'شوفاژ کوچک (۶ پره)', nameEn: 'Radiator · Small (6-Fin)', category: 'arch', w: 30, h: 10, solid: false, defaultColor: '#F1F2F4', defaultAccent: '#B8C0C8', icon: '♨️' },
+  { kind: 'radiator_md', nameFa: 'شوفاژ متوسط (۱۲ پره)', nameEn: 'Radiator · Medium (12-Fin)', category: 'arch', w: 54, h: 10, solid: false, defaultColor: '#F1F2F4', defaultAccent: '#B8C0C8', icon: '♨️' },
+  { kind: 'radiator_lg', nameFa: 'شوفاژ بزرگ (۲۰ پره)', nameEn: 'Radiator · Large (20-Fin)', category: 'arch', w: 84, h: 10, solid: false, defaultColor: '#F1F2F4', defaultAccent: '#B8C0C8', icon: '♨️' },
   { kind: 'stairs', nameFa: 'پله سنگی اتصالی (۳تایی→طبقه۲)', nameEn: 'Chainable Stone Stairs (1.0m · 3→F2)', category: 'arch', w: 112, h: 96, solid: false, defaultColor: '#C2BCB2', defaultAccent: '#343A40', icon: '🪜' },
   { kind: 'tall_stairs', nameFa: 'پله سنگی یکسره (3.0m)', nameEn: 'Full-Story Stone Stairs (3.0m)', category: 'arch', w: 120, h: 192, solid: false, defaultColor: '#BEB8AE', defaultAccent: '#2F353B', icon: '🏗️' },
   { kind: 'step_stairs', nameFa: 'پله سنگی کوتاه ورودی', nameEn: 'Steep Stone Entry Steps', category: 'arch', w: 144, h: 48, solid: false, defaultColor: '#C5BFB5', defaultAccent: '#68635B', icon: '📶' },
@@ -81,10 +85,11 @@ export const FURNITURE_CATALOG: FurniturePreset[] = [
   { kind: 'tablet_chair', nameFa: 'صندلی دسته‌دار دانشجویی', nameEn: 'Student Tablet-Arm Chair', category: 'school', w: 36, h: 38, solid: false, defaultColor: '#1648A0', defaultAccent: '#BE7F4C', icon: '🪑', autoSeats: 1 },
   { kind: 'teacher_desk_sm', nameFa: 'میز معلم کوچک (جمع‌وجور)', nameEn: "Teacher Desk · Small", category: 'school', w: 108, h: 52, solid: true, defaultColor: '#C49A6C', defaultAccent: '#3E464E', icon: '📘', autoSeats: 1 },
   { kind: 'stone_dais', nameFa: 'نیم‌سن سنگی معلم (یک‌پله)', nameEn: 'Low Stone Teacher Dais (1-Step)', category: 'school', w: 224, h: 112, solid: false, defaultColor: '#C9C3B8', defaultAccent: '#5C574F', icon: '🪨' },
-  { kind: 'teacher_desk', nameFa: 'میز معلم متوسط + کره', nameEn: "Teacher Desk · Medium", category: 'school', w: 148, h: 60, solid: true, defaultColor: '#9C714A', defaultAccent: '#3B6E8C', icon: '🌍', autoSeats: 1 },
+  { kind: 'teacher_desk', nameFa: 'میز معلم نیم‌گرد سنگی', nameEn: 'Stone Semi-Round Teacher Desk', category: 'school', w: 76, h: 38, solid: true, defaultColor: '#CEC8BD', defaultAccent: '#56524B', icon: '🪨', autoSeats: 1 },
   { kind: 'teacher_desk_lg', nameFa: 'میز معلم بزرگ (اساتید)', nameEn: "Teacher Desk · Large", category: 'school', w: 196, h: 72, solid: true, defaultColor: '#7A5434', defaultAccent: '#2E5A88', icon: '💼', autoSeats: 1 },
   { kind: 'teacher_desk_l', nameFa: 'میز معلم Lشکل مدیریتی', nameEn: "Teacher Desk · L-Shape", category: 'school', w: 212, h: 132, solid: true, defaultColor: '#6B4E34', defaultAccent: '#38414B', icon: '🖥️', autoSeats: 1 },
   { kind: 'teacher_desk_lectern', nameFa: 'میز تدریس با تریبون کتاب', nameEn: "Teacher Lectern Desk", category: 'school', w: 126, h: 56, solid: true, defaultColor: '#A97B50', defaultAccent: '#48525C', icon: '📖', autoSeats: 1 },
+  { kind: 'free_whiteboard', nameFa: 'وایت‌برد آزاد (ابعاد دلخواه)', nameEn: 'Free-Size Whiteboard', category: 'school', w: 106, h: 8, solid: false, defaultColor: '#F7F9FB', defaultAccent: '#C2C8CE', icon: '⬜' },
   { kind: 'chalkboard', nameFa: 'تخته سیاه / وایت‌برد', nameEn: 'Chalk / Whiteboard', category: 'school', w: 280, h: 16, solid: true, defaultColor: '#264E3B', defaultAccent: '#B88D61', icon: '🧑‍🏫' },
   { kind: 'locker', nameFa: 'کمد دانش‌آموز (۳تایی)', nameEn: 'Student Lockers', category: 'school', w: 118, h: 36, solid: true, defaultColor: '#48657C', defaultAccent: '#CBD4DC', icon: '🗄️' },
   { kind: 'noticeboard', nameFa: 'تابلوی اعلانات', nameEn: 'Noticeboard', category: 'school', w: 116, h: 12, solid: false, defaultColor: '#C69D72', defaultAccent: '#6B4E34', icon: '📌' },
@@ -256,6 +261,35 @@ export function isDoorKind(kind: FurnitureKind | string): boolean {
   );
 }
 
+export function isRadiatorKind(kind: FurnitureKind | string): boolean {
+  return kind === 'radiator_sm' || kind === 'radiator_md' || kind === 'radiator_lg';
+}
+
+export const RADIATOR_COLORS: Array<{ hex: string; nameFa: string; nameEn: string }> = [
+  { hex: '#F1F2F4', nameFa: 'سفید براق', nameEn: 'Gloss White' },
+  { hex: '#EAE4D8', nameFa: 'کرم شیری', nameEn: 'Warm Cream' },
+  { hex: '#C6CCD2', nameFa: 'نقره‌ای متالیک', nameEn: 'Metallic Silver' },
+  { hex: '#565E66', nameFa: 'طوسی آنتراسیت', nameEn: 'Anthracite' },
+  { hex: '#2D3136', nameFa: 'مشکی مات', nameEn: 'Matte Black' },
+];
+
+export const WHITEBOARD_COLORS: Array<{ hex: string; nameFa: string; nameEn: string }> = [
+  { hex: '#F7F9FB', nameFa: 'سفید مغناطیسی', nameEn: 'Porcelain White' },
+  { hex: '#FAF7F0', nameFa: 'سفید گرم', nameEn: 'Warm Ivory' },
+  { hex: '#E8F3F8', nameFa: 'شیشه‌ای آبی روشن', nameEn: 'Ice Glassboard' },
+  { hex: '#264E3B', nameFa: 'سبز تخته کلاسی', nameEn: 'Classic Green' },
+  { hex: '#24292E', nameFa: 'مشکی شیشه‌ای', nameEn: 'Black Glassboard' },
+];
+
+export const WINDOW_FRAME_COLORS: Array<{ hex: string; nameFa: string; nameEn: string }> = [
+  { hex: '#F3EFE7', nameFa: 'سفید UPVC', nameEn: 'White uPVC' },
+  { hex: '#47433E', nameFa: 'آنتراسیت کلاسیک', nameEn: 'Classic Charcoal' },
+  { hex: '#24272B', nameFa: 'آلومینیوم مشکی', nameEn: 'Matte Black' },
+  { hex: '#B9C1C8', nameFa: 'آلومینیوم نقره‌ای', nameEn: 'Anodized Silver' },
+  { hex: '#6E5A46', nameFa: 'برنز قهوه‌ای', nameEn: 'Bronze Brown' },
+  { hex: '#8A6340', nameFa: 'چوب بلوط', nameEn: 'Natural Oak' },
+];
+
 export const DOOR_COLORS: Array<{ hex: string; nameFa: string; nameEn: string }> = [
   { hex: '#2E5A88', nameFa: 'آبی مدرسه‌ای', nameEn: 'School Blue' },
   { hex: '#2E5E4E', nameFa: 'سبز یشمی', nameEn: 'Jade Green' },
@@ -272,6 +306,7 @@ export const DOOR_COLORS: Array<{ hex: string; nameFa: string; nameEn: string }>
 ];
 
 export const STONE_COLORS: Array<{ hex: string; nameFa: string; nameEn: string }> = [
+  { hex: '#CEC8BD', nameFa: 'تراورتن کرم', nameEn: 'Cream Travertine' },
   { hex: '#C2BCB2', nameFa: 'تراورتن روشن', nameEn: 'Light Travertine' },
   { hex: '#8F9398', nameFa: 'گرانیت طوسی', nameEn: 'Gray Granite' },
   { hex: '#E3DFD7', nameFa: 'مرمر سفید', nameEn: 'White Marble' },
@@ -1081,6 +1116,157 @@ export function snapOpeningToWall(
     },
     wallIndex: bestIdx,
     snapped: true,
+  };
+}
+
+/** True when a wall segment can host a wall-only free-size window cutout (`solid` or `brick`). */
+export function isWallWindowTarget(wall: WallSegment): boolean {
+  return !wall.id.startsWith('win_') && (wall.material === 'solid' || wall.material === 'brick');
+}
+
+/**
+ * Snaps a slim wall-mounted fixture (e.g. radiator or whiteboard) flush onto whichever face
+ * (`front` or `back`) of the nearest wall the cursor sits on, orienting local `+Z` outward.
+ */
+export function snapWallMountToWall(
+  walls: WallSegment[],
+  item: FurnitureItem,
+  opts?: { tolerance?: number; allowWindowWalls?: boolean; faceGapPx?: number },
+): { item: FurnitureItem; wallIndex: number; side: WallPlasterSide; snapped: boolean } {
+  const tolerance = opts?.tolerance ?? 44;
+  const allowWindowWalls = opts?.allowWindowWalls ?? true;
+  const faceGapPx = opts?.faceGapPx ?? 1.8;
+  const cx = item.x + item.w / 2;
+  const cy = item.y + item.h / 2;
+  const targetLvl = item.level ?? 0;
+
+  let bestIdx = -1;
+  let bestDist = tolerance;
+  let bestT = 0.5;
+  let bestSide: WallPlasterSide = 'front';
+
+  for (let i = 0; i < walls.length; i++) {
+    const wl = walls[i];
+    if ((wl.level ?? 0) !== targetLvl) continue;
+    const isWin = wl.id.startsWith('win_');
+    if (isWin && !allowWindowWalls) continue;
+    if (!isWin && wl.material !== 'solid' && wl.material !== 'brick' && wl.material !== 'half') {
+      continue;
+    }
+    const dx = wl.x2 - wl.x1;
+    const dy = wl.y2 - wl.y1;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq < 24 * 24) continue;
+    const len = Math.sqrt(lenSq);
+    const t = Math.max(0, Math.min(1, ((cx - wl.x1) * dx + (cy - wl.y1) * dy) / lenSq));
+    const px = wl.x1 + dx * t;
+    const py = wl.y1 + dy * t;
+    const d = Math.hypot(cx - px, cy - py);
+    if (d < bestDist) {
+      bestDist = d;
+      bestIdx = i;
+      bestT = t;
+      const frontNx = -dy / len;
+      const frontNy = dx / len;
+      const signed = (cx - px) * frontNx + (cy - py) * frontNy;
+      bestSide = signed < 0 ? 'back' : 'front';
+    }
+  }
+
+  if (bestIdx < 0) {
+    return { item, wallIndex: -1, side: 'front', snapped: false };
+  }
+
+  const wl = walls[bestIdx];
+  const dx = wl.x2 - wl.x1;
+  const dy = wl.y2 - wl.y1;
+  const len = Math.hypot(dx, dy);
+  const ux = dx / len;
+  const uy = dy / len;
+  const frontNx = -uy;
+  const frontNy = ux;
+  const sideSign = bestSide === 'back' ? -1 : 1;
+  const margin = Math.min(item.w / 2, len * 0.48);
+  const centerS = Math.max(margin, Math.min(len - margin, bestT * len));
+  const offset = wl.thickness / 2 + item.h / 2 + faceGapPx;
+  const snapCx = wl.x1 + ux * centerS + frontNx * sideSign * offset;
+  const snapCy = wl.y1 + uy * centerS + frontNy * sideSign * offset;
+  const rot = bestSide === 'front' ? Math.atan2(uy, ux) : Math.atan2(-uy, -ux);
+
+  return {
+    item: {
+      ...item,
+      x: Number((snapCx - item.w / 2).toFixed(1)),
+      y: Number((snapCy - item.h / 2).toFixed(1)),
+      rotation: rot,
+    },
+    wallIndex: bestIdx,
+    side: bestSide,
+    snapped: true,
+  };
+}
+
+/**
+ * Builds a flush wall-mounted `free_whiteboard` `FurnitureItem` from normalized effective wall
+ * coordinates `[u1, u2]`, bottom height `mountY`, and vertical height `heightM`.
+ */
+export function computeWallMountedBoardItem(opts: {
+  id?: string;
+  wall: WallSegment;
+  join?: WallEndJoin;
+  side: WallPlasterSide;
+  u1: number;
+  u2: number;
+  heightM: number;
+  mountY: number;
+  color: string;
+  accent?: string;
+  level?: StoryLevel;
+  minWidthPx?: number;
+}): FurnitureItem {
+  const { wall, join, side, color, accent, level } = opts;
+  const f = getEffectiveWallFrame(wall, join);
+  const lo = Math.max(0, Math.min(1, Math.min(opts.u1, opts.u2)));
+  const hi = Math.max(0, Math.min(1, Math.max(opts.u1, opts.u2)));
+  const minW = Math.min(opts.minWidthPx ?? 16, Math.max(8, f.effLenPx));
+  let s1 = lo * f.effLenPx;
+  let s2 = hi * f.effLenPx;
+  if (s2 - s1 < minW) {
+    const mid = (s1 + s2) / 2;
+    s1 = Math.max(0, mid - minW / 2);
+    s2 = Math.min(f.effLenPx, s1 + minW);
+    s1 = Math.max(0, s2 - minW);
+  }
+  const boardW = Math.max(8, Number((s2 - s1).toFixed(1)));
+  const boardDepth = 6;
+  const midS = (s1 + s2) / 2;
+  const sideSign = side === 'back' ? -1 : 1;
+  // Sit proud of both bare wall and optional 2.4cm one-sided plaster coat
+  const offset = wall.thickness / 2 + boardDepth / 2 + 1.5;
+  const cx = f.effX1 + f.ux * midS + f.frontNx * sideSign * offset;
+  const cy = f.effY1 + f.uy * midS + f.frontNy * sideSign * offset;
+  const rot = side === 'front' ? Math.atan2(f.uy, f.ux) : Math.atan2(-f.uy, -f.ux);
+  const wallH = defaultWallHeightM(wall);
+  const safeH = Number(Math.max(0.3, Math.min(Math.max(0.35, wallH - 0.16), opts.heightM)).toFixed(2));
+  const safeMount = Number(
+    Math.max(0.12, Math.min(Math.max(0.12, wallH - safeH - 0.06), opts.mountY)).toFixed(2),
+  );
+  const lvl = level ?? wall.level;
+
+  return {
+    id: opts.id ?? makeId('item'),
+    kind: 'free_whiteboard',
+    x: Number((cx - boardW / 2).toFixed(1)),
+    y: Number((cy - boardDepth / 2).toFixed(1)),
+    w: boardW,
+    h: boardDepth,
+    rotation: rot,
+    color,
+    accent: accent ?? '#C2C8CE',
+    solid: false,
+    heightM: safeH,
+    mountY: safeMount,
+    ...(lvl === 1 || lvl === 2 ? { level: lvl } : {}),
   };
 }
 
@@ -2019,27 +2205,290 @@ export function splitWallsForWindow(
     y1: wy1,
     x2: wx2,
     y2: wy2,
-    thickness: 12,
+    thickness: wl.thickness,
     material: 'glass',
     occlusionHz: 1150,
     attenuation: 0.52,
     ...(wl.color ? { color: wl.color } : {}),
     ...(wl.heightM ? { heightM: wl.heightM } : {}),
     ...(wl.level === 1 || wl.level === 2 ? { level: wl.level } : {}),
+    ...(wl.material === 'brick' || wl.material === 'solid'
+      ? { winBaseMaterial: wl.material }
+      : {}),
+    ...(winItem.color && /^#[0-9a-fA-F]{6}$/.test(winItem.color)
+      ? { winFrameColor: winItem.color }
+      : {}),
+    ...(remapPlastersForSubSegment(wl.plasters, s1 / len, s2 / len)
+      ? { plasters: remapPlastersForSubSegment(wl.plasters, s1 / len, s2 / len) }
+      : {}),
   };
 
   const replacement: WallSegment[] = [];
   if (s1 >= 14) {
-    replacement.push({ ...wl, id: makeId('wall'), x2: wx1, y2: wy1 });
+    const leftPlasters = remapPlastersForSubSegment(wl.plasters, 0, s1 / len);
+    replacement.push({
+      ...wl,
+      id: makeId('wall'),
+      x2: wx1,
+      y2: wy1,
+      plasters: leftPlasters,
+    });
   }
   replacement.push(windowWall);
   if (len - s2 >= 14) {
-    replacement.push({ ...wl, id: makeId('wall'), x1: wx2, y1: wy2 });
+    const rightPlasters = remapPlastersForSubSegment(wl.plasters, s2 / len, 1);
+    replacement.push({
+      ...wl,
+      id: makeId('wall'),
+      x1: wx2,
+      y1: wy2,
+      plasters: rightPlasters,
+    });
   }
 
   const nextWalls = walls.slice();
   nextWalls.splice(bestIdx, 1, ...replacement);
   return { walls: nextWalls, windowWall, didCut: true };
+}
+
+/**
+ * Strictly wall-only free-size window cutter: splits an existing `solid` or `brick` wall along
+ * pixel span `[rawS1, rawS2]` (measured from `(x1,y1)` toward `(x2,y2)`), inserts a real framed
+ * glass window segment (`win_u_*`) preserving parent wall thickness, material, color, height,
+ * custom sill/glass height, frame color, and sliced one-sided plaster/brick coats.
+ * NEVER spawns a floating open-air window.
+ */
+export function insertFreeWallWindow(
+  walls: WallSegment[],
+  wallId: string,
+  rawS1: number,
+  rawS2: number,
+  opts?: {
+    winSillM?: number;
+    winHeightM?: number;
+    winFrameColor?: string;
+    minWidthPx?: number;
+    minStubPx?: number;
+  },
+): { walls: WallSegment[]; windowWall: WallSegment | null; ok: boolean } {
+  const idx = walls.findIndex((w) => w.id === wallId);
+  if (idx < 0) return { walls, windowWall: null, ok: false };
+  const wl = walls[idx];
+  if (!isWallWindowTarget(wl)) return { walls, windowWall: null, ok: false };
+
+  const dx = wl.x2 - wl.x1;
+  const dy = wl.y2 - wl.y1;
+  const len = Math.hypot(dx, dy);
+  const minW = opts?.minWidthPx ?? 16;
+  if (len < minW + 2) return { walls, windowWall: null, ok: false };
+
+  const ux = dx / len;
+  const uy = dy / len;
+  const edgePad = len >= minW + 16 ? 4 : 0;
+  let s1 = Math.max(edgePad, Math.min(len - edgePad, Math.min(rawS1, rawS2)));
+  let s2 = Math.max(edgePad, Math.min(len - edgePad, Math.max(rawS1, rawS2)));
+  if (s2 - s1 < minW) {
+    const mid = (s1 + s2) / 2;
+    s1 = Math.max(edgePad, mid - minW / 2);
+    s2 = Math.min(len - edgePad, s1 + minW);
+    s1 = Math.max(edgePad, s2 - minW);
+  }
+  const minStub = opts?.minStubPx ?? 8;
+  if (s1 < minStub) s1 = 0;
+  if (len - s2 < minStub) s2 = len;
+  if (s2 - s1 < minW) return { walls, windowWall: null, ok: false };
+
+  const wx1 = s1 === 0 ? wl.x1 : Math.round(wl.x1 + ux * s1);
+  const wy1 = s1 === 0 ? wl.y1 : Math.round(wl.y1 + uy * s1);
+  const wx2 = s2 === len ? wl.x2 : Math.round(wl.x1 + ux * s2);
+  const wy2 = s2 === len ? wl.y2 : Math.round(wl.y1 + uy * s2);
+  if (Math.hypot(wx2 - wx1, wy2 - wy1) < minW * 0.8) {
+    return { walls, windowWall: null, ok: false };
+  }
+
+  const wallH = defaultWallHeightM(wl);
+  const rawSill = opts?.winSillM ?? Math.min(0.86, wallH * 0.3);
+  const winSillM = Number(Math.max(0.12, Math.min(Math.max(0.15, wallH - 0.45), rawSill)).toFixed(2));
+  const rawWinH = opts?.winHeightM ?? Math.max(0.55, wallH - winSillM - 0.42);
+  const winHeightM = Number(
+    Math.max(0.3, Math.min(Math.max(0.32, wallH - winSillM - 0.12), rawWinH)).toFixed(2),
+  );
+  const frameHex =
+    opts?.winFrameColor && /^#[0-9a-fA-F]{6}$/.test(opts.winFrameColor.trim())
+      ? opts.winFrameColor.trim()
+      : '#F3EFE7';
+
+  const winPlasters = remapPlastersForSubSegment(wl.plasters, s1 / len, s2 / len);
+  const windowWall: WallSegment = {
+    id: makeId('win_u'),
+    x1: wx1,
+    y1: wy1,
+    x2: wx2,
+    y2: wy2,
+    thickness: wl.thickness,
+    material: 'glass',
+    occlusionHz: 1150,
+    attenuation: 0.52,
+    winSillM,
+    winHeightM,
+    winBaseMaterial: wl.material === 'brick' ? 'brick' : 'solid',
+    winFrameColor: frameHex,
+    ...(wl.color ? { color: wl.color } : {}),
+    ...(wl.heightM ? { heightM: wl.heightM } : {}),
+    ...(wl.level === 1 || wl.level === 2 ? { level: wl.level } : {}),
+    ...(winPlasters ? { plasters: winPlasters } : {}),
+  };
+
+  const replacement: WallSegment[] = [];
+  if (s1 >= minStub) {
+    const leftPlasters = remapPlastersForSubSegment(wl.plasters, 0, s1 / len);
+    replacement.push({
+      ...wl,
+      id: makeId('wall'),
+      x2: wx1,
+      y2: wy1,
+      plasters: leftPlasters,
+    });
+  }
+  replacement.push(windowWall);
+  if (len - s2 >= minStub) {
+    const rightPlasters = remapPlastersForSubSegment(wl.plasters, s2 / len, 1);
+    replacement.push({
+      ...wl,
+      id: makeId('wall'),
+      x1: wx2,
+      y1: wy2,
+      plasters: rightPlasters,
+    });
+  }
+
+  const nextWalls = walls.slice();
+  nextWalls.splice(idx, 1, ...replacement);
+  return { walls: nextWalls, windowWall, ok: true };
+}
+
+/**
+ * Grows or shrinks an existing `win_*` window wall segment in-place along its axis, seamlessly
+ * adjusting collinear neighboring `solid`/`brick` wall stubs so no gaps ever appear.
+ */
+export function resizeWindowWallWidth(
+  walls: WallSegment[],
+  windowWallId: string,
+  targetWidthPx: number,
+  minWidthPx = 16,
+): WallSegment[] {
+  const idx = walls.findIndex((w) => w.id === windowWallId);
+  if (idx < 0) return walls;
+  const win = walls[idx];
+  if (!win.id.startsWith('win_')) return walls;
+
+  const dx = win.x2 - win.x1;
+  const dy = win.y2 - win.y1;
+  const curLen = Math.hypot(dx, dy);
+  if (curLen < 4) return walls;
+  const ux = dx / curLen;
+  const uy = dy / curLen;
+  const lvl = win.level ?? 0;
+
+  const matchNeighbor = (px: number, py: number, dirSign: -1 | 1) => {
+    for (let i = 0; i < walls.length; i++) {
+      if (i === idx) continue;
+      const w = walls[i];
+      if ((w.level ?? 0) !== lvl) continue;
+      if (!isWallWindowTarget(w)) continue;
+      const wdx = w.x2 - w.x1;
+      const wdy = w.y2 - w.y1;
+      const wLen = Math.hypot(wdx, wdy);
+      if (wLen < 2) continue;
+      const dot = Math.abs((wdx * ux + wdy * uy) / wLen);
+      if (dot < 0.992) continue;
+      const d1 = Math.hypot(w.x1 - px, w.y1 - py);
+      const d2 = Math.hypot(w.x2 - px, w.y2 - py);
+      if (d2 <= 3 && (w.x1 - px) * ux * dirSign + (w.y1 - py) * uy * dirSign > 1) {
+        return { index: i, touchEnd: 2 as const, avail: wLen };
+      }
+      if (d1 <= 3 && (w.x2 - px) * ux * dirSign + (w.y2 - py) * uy * dirSign > 1) {
+        return { index: i, touchEnd: 1 as const, avail: wLen };
+      }
+    }
+    return null;
+  };
+
+  const left = matchNeighbor(win.x1, win.y1, -1);
+  const right = matchNeighbor(win.x2, win.y2, 1);
+  const maxExtendL = left ? Math.max(0, left.avail - 6) : 0;
+  const maxExtendR = right ? Math.max(0, right.avail - 6) : 0;
+  const desired = Math.max(minWidthPx, targetWidthPx);
+  const delta = desired - curLen;
+
+  let shiftL = 0; // positive extends window toward -u (left)
+  let shiftR = 0; // positive extends window toward +u (right)
+  if (delta >= 0) {
+    const clampedDelta = Math.min(delta, maxExtendL + maxExtendR);
+    if (clampedDelta < 0.5) return walls;
+    const half = clampedDelta / 2;
+    shiftL = Math.min(half, maxExtendL);
+    shiftR = Math.min(clampedDelta - shiftL, maxExtendR);
+    shiftL = Math.min(clampedDelta - shiftR, maxExtendL);
+  } else {
+    const shrink = Math.min(-delta, curLen - minWidthPx);
+    if (shrink < 0.5) return walls;
+    shiftL = -shrink / 2;
+    shiftR = -shrink / 2;
+  }
+
+  const nx1 = Math.round(win.x1 - ux * shiftL);
+  const ny1 = Math.round(win.y1 - uy * shiftL);
+  const nx2 = Math.round(win.x2 + ux * shiftR);
+  const ny2 = Math.round(win.y2 + uy * shiftR);
+  if (Math.hypot(nx2 - nx1, ny2 - ny1) < minWidthPx * 0.85) return walls;
+
+  const baseMat: 'brick' | 'solid' = win.winBaseMaterial === 'brick' ? 'brick' : 'solid';
+  const makeFillerStub = (x1: number, y1: number, x2: number, y2: number): WallSegment => ({
+    id: makeId('wall'),
+    x1,
+    y1,
+    x2,
+    y2,
+    thickness: win.thickness,
+    material: baseMat,
+    occlusionHz: baseMat === 'brick' ? 280 : 520,
+    attenuation: baseMat === 'brick' ? 0.1 : 0.34,
+    ...(win.color ? { color: win.color } : {}),
+    ...(win.heightM ? { heightM: win.heightM } : {}),
+    ...(win.level === 1 || win.level === 2 ? { level: win.level } : {}),
+  });
+
+  const next = walls.map((w) => ({ ...w }));
+  next[idx] = { ...next[idx], x1: nx1, y1: ny1, x2: nx2, y2: ny2 };
+
+  if (left) {
+    const lw = next[left.index];
+    if (left.touchEnd === 2) {
+      lw.x2 = nx1;
+      lw.y2 = ny1;
+    } else {
+      lw.x1 = nx1;
+      lw.y1 = ny1;
+    }
+  } else if (shiftL < -2) {
+    next.push(makeFillerStub(win.x1, win.y1, nx1, ny1));
+  }
+
+  if (right) {
+    const rw = next[right.index];
+    if (right.touchEnd === 1) {
+      rw.x1 = nx2;
+      rw.y1 = ny2;
+    } else {
+      rw.x2 = nx2;
+      rw.y2 = ny2;
+    }
+  } else if (shiftR < -2) {
+    next.push(makeFillerStub(nx2, ny2, win.x2, win.y2));
+  }
+
+  return next.filter((w) => Math.hypot(w.x2 - w.x1, w.y2 - w.y1) >= 2);
 }
 
 // ============================================================================

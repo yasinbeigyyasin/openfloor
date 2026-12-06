@@ -49,11 +49,15 @@ import {
   FLOOR_PRESETS,
   FURNITURE_CATALOG,
   isDoorKind,
+  isRadiatorKind,
   PLASTER_COLORS,
+  RADIATOR_COLORS,
   STONE_COLORS,
   WALL_COLORS,
   WALL_HEIGHT_PRESETS,
   WALL_PRESETS,
+  WHITEBOARD_COLORS,
+  WINDOW_FRAME_COLORS,
   ZONE_STYLE_PRESETS,
   type BuildTool,
   type DoorSide,
@@ -80,6 +84,11 @@ export interface BuilderConfig {
   furnitureKind: FurnitureKind;
   color: string;
   rotationRad: number;
+  boardHeightM: number; // default height for free_whiteboard (0.3..3.0m)
+  boardMountY: number; // default bottom elevation for free_whiteboard (0.15..2.4m)
+  windowHeightM: number; // default glass height for wall_window (0.35..3.0m)
+  windowSillM: number; // default sill height for wall_window (0.15..2.2m)
+  windowFrameColor: string; // hex frame color for wall_window
   seatStyle: Extract<NonNullable<SeatPoint['style']>, 'office' | 'stool' | 'wood'>;
   zoneKind: 'private' | 'stage';
   zoneName: string;
@@ -112,6 +121,16 @@ interface WorldBuilderPanelProps {
   selectedWallHeightM?: number;
   selectedWallPlasterCount?: number;
   selectedStairElevM?: number | null;
+  selectedFurnitureKind?: FurnitureKind | null;
+  selectedBoardInfo?: { widthM: number; heightM: number; mountY: number } | null;
+  selectedWindowInfo?: {
+    widthM: number;
+    maxWidthM: number;
+    heightM: number;
+    sillM: number;
+    wallHeightM: number;
+    frameColor: string;
+  } | null;
   canUndo: boolean;
   canRedo: boolean;
   savedWorlds: SavedLocalWorld[];
@@ -124,6 +143,13 @@ interface WorldBuilderPanelProps {
   onDuplicateSelected: () => void;
   onResizeSelected: (dw: number, dh: number) => void;
   onAdjustSelectedStairElev?: (deltaM: number) => void;
+  onUpdateSelectedBoard?: (patch: { widthM?: number; heightM?: number; mountY?: number }) => void;
+  onUpdateSelectedWindow?: (patch: {
+    widthM?: number;
+    heightM?: number;
+    sillM?: number;
+    frameColor?: string;
+  }) => void;
   onRecolorSelected: (color: string) => void;
   onChangeSelectedWallMaterial: (material: WallMaterial, framedWindow?: boolean) => void;
   onChangeSelectedWallHeight: (heightM: number) => void;
@@ -156,6 +182,9 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
   selectedWallHeightM,
   selectedWallPlasterCount = 0,
   selectedStairElevM = null,
+  selectedFurnitureKind = null,
+  selectedBoardInfo = null,
+  selectedWindowInfo = null,
   canUndo,
   canRedo,
   savedWorlds,
@@ -168,6 +197,8 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
   onDuplicateSelected,
   onResizeSelected,
   onAdjustSelectedStairElev,
+  onUpdateSelectedBoard,
+  onUpdateSelectedWindow,
   onRecolorSelected,
   onChangeSelectedWallMaterial,
   onChangeSelectedWallHeight,
@@ -221,7 +252,11 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                     : t.builder.hintErase;
 
   const filteredFurniture = FURNITURE_CATALOG.filter(
-    (it) => it.category === furnCat || (furnCat === 'seating' && it.kind === 'tablet_chair'),
+    (it) =>
+      it.category === furnCat ||
+      (furnCat === 'seating' && it.kind === 'tablet_chair') ||
+      (furnCat === 'school' && isRadiatorKind(it.kind)) ||
+      (furnCat === 'decor' && it.kind === 'free_whiteboard'),
   );
   const rotDeg = Math.round((((config.rotationRad * 180) / Math.PI) % 360 + 360) % 360);
 
@@ -534,11 +569,154 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                     </div>
                   </div>
                 )}
+                {selectedBoardInfo && onUpdateSelectedBoard && (
+                  <div className="space-y-2 rounded-xl border border-sky-300/80 bg-sky-50/85 p-2">
+                    <div className="flex items-center justify-between text-[10px] font-bold text-sky-950">
+                      <span>⬜ {locale === 'fa' ? 'ابعاد دقیق وایت‌برد' : 'Whiteboard Dimensions'}</span>
+                      <span className="font-mono tabular-nums">
+                        {selectedBoardInfo.widthM.toFixed(2)}×{selectedBoardInfo.heightM.toFixed(2)}m
+                      </span>
+                    </div>
+                    <label className="block space-y-0.5 text-[10px] text-sky-900">
+                      <div className="flex justify-between">
+                        <span>{locale === 'fa' ? 'عرض (پهنا)' : 'Width'}</span>
+                        <span className="font-mono font-semibold">{selectedBoardInfo.widthM.toFixed(2)}m</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.4}
+                        max={8}
+                        step={0.05}
+                        value={Math.min(8, Math.max(0.4, selectedBoardInfo.widthM))}
+                        onChange={(e) => onUpdateSelectedBoard({ widthM: Number(e.target.value) })}
+                        className="w-full accent-sky-600 cursor-pointer"
+                      />
+                    </label>
+                    <label className="block space-y-0.5 text-[10px] text-sky-900">
+                      <div className="flex justify-between">
+                        <span>{locale === 'fa' ? 'ارتفاع تخته' : 'Height'}</span>
+                        <span className="font-mono font-semibold">{selectedBoardInfo.heightM.toFixed(2)}m</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.35}
+                        max={3.0}
+                        step={0.05}
+                        value={Math.min(3.0, Math.max(0.35, selectedBoardInfo.heightM))}
+                        onChange={(e) => onUpdateSelectedBoard({ heightM: Number(e.target.value) })}
+                        className="w-full accent-sky-600 cursor-pointer"
+                      />
+                    </label>
+                    <label className="block space-y-0.5 text-[10px] text-sky-900">
+                      <div className="flex justify-between">
+                        <span>{locale === 'fa' ? 'فاصله از کف' : 'Height from floor'}</span>
+                        <span className="font-mono font-semibold">{selectedBoardInfo.mountY.toFixed(2)}m</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.15}
+                        max={2.4}
+                        step={0.05}
+                        value={Math.min(2.4, Math.max(0.15, selectedBoardInfo.mountY))}
+                        onChange={(e) => onUpdateSelectedBoard({ mountY: Number(e.target.value) })}
+                        className="w-full accent-sky-600 cursor-pointer"
+                      />
+                    </label>
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      {WHITEBOARD_COLORS.map((wc) => (
+                        <button
+                          key={wc.hex}
+                          type="button"
+                          title={locale === 'fa' ? wc.nameFa : wc.nameEn}
+                          onClick={() => onRecolorSelected(wc.hex)}
+                          style={{ backgroundColor: wc.hex }}
+                          className="h-5 w-5 rounded-full border border-black/25 shadow-xs transition hover:scale-110 cursor-pointer"
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
             {selectedTarget.kind === 'wall' && (
               <div className="space-y-2">
+                {selectedWindowInfo && onUpdateSelectedWindow && (
+                  <div className="space-y-2 rounded-xl border border-sky-300/80 bg-sky-50/90 p-2">
+                    <div className="flex items-center justify-between text-[10px] font-bold text-sky-950">
+                      <span>🪟 {locale === 'fa' ? 'ابعاد پنجره روی دیوار' : 'Wall Window Dimensions'}</span>
+                      <span className="font-mono tabular-nums">
+                        {selectedWindowInfo.widthM.toFixed(2)}×{selectedWindowInfo.heightM.toFixed(2)}m
+                      </span>
+                    </div>
+                    <label className="block space-y-0.5 text-[10px] text-sky-900">
+                      <div className="flex justify-between">
+                        <span>{locale === 'fa' ? 'عرض پنجره' : 'Width'}</span>
+                        <span className="font-mono font-semibold">{selectedWindowInfo.widthM.toFixed(2)}m</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.4}
+                        max={Math.max(selectedWindowInfo.widthM, selectedWindowInfo.maxWidthM, 0.5)}
+                        step={0.05}
+                        value={selectedWindowInfo.widthM}
+                        onChange={(e) => onUpdateSelectedWindow({ widthM: Number(e.target.value) })}
+                        className="w-full accent-sky-600 cursor-pointer"
+                      />
+                    </label>
+                    <label className="block space-y-0.5 text-[10px] text-sky-900">
+                      <div className="flex justify-between">
+                        <span>{locale === 'fa' ? 'ارتفاع پنجره' : 'Glass Height'}</span>
+                        <span className="font-mono font-semibold">{selectedWindowInfo.heightM.toFixed(2)}m</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.35}
+                        max={Math.max(0.4, Number((selectedWindowInfo.wallHeightM - selectedWindowInfo.sillM - 0.12).toFixed(2)))}
+                        step={0.05}
+                        value={selectedWindowInfo.heightM}
+                        onChange={(e) => onUpdateSelectedWindow({ heightM: Number(e.target.value) })}
+                        className="w-full accent-sky-600 cursor-pointer"
+                      />
+                    </label>
+                    <label className="block space-y-0.5 text-[10px] text-sky-900">
+                      <div className="flex justify-between">
+                        <span>{locale === 'fa' ? 'ارتفاع از کف (جان‌پناه)' : 'Sill from floor'}</span>
+                        <span className="font-mono font-semibold">{selectedWindowInfo.sillM.toFixed(2)}m</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.15}
+                        max={Math.max(0.2, Number((selectedWindowInfo.wallHeightM - selectedWindowInfo.heightM - 0.12).toFixed(2)))}
+                        step={0.05}
+                        value={selectedWindowInfo.sillM}
+                        onChange={(e) => onUpdateSelectedWindow({ sillM: Number(e.target.value) })}
+                        className="w-full accent-sky-600 cursor-pointer"
+                      />
+                    </label>
+                    <div>
+                      <div className="mb-1 text-[9.5px] font-semibold text-sky-900">
+                        {locale === 'fa' ? 'رنگ قاب پنجره' : 'Frame color'}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {WINDOW_FRAME_COLORS.map((fc) => (
+                          <button
+                            key={fc.hex}
+                            type="button"
+                            title={locale === 'fa' ? fc.nameFa : fc.nameEn}
+                            onClick={() => onUpdateSelectedWindow({ frameColor: fc.hex })}
+                            style={{ backgroundColor: fc.hex }}
+                            className={`h-5 w-5 rounded-full border shadow-xs transition cursor-pointer ${
+                              selectedWindowInfo.frameColor.toUpperCase() === fc.hex.toUpperCase()
+                                ? 'scale-110 border-[var(--color-ink)] ring-2 ring-sky-500'
+                                : 'border-black/25 hover:scale-105'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
                 <div>
                   <div className="mb-1 text-[10.5px] text-[var(--color-ink-muted)]">
                     {t.builder.wallMaterial}
@@ -715,7 +893,52 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
             )}
 
             {(selectedTarget.kind === 'furniture' || selectedTarget.kind === 'seat') && (
-              <div>
+              <div className="space-y-1.5">
+                {selectedTarget.kind === 'furniture' &&
+                  (selectedFurnitureKind === 'teacher_desk' ||
+                    selectedFurnitureKind === 'stone_dais' ||
+                    selectedFurnitureKind === 'stairs' ||
+                    selectedFurnitureKind === 'tall_stairs' ||
+                    selectedFurnitureKind === 'step_stairs') && (
+                    <div className="rounded-lg border border-stone-300/80 bg-stone-100/80 p-1.5">
+                      <div className="mb-1 text-[9.5px] font-semibold text-stone-700">
+                        🪨 {locale === 'fa' ? 'رنگ سنگ' : 'Stone finish'}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {STONE_COLORS.map((sc) => (
+                          <button
+                            key={sc.hex}
+                            type="button"
+                            title={locale === 'fa' ? sc.nameFa : sc.nameEn}
+                            onClick={() => onRecolorSelected(sc.hex)}
+                            style={{ backgroundColor: sc.hex }}
+                            className="h-5 w-5 rounded-full border border-black/25 shadow-xs transition hover:scale-110 cursor-pointer"
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                {selectedTarget.kind === 'furniture' &&
+                  selectedFurnitureKind &&
+                  isRadiatorKind(selectedFurnitureKind) && (
+                    <div className="rounded-lg border border-slate-300/80 bg-slate-100/80 p-1.5">
+                      <div className="mb-1 text-[9.5px] font-semibold text-slate-700">
+                        ♨️ {locale === 'fa' ? 'رنگ شوفاژ' : 'Radiator finish'}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {RADIATOR_COLORS.map((rc) => (
+                          <button
+                            key={rc.hex}
+                            type="button"
+                            title={locale === 'fa' ? rc.nameFa : rc.nameEn}
+                            onClick={() => onRecolorSelected(rc.hex)}
+                            style={{ backgroundColor: rc.hex }}
+                            className="h-5 w-5 rounded-full border border-black/25 shadow-xs transition hover:scale-110 cursor-pointer"
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 <div className="mb-1.5 text-[10.5px] text-[var(--color-ink-muted)]">
                   {t.builder.colorLabel}
                 </div>
@@ -1419,7 +1642,8 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
             {(config.furnitureKind === 'stairs' ||
               config.furnitureKind === 'tall_stairs' ||
               config.furnitureKind === 'step_stairs' ||
-              config.furnitureKind === 'stone_dais') && (
+              config.furnitureKind === 'stone_dais' ||
+              config.furnitureKind === 'teacher_desk') && (
               <div className="rounded-xl border border-stone-300/80 bg-stone-100/80 p-2">
                 <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold text-stone-700">
                   <span>
@@ -1427,9 +1651,13 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                       ? locale === 'fa'
                         ? 'نوع سنگ نیم‌سن'
                         : 'Stone dais finish'
-                      : locale === 'fa'
-                        ? 'نوع سنگ پله'
-                        : 'Stone stair finish'}
+                      : config.furnitureKind === 'teacher_desk'
+                        ? locale === 'fa'
+                          ? 'نوع سنگ میز معلم نیم‌گرد'
+                          : 'Stone desk finish'
+                        : locale === 'fa'
+                          ? 'نوع سنگ پله'
+                          : 'Stone stair finish'}
                   </span>
                   <span className="text-stone-900">
                     {STONE_COLORS.find((c) => c.hex.toUpperCase() === config.color.toUpperCase())?.[
@@ -1459,6 +1687,179 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                       }`}
                     />
                   ))}
+                </div>
+              </div>
+            )}
+
+            {isRadiatorKind(config.furnitureKind) && (
+              <div className="space-y-2 rounded-xl border border-slate-300/80 bg-slate-100/80 p-2">
+                <div className="flex items-center justify-between text-[10px] font-semibold text-slate-700">
+                  <span>♨️ {locale === 'fa' ? 'سایز شوفاژ' : 'Radiator size'}</span>
+                  <span className="text-slate-900">
+                    {RADIATOR_COLORS.find((c) => c.hex.toUpperCase() === config.color.toUpperCase())?.[
+                      locale === 'fa' ? 'nameFa' : 'nameEn'
+                    ] ?? config.color}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1">
+                  {(
+                    [
+                      ['radiator_sm', locale === 'fa' ? 'کوچک (۶ پره)' : 'Small'],
+                      ['radiator_md', locale === 'fa' ? 'متوسط (۱۲ پره)' : 'Medium'],
+                      ['radiator_lg', locale === 'fa' ? 'بزرگ (۲۰ پره)' : 'Large'],
+                    ] as const
+                  ).map(([rk, lbl]) => (
+                    <button
+                      key={rk}
+                      type="button"
+                      onClick={() => onChangeConfig({ furnitureKind: rk })}
+                      className={`rounded-lg border px-1.5 py-1 text-[9.5px] font-bold transition cursor-pointer ${
+                        config.furnitureKind === rk
+                          ? 'border-[var(--color-ink)] bg-[var(--color-ink)] text-white'
+                          : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+                <p className="rounded-lg bg-white/80 px-2 py-1 text-[10px] leading-relaxed text-slate-700">
+                  {locale === 'fa'
+                    ? '🧲 نزدیک دیوار یا زیر پنجره ببر تا خودکار به همان سمت دیوار بچسبد (ارتفاع ۷۰cm · فیت زیر پنجره).'
+                    : '🧲 Move near any wall or under a window to auto-snap flush to that side (70cm tall · fits below sills).'}
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {RADIATOR_COLORS.map((rc) => (
+                    <button
+                      key={rc.hex}
+                      type="button"
+                      title={locale === 'fa' ? rc.nameFa : rc.nameEn}
+                      onClick={() => onChangeConfig({ color: rc.hex })}
+                      style={{ backgroundColor: rc.hex }}
+                      className={`h-6 w-6 rounded-full border shadow-xs transition cursor-pointer ${
+                        config.color.toUpperCase() === rc.hex.toUpperCase()
+                          ? 'scale-110 border-[var(--color-ink)] ring-2 ring-[var(--color-accent)]'
+                          : 'border-black/25 hover:scale-105'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {config.furnitureKind === 'free_whiteboard' && (
+              <div className="space-y-2 rounded-xl border border-sky-300/80 bg-sky-50/85 p-2">
+                <p className="rounded-lg bg-white/85 px-2 py-1 text-[10px] leading-relaxed text-sky-950">
+                  {locale === 'fa'
+                    ? '🖱️ روی دیوار کلیک کن و بکش! افقی = عرض دلخواه · مورب روی دیوار = عرض و ارتفاع همزمان! در فضای آزاد هم می‌توانی بکشی.'
+                    : '🖱️ Click & drag on a wall (horizontal = width, diagonal = width × height!), or drag freely anywhere on the floor.'}
+                </p>
+                <label className="block space-y-0.5 text-[10px] text-sky-950">
+                  <div className="flex justify-between font-semibold">
+                    <span>{locale === 'fa' ? 'ارتفاع پیش‌فرض تخته' : 'Default board height'}</span>
+                    <span className="font-mono">{config.boardHeightM.toFixed(2)}m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.4}
+                    max={2.6}
+                    step={0.05}
+                    value={config.boardHeightM}
+                    onChange={(e) => onChangeConfig({ boardHeightM: Number(e.target.value) })}
+                    className="w-full accent-sky-600 cursor-pointer"
+                  />
+                </label>
+                <label className="block space-y-0.5 text-[10px] text-sky-950">
+                  <div className="flex justify-between font-semibold">
+                    <span>{locale === 'fa' ? 'فاصله از کف' : 'Height from floor'}</span>
+                    <span className="font-mono">{config.boardMountY.toFixed(2)}m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.2}
+                    max={2.2}
+                    step={0.05}
+                    value={config.boardMountY}
+                    onChange={(e) => onChangeConfig({ boardMountY: Number(e.target.value) })}
+                    className="w-full accent-sky-600 cursor-pointer"
+                  />
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {WHITEBOARD_COLORS.map((wc) => (
+                    <button
+                      key={wc.hex}
+                      type="button"
+                      title={locale === 'fa' ? wc.nameFa : wc.nameEn}
+                      onClick={() => onChangeConfig({ color: wc.hex })}
+                      style={{ backgroundColor: wc.hex }}
+                      className={`h-6 w-6 rounded-full border shadow-xs transition cursor-pointer ${
+                        config.color.toUpperCase() === wc.hex.toUpperCase()
+                          ? 'scale-110 border-[var(--color-ink)] ring-2 ring-sky-500'
+                          : 'border-black/25 hover:scale-105'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {config.furnitureKind === 'wall_window' && (
+              <div className="space-y-2 rounded-xl border border-sky-400/70 bg-sky-50/90 p-2">
+                <p className="rounded-lg bg-white/90 px-2 py-1 text-[10px] leading-relaxed text-sky-950">
+                  {locale === 'fa'
+                    ? '🪟 فقط روی دیوار نصب می‌شود! ماوس را روی دیوار آجری یا گچی ببر، کلیک کن و بکش (افقی: عرض دلخواه · مورب: عرض و ارتفاع همزمان!).'
+                    : '🪟 Wall-only! Hover any solid or brick wall, then click & drag (horizontal = width, diagonal = width × height!).'}
+                </p>
+                <label className="block space-y-0.5 text-[10px] text-sky-950">
+                  <div className="flex justify-between font-semibold">
+                    <span>{locale === 'fa' ? 'ارتفاع پیش‌فرض پنجره' : 'Default window height'}</span>
+                    <span className="font-mono">{config.windowHeightM.toFixed(2)}m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.35}
+                    max={2.8}
+                    step={0.05}
+                    value={config.windowHeightM}
+                    onChange={(e) => onChangeConfig({ windowHeightM: Number(e.target.value) })}
+                    className="w-full accent-sky-600 cursor-pointer"
+                  />
+                </label>
+                <label className="block space-y-0.5 text-[10px] text-sky-950">
+                  <div className="flex justify-between font-semibold">
+                    <span>{locale === 'fa' ? 'ارتفاع از کف (جان‌پناه)' : 'Sill height from floor'}</span>
+                    <span className="font-mono">{config.windowSillM.toFixed(2)}m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.15}
+                    max={2.2}
+                    step={0.05}
+                    value={config.windowSillM}
+                    onChange={(e) => onChangeConfig({ windowSillM: Number(e.target.value) })}
+                    className="w-full accent-sky-600 cursor-pointer"
+                  />
+                </label>
+                <div>
+                  <div className="mb-1 text-[9.5px] font-semibold text-sky-900">
+                    {locale === 'fa' ? 'رنگ قاب پنجره' : 'Frame color'}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {WINDOW_FRAME_COLORS.map((fc) => (
+                      <button
+                        key={fc.hex}
+                        type="button"
+                        title={locale === 'fa' ? fc.nameFa : fc.nameEn}
+                        onClick={() => onChangeConfig({ windowFrameColor: fc.hex, color: fc.hex })}
+                        style={{ backgroundColor: fc.hex }}
+                        className={`h-6 w-6 rounded-full border shadow-xs transition cursor-pointer ${
+                          config.windowFrameColor.toUpperCase() === fc.hex.toUpperCase()
+                            ? 'scale-110 border-[var(--color-ink)] ring-2 ring-sky-500'
+                            : 'border-black/25 hover:scale-105'
+                        }`}
+                      />
+                    ))}
+                  </div>
                 </div>
               </div>
             )}

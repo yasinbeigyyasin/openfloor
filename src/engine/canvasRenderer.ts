@@ -1610,27 +1610,85 @@ function drawFurniture(ctx: CanvasRenderingContext2D, item: FurnitureItem) {
     case 'teacher_desk': {
       ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
       ctx.rotate(item.rotation ?? 0);
-      // Flat rectangular back (-y) with graceful curved D-front bow (+y) toward students
+      // Slim stone semi-round D-front teacher desk
       const hw = item.w / 2;
       const hh = item.h / 2;
+      const rawCol = item.color ?? '#CEC8BD';
+      const stoneFill = rawCol.toUpperCase() === '#9C714A' ? '#CEC8BD' : rawCol;
       ctx.beginPath();
       ctx.moveTo(-hw, -hh);
       ctx.lineTo(hw, -hh);
-      ctx.lineTo(hw, hh * 0.42);
-      ctx.quadraticCurveTo(0, hh * 1.48, -hw, hh * 0.42);
+      ctx.lineTo(hw, hh * 0.24);
+      ctx.quadraticCurveTo(0, hh * 1.18, -hw, hh * 0.24);
       ctx.closePath();
-      ctx.fillStyle = item.color ?? '#9C714A';
+      ctx.fillStyle = stoneFill;
       ctx.fill();
-      ctx.strokeStyle = '#6E4E31';
+      ctx.strokeStyle = '#5D5850';
       ctx.lineWidth = 2;
       ctx.stroke();
-      // Globe dot & laptop
-      ctx.fillStyle = item.accent ?? '#3B7EA1';
+      // Subtle inner stone bevel seam + proportional globe & laptop
+      const pr = Math.max(4, Math.min(7, item.w * 0.08));
+      ctx.fillStyle = '#3B7EA1';
       ctx.beginPath();
-      ctx.arc(item.w * 0.32, 2, 9, 0, Math.PI * 2);
+      ctx.arc(item.w * 0.3, 1, pr, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = '#2B2825';
-      ctx.fillRect(-14, -10, 24, 16);
+      const lw = Math.max(10, Math.min(20, item.w * 0.22));
+      const lh = Math.max(7, Math.min(13, item.h * 0.32));
+      ctx.fillStyle = '#2B2E33';
+      ctx.fillRect(-lw / 2, -lh / 2 - 2, lw, lh);
+      break;
+    }
+
+    case 'free_whiteboard': {
+      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+      ctx.rotate(item.rotation ?? 0);
+      ctx.fillStyle = item.color ?? '#F7F9FB';
+      roundRectPath(ctx, -item.w / 2, -Math.max(3, item.h / 2), item.w, Math.max(6, item.h), 2);
+      ctx.fill();
+      ctx.strokeStyle = '#94A3B8';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.fillStyle = '#38BDF8';
+      ctx.fillRect(-item.w * 0.16, Math.max(1.5, item.h / 2 - 1.5), item.w * 0.32, 2);
+      break;
+    }
+
+    case 'radiator_sm':
+    case 'radiator_md':
+    case 'radiator_lg': {
+      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+      ctx.rotate(item.rotation ?? 0);
+      const rh = Math.max(7, item.h);
+      ctx.fillStyle = item.color ?? '#F1F2F4';
+      roundRectPath(ctx, -item.w / 2, -rh / 2, item.w, rh, 2.5);
+      ctx.fill();
+      ctx.strokeStyle = '#64748B';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      const fins = Math.max(4, Math.round(item.w / 5));
+      ctx.strokeStyle = 'rgba(71, 85, 105, 0.48)';
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      for (let i = 1; i < fins; i++) {
+        const fx = -item.w / 2 + (i / fins) * item.w;
+        ctx.moveTo(fx, -rh / 2 + 1);
+        ctx.lineTo(fx, rh / 2 - 1);
+      }
+      ctx.stroke();
+      // Left brass/chrome radiator valve nub
+      ctx.fillStyle = '#CFA85A';
+      ctx.fillRect(-item.w / 2 - 2.5, -2, 2.5, 4);
+      break;
+    }
+
+    case 'wall_window': {
+      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+      ctx.rotate(item.rotation ?? 0);
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.45)';
+      ctx.fillRect(-item.w / 2, -item.h / 2, item.w, item.h);
+      ctx.strokeStyle = '#0284C7';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(-item.w / 2, -item.h / 2, item.w, item.h);
       break;
     }
 

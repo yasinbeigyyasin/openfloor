@@ -577,6 +577,18 @@ function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
                 ),
             }
           : {}),
+        ...(typeof w?.winSillM === 'number' && Number.isFinite(w.winSillM)
+          ? { winSillM: Number(clampFinite(w.winSillM, 0.1, 5.0, 0.86).toFixed(2)) }
+          : {}),
+        ...(typeof w?.winHeightM === 'number' && Number.isFinite(w.winHeightM)
+          ? { winHeightM: Number(clampFinite(w.winHeightM, 0.25, 5.5, 1.45).toFixed(2)) }
+          : {}),
+        ...(w?.winBaseMaterial === 'brick' || w?.winBaseMaterial === 'solid'
+          ? { winBaseMaterial: w.winBaseMaterial as 'solid' | 'brick' }
+          : {}),
+        ...(typeof w?.winFrameColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(w.winFrameColor.trim())
+          ? { winFrameColor: w.winFrameColor.trim() }
+          : {}),
       }))
     : [];
 
@@ -586,8 +598,8 @@ function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
         kind: typeof it?.kind === 'string' ? it.kind.slice(0, 32) : 'round_table',
         x: clampFinite(it?.x, 0, MAX_COORD_X, 500),
         y: clampFinite(it?.y, 0, MAX_COORD_Y, 500),
-        w: clampFinite(it?.w, 8, 2400, 64),
-        h: clampFinite(it?.h, 8, 2400, 64),
+        w: clampFinite(it?.w, 6, 2400, 64),
+        h: clampFinite(it?.h, 4, 2400, 64),
         rotation: typeof it?.rotation === 'number' && Number.isFinite(it.rotation) ? it.rotation : 0,
         color: typeof it?.color === 'string' ? it.color.slice(0, 32) : undefined,
         accent: typeof it?.accent === 'string' ? it.accent.slice(0, 32) : undefined,
@@ -595,6 +607,12 @@ function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
         level: (it?.level === 2 ? 2 : it?.level === 1 ? 1 : 0) as 0 | 1 | 2,
         ...(typeof it?.baseElevM === 'number' && Number.isFinite(it.baseElevM) && it.baseElevM > 0.001
           ? { baseElevM: Number(clampFinite(it.baseElevM, 0, 6, 0).toFixed(2)) }
+          : {}),
+        ...(typeof it?.heightM === 'number' && Number.isFinite(it.heightM) && it.heightM > 0.05
+          ? { heightM: Number(clampFinite(it.heightM, 0.25, 4.5, 1.2).toFixed(2)) }
+          : {}),
+        ...(typeof it?.mountY === 'number' && Number.isFinite(it.mountY) && it.mountY >= 0
+          ? { mountY: Number(clampFinite(it.mountY, 0, 5.0, 0.95).toFixed(2)) }
           : {}),
       }))
     : [];

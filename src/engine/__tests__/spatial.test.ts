@@ -37,15 +37,21 @@ import {
   computeResizedRect,
   computeResizedRoomFromSnapshot,
   computeWallCornerJoins,
+  computeWallMountedBoardItem,
   describeHitTarget,
   DOOR_COLORS,
   FURNITURE_CATALOG,
   hitTestMapElement,
   hitTestRoomCorner2D,
+  insertFreeWallWindow,
   isDoorKind,
+  isRadiatorKind,
+  isWallWindowTarget,
   mergeRoomWalls,
   pickWallFace2D,
+  RADIATOR_COLORS,
   removeWallPlaster,
+  resizeWindowWallWidth,
   resolvePlasterBandV,
   resolveResizableBounds,
   STONE_COLORS,
@@ -55,10 +61,13 @@ import {
   snapStairChain,
   snapToWallAnchor,
   snapToWallEndpoint,
+  snapWallMountToWall,
   splitWallsForDoorway,
   splitWallsForWindow,
   WALL_COLORS,
   WALL_HEIGHT_PRESETS,
+  WHITEBOARD_COLORS,
+  WINDOW_FRAME_COLORS,
 } from '../builderCatalog';
 import { RoomManager, sanitizeRoomId } from '../../../server/rooms';
 import type { WebSocket } from 'ws';
@@ -2359,14 +2368,14 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
       expect(seats[0].y).toBe(Math.round(100 + p.h / 2));
     }
 
-    // 4. Five distinct teacher desk presets spanning small -> medium -> large -> L-shape + lectern, all with auto-seat & valid round-trip
+    // 4. Five distinct teacher desk presets (incl. slim stone semi-round teacher_desk) all with auto-seat & valid round-trip
     const sm = byKind('teacher_desk_sm')!;
     const md = byKind('teacher_desk')!;
     const lg = byKind('teacher_desk_lg')!;
     const lDesk = byKind('teacher_desk_l')!;
     const lec = byKind('teacher_desk_lectern')!;
-    expect(sm.w).toBeLessThan(md.w);
-    expect(md.w).toBeLessThan(lg.w);
+    expect(md.w).toBeLessThan(sm.w);
+    expect(sm.w).toBeLessThan(lg.w);
     expect(lDesk.h).toBeGreaterThan(lg.h);
     expect(lec.w).toBeGreaterThan(sm.w);
 
@@ -2725,5 +2734,157 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     // Round-trip tablet_chair in `.openfloor.json`
     const rt = applyCustomMapPatch(parseMapFile(serializeMapFile(m))!.patch);
     expect(rt.furniture.find((f) => f.id === 'tc_1')?.kind).toBe('tablet_chair');
+  });
+
+  it('supports 3 radiator sizes, slimmer stone teacher_desk, free-size whiteboard, and strictly wall-only free-size window', () => {
+    // 1. Three ascending radiator sizes + wall/under-window snapping on front & back faces
+    const radSm = FURNITURE_CATALOG.find((p) => p.kind === 'radiator_sm')!;
+    const radMd = FURNITURE_CATALOG.find((p) => p.kind === 'radiator_md')!;
+    const radLg = FURNITURE_CATALOG.find((p) => p.kind === 'radiator_lg')!;
+    expect(radSm && radMd && radLg).toBeTruthy();
+    expect(isRadiatorKind(radSm.kind)).toBe(true);
+    expect(isRadiatorKind(radMd.kind)).toBe(true);
+    expect(isRadiatorKind(radLg.kind)).toBe(true);
+    expect(radSm.w).toBeLessThan(radMd.w);
+    expect(radMd.w).toBeLessThan(radLg.w);
+    expect(RADIATOR_COLORS.length).toBeGreaterThanOrEqual(4);
+
+    const winWall = {
+      id: 'win_u_test',
+      x1: 100,
+      y1: 200,
+      x2: 360,
+      y2: 200,
+      thickness: 20,
+      material: 'glass' as const,
+      occlusionHz: 1150,
+      attenuation: 0.52,
+    };
+    const radFront = snapWallMountToWall(
+      [winWall],
+      { id: 'r1', kind: 'radiator_md', x: 200, y: 218, w: radMd.w, h: radMd.h, solid: false },
+      { allowWindowWalls: true },
+    );
+    expect(radFront.snapped).toBe(true);
+    expect(radFront.side).toBe('front');
+    expect(radFront.item.y + radFront.item.h / 2).toBeGreaterThan(200);
+
+    const radBack = snapWallMountToWall(
+      [winWall],
+      { id: 'r2', kind: 'radiator_sm', x: 200, y: 176, w: radSm.w, h: radSm.h, solid: false },
+      { allowWindowWalls: true },
+    );
+    expect(radBack.snapped).toBe(true);
+    expect(radBack.side).toBe('back');
+    expect(radBack.item.y + radBack.item.h / 2).toBeLessThan(200);
+
+    // 2. Slimmer stone semi-round teacher_desk
+    const tDesk = FURNITURE_CATALOG.find((p) => p.kind === 'teacher_desk')!;
+    expect(tDesk.w).toBeLessThanOrEqual(80);
+    expect(tDesk.h).toBeLessThanOrEqual(42);
+    expect(STONE_COLORS.some((c) => c.hex.toUpperCase() === tDesk.defaultColor.toUpperCase())).toBe(true);
+    const cls = getMap('classroom');
+    const clsDesk = cls.furniture.find((f) => f.id === 'cls_teacher_desk')!;
+    expect(clsDesk.w).toBeLessThan(130);
+    expect(clsDesk.color?.toUpperCase()).toBe('#CEC8BD');
+
+    // 3. Free-size magnetic whiteboard flush on wall with exact custom width, height & mountY
+    expect(WHITEBOARD_COLORS.length).toBeGreaterThanOrEqual(4);
+    const brickWall = {
+      id: 'w_brick_main',
+      x1: 100,
+      y1: 400,
+      x2: 500,
+      y2: 400,
+      thickness: 20,
+      material: 'brick' as const,
+      occlusionHz: 280,
+      attenuation: 0.1,
+      color: '#A84E3A',
+      heightM: 3.1,
+      plasters: [{ side: 'front' as const, u1: 0, u2: 1, color: '#F4EFE6' }],
+    };
+    const board = computeWallMountedBoardItem({
+      id: 'wb_custom',
+      wall: brickWall,
+      side: 'front',
+      u1: 0.2,
+      u2: 0.7,
+      heightM: 1.45,
+      mountY: 0.85,
+      color: '#F7F9FB',
+    });
+    expect(board.kind).toBe('free_whiteboard');
+    expect(board.w).toBeCloseTo(200, 0);
+    expect(board.heightM).toBe(1.45);
+    expect(board.mountY).toBe(0.85);
+    expect(board.y + board.h / 2).toBeGreaterThan(400 + 10);
+
+    // 4. Strictly wall-only free-size window cutter & in-place width resizing
+    expect(WINDOW_FRAME_COLORS.length).toBeGreaterThanOrEqual(5);
+    expect(isWallWindowTarget(brickWall)).toBe(true);
+    expect(isWallWindowTarget(winWall)).toBe(false);
+    const rejectedMissing = insertFreeWallWindow([brickWall], 'missing_wall', 50, 150);
+    expect(rejectedMissing.ok).toBe(false);
+    expect(rejectedMissing.windowWall).toBeNull();
+    expect(rejectedMissing.walls).toHaveLength(1);
+
+    const hedgeWall = {
+      id: 'w_hedge',
+      x1: 0,
+      y1: 0,
+      x2: 300,
+      y2: 0,
+      thickness: 20,
+      material: 'hedge' as const,
+      occlusionHz: 780,
+      attenuation: 0.42,
+    };
+    const rejectedHedge = insertFreeWallWindow([hedgeWall], 'w_hedge', 40, 180);
+    expect(rejectedHedge.ok).toBe(false);
+    expect(rejectedHedge.walls).toHaveLength(1);
+
+    const cut = insertFreeWallWindow([brickWall], 'w_brick_main', 120, 260, {
+      winSillM: 0.95,
+      winHeightM: 1.35,
+      winFrameColor: '#24272B',
+    });
+    expect(cut.ok).toBe(true);
+    expect(cut.walls).toHaveLength(3);
+    const created = cut.windowWall!;
+    expect(created.id.startsWith('win_u_')).toBe(true);
+    expect(created.thickness).toBe(20);
+    expect(created.winBaseMaterial).toBe('brick');
+    expect(created.winSillM).toBe(0.95);
+    expect(created.winHeightM).toBe(1.35);
+    expect(created.winFrameColor).toBe('#24272B');
+    expect(Math.hypot(created.x2 - created.x1, created.y2 - created.y1)).toBe(140);
+    // Remapped one-sided plaster preserved across left stub, window knee/header, and right stub
+    expect(cut.walls[0].plasters?.length).toBe(1);
+    expect(cut.walls[1].plasters?.length).toBe(1);
+    expect(cut.walls[2].plasters?.length).toBe(1);
+
+    // Resize window wider from 140px -> 220px seamlessly shrinking collinear brick neighbor stubs
+    const widened = resizeWindowWallWidth(cut.walls, created.id, 220);
+    const wWin = widened.find((w) => w.id === created.id)!;
+    expect(Math.hypot(wWin.x2 - wWin.x1, wWin.y2 - wWin.y1)).toBe(220);
+    const totalLen = widened.reduce((acc, w) => acc + Math.hypot(w.x2 - w.x1, w.y2 - w.y1), 0);
+    expect(totalLen).toBe(400);
+
+    // Full `.openfloor.json` serialization round-trip preserves all new properties
+    const m = cloneMap(studioMap);
+    m.walls = widened;
+    m.furniture = [radFront.item, board];
+    const rt = applyCustomMapPatch(parseMapFile(serializeMapFile(m))!.patch);
+    const rtWin = rt.walls.find((w) => w.id === created.id)!;
+    expect(rtWin.winSillM).toBe(0.95);
+    expect(rtWin.winHeightM).toBe(1.35);
+    expect(rtWin.winBaseMaterial).toBe('brick');
+    expect(rtWin.winFrameColor).toBe('#24272B');
+    const rtBoard = rt.furniture.find((f) => f.id === 'wb_custom')!;
+    expect(rtBoard.kind).toBe('free_whiteboard');
+    expect(rtBoard.heightM).toBe(1.45);
+    expect(rtBoard.mountY).toBe(0.85);
+    expect(rt.furniture.find((f) => f.id === 'r1')?.kind).toBe('radiator_md');
   });
 });

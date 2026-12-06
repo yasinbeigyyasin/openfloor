@@ -60,6 +60,10 @@ export interface CustomMapPatch {
       color: string;
       finish?: 'plaster' | 'brick';
     }>;
+    winSillM?: number;
+    winHeightM?: number;
+    winBaseMaterial?: 'solid' | 'brick';
+    winFrameColor?: string;
   }>;
   furniture: Array<{
     id: string;
@@ -74,6 +78,8 @@ export interface CustomMapPatch {
     solid: boolean;
     level?: 0 | 1 | 2;
     baseElevM?: number;
+    heightM?: number;
+    mountY?: number;
   }>;
   seats: Array<{
     id: string;

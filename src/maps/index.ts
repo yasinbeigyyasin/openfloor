@@ -82,6 +82,12 @@ export function toCustomMapPatch(map: MapDefinition): CustomMapPatch {
       ...(typeof it.baseElevM === 'number' && it.baseElevM > 0.001
         ? { baseElevM: Number(it.baseElevM.toFixed(2)) }
         : {}),
+      ...(typeof it.heightM === 'number' && Number.isFinite(it.heightM) && it.heightM > 0.05
+        ? { heightM: Number(it.heightM.toFixed(2)) }
+        : {}),
+      ...(typeof it.mountY === 'number' && Number.isFinite(it.mountY) && it.mountY >= 0
+        ? { mountY: Number(it.mountY.toFixed(2)) }
+        : {}),
     })),
     seats: map.seats.map((s) => ({ ...s })),
   };
@@ -207,10 +213,11 @@ const VALID_FURNITURE = new Set<FurnitureKind>([
   'school_desk', 'single_desk',
   'teacher_desk', 'teacher_desk_sm', 'teacher_desk_lg', 'teacher_desk_l', 'teacher_desk_lectern',
   'single_chair', 'armchair', 'tufted_chair', 'tablet_chair',
-  'chalkboard', 'locker',
+  'chalkboard', 'free_whiteboard', 'locker',
   'noticeboard', 'lab_table', 'water_cooler', 'trash_bin',
   'doorway', 'single_door', 'double_door', 'iron_door', 'iron_double_door',
-  'window_frame', 'stairs', 'tall_stairs', 'step_stairs', 'stone_dais',
+  'window_frame', 'wall_window', 'radiator_sm', 'radiator_md', 'radiator_lg',
+  'stairs', 'tall_stairs', 'step_stairs', 'stone_dais',
   'platform', 'roof_slab', 'rooftop_deck', 'water_tank', 'ac_unit', 'canopy', 'pillar', 'railing',
   'basketball_hoop', 'soccer_goal', 'volleyball_net',
   'kitchen_counter', 'kitchen_sink', 'fridge', 'stove', 'samovar',
@@ -310,6 +317,18 @@ export function applyCustomMapPatch(patch: CustomMapPatch): MapDefinition {
           })
           .filter((p) => p.u2 - p.u1 >= 0.01 && (p.v2 ?? 1) - (p.v1 ?? 0) >= 0.04)
       : undefined,
+    ...(typeof w.winSillM === 'number' && Number.isFinite(w.winSillM)
+      ? { winSillM: Number(clamp(w.winSillM, 0.1, 5.0).toFixed(2)) }
+      : {}),
+    ...(typeof w.winHeightM === 'number' && Number.isFinite(w.winHeightM)
+      ? { winHeightM: Number(clamp(w.winHeightM, 0.25, 5.5).toFixed(2)) }
+      : {}),
+    ...(w.winBaseMaterial === 'brick' || w.winBaseMaterial === 'solid'
+      ? { winBaseMaterial: w.winBaseMaterial }
+      : {}),
+    ...(typeof w.winFrameColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(w.winFrameColor.trim())
+      ? { winFrameColor: w.winFrameColor.trim() }
+      : {}),
   }));
 
   base.furniture = (patch.furniture ?? []).slice(0, 800).map((it, i): FurnitureItem => ({
@@ -319,8 +338,8 @@ export function applyCustomMapPatch(patch: CustomMapPatch): MapDefinition {
       : 'round_table',
     x: clamp(it.x, 0, base.width),
     y: clamp(it.y, 0, base.height),
-    w: clamp(it.w, 8, 2400),
-    h: clamp(it.h, 8, 2400),
+    w: clamp(it.w, 6, 2400),
+    h: clamp(it.h, 4, 2400),
     rotation: typeof it.rotation === 'number' && Number.isFinite(it.rotation) ? it.rotation : 0,
     color: typeof it.color === 'string' ? it.color.slice(0, 32) : undefined,
     accent: typeof it.accent === 'string' ? it.accent.slice(0, 32) : undefined,
@@ -328,6 +347,12 @@ export function applyCustomMapPatch(patch: CustomMapPatch): MapDefinition {
     level: it.level === 2 ? 2 : it.level === 1 ? 1 : undefined,
     ...(typeof it.baseElevM === 'number' && Number.isFinite(it.baseElevM) && it.baseElevM > 0.001
       ? { baseElevM: Number(clamp(it.baseElevM, 0, 6).toFixed(2)) }
+      : {}),
+    ...(typeof it.heightM === 'number' && Number.isFinite(it.heightM) && it.heightM > 0.05
+      ? { heightM: Number(clamp(it.heightM, 0.25, 4.5).toFixed(2)) }
+      : {}),
+    ...(typeof it.mountY === 'number' && Number.isFinite(it.mountY) && it.mountY >= 0
+      ? { mountY: Number(clamp(it.mountY, 0, 5.0).toFixed(2)) }
       : {}),
   }));
 
