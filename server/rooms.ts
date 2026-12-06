@@ -495,6 +495,9 @@ function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
         accentColor: typeof f?.accentColor === 'string' ? f.accentColor.slice(0, 32) : undefined,
         rounded: typeof f?.rounded === 'number' ? clampFinite(f.rounded, 0, 200, 0) : undefined,
         level: (f?.level === 2 ? 2 : f?.level === 1 ? 1 : 0) as 0 | 1 | 2,
+        ...(typeof f?.elevM === 'number' && Number.isFinite(f.elevM) && f.elevM > 0.005
+          ? { elevM: Number(clampFinite(f.elevM, 0, 2.0, 0).toFixed(2)) }
+          : {}),
       }))
     : [];
 

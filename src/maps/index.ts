@@ -248,6 +248,9 @@ export function applyCustomMapPatch(patch: CustomMapPatch): MapDefinition {
     accentColor: typeof f.accentColor === 'string' ? f.accentColor.slice(0, 32) : undefined,
     rounded: typeof f.rounded === 'number' && Number.isFinite(f.rounded) ? clamp(f.rounded, 0, 200) : undefined,
     level: f.level === 2 ? 2 : f.level === 1 ? 1 : undefined,
+    ...(typeof f.elevM === 'number' && Number.isFinite(f.elevM) && f.elevM > 0.005
+      ? { elevM: Number(clamp(f.elevM, 0, 2.0).toFixed(2)) }
+      : {}),
   }));
 
   base.zones = (patch.zones ?? []).slice(0, 100).map((z, i): MapZone => ({

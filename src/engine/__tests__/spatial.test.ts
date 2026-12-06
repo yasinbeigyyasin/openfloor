@@ -6,6 +6,8 @@ import {
   elevationToStoryLevel,
   findZoneAt,
   getFloorElevation,
+  getFloorSlabBaseElevation,
+  getWallBaseElevation,
   isPointWalkable,
   LEVEL_HEIGHT_M,
   raycastWalls,
@@ -40,6 +42,8 @@ import {
   computeWallMountedBoardItem,
   describeHitTarget,
   DOOR_COLORS,
+  findAdjacentRaisedFloorElev,
+  FLOOR_ELEV_PRESETS,
   FURNITURE_CATALOG,
   hitTestMapElement,
   hitTestRoomCorner2D,
@@ -53,6 +57,7 @@ import {
   removeWallPlaster,
   resizeWindowWallWidth,
   resolvePlasterBandV,
+  setSchoolBuildingElevation,
   resolveResizableBounds,
   STONE_COLORS,
   snapCoord,
@@ -2886,5 +2891,101 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(rtBoard.heightM).toBe(1.45);
     expect(rtBoard.mountY).toBe(0.85);
     expect(rt.furniture.find((f) => f.id === 'r1')?.kind).toBe('radiator_md');
+  });
+
+  it('supports raised school floor plinths (elevM), wall footings, stacked dais/stairs, auto-matched step_stairs & round-trip persistence', () => {
+    expect(FLOOR_ELEV_PRESETS.some((p) => Math.abs(p.value - 0.3) < 0.01)).toBe(true);
+    expect(FLOOR_ELEV_PRESETS.some((p) => Math.abs(p.value - 0.45) < 0.01)).toBe(true);
+
+    const m = cloneMap(studioMap);
+    // Keep index 0 yard at 0m, add a raised 3-step (+0.45m) school room, lawn, pool, F2 & rooftop slabs
+    const room = buildRoomElements({
+      x: 400,
+      y: 400,
+      w: 500,
+      h: 360,
+      wallMaterial: 'brick',
+      floorPresetIdx: 0,
+      doorSide: 'south',
+      withDoorFrame: true,
+      withWindows: false,
+      withPrivateZone: false,
+      roomName: 'School Hall',
+      level: 0,
+      elevM: 0.45,
+    });
+    expect(room.floor.elevM).toBe(0.45);
+    m.floors = [
+      m.floors[0],
+      room.floor,
+      { id: 'fl_lawn', x: 100, y: 100, w: 200, h: 200, surface: 'grass', color: '#789A56' },
+      { id: 'fl_pool', x: 100, y: 360, w: 120, h: 120, surface: 'water', color: '#4E98A0' },
+      { id: 'fl_f2', x: 400, y: 400, w: 500, h: 360, surface: 'terrazzo', color: '#E2DDD4', level: 1, elevM: 0.45 },
+      { id: 'fl_roof', x: 400, y: 400, w: 500, h: 360, surface: 'stone', color: '#C8C3B8', level: 2, elevM: 0.45 },
+    ];
+    m.walls = [...room.walls];
+
+    // Yard stays at 0m; ground school floor rises to 0.45m; F2 to 3.45m; rooftop to 6.45m
+    expect(getFloorElevation(m, 200, 200, 0)).toBeCloseTo(0, 3);
+    expect(getFloorElevation(m, 650, 580, 0)).toBeCloseTo(0.45, 3);
+    expect(getFloorElevation(m, 650, 580, 3.2)).toBeCloseTo(LEVEL_HEIGHT_M + 0.45, 3);
+    expect(getFloorElevation(m, 650, 580, 6.2)).toBeCloseTo(LEVEL_HEIGHT_M * 2 + 0.45, 3);
+    expect(elevationToStoryLevel(0.45)).toBe(0);
+    expect(elevationToStoryLevel(3.45)).toBe(1);
+    expect(elevationToStoryLevel(6.45)).toBe(2);
+
+    // Perimeter & interior walls of raised school rise to 0.45m; perpendicular yard fence stays at 0m
+    expect(getFloorSlabBaseElevation(m, 400, 580, 0, 12)).toBeCloseTo(0.45, 3);
+    for (const w of room.walls) {
+      expect(getWallBaseElevation(m, w)).toBeCloseTo(0.45, 3);
+    }
+    expect(
+      getWallBaseElevation(m, { x1: 400, y1: 400, x2: 200, y2: 400, level: 0 }),
+    ).toBeCloseTo(0, 3);
+
+    // Stone dais & interior flight stairs stack cleanly on top of the +0.45m classroom floor
+    m.furniture = [
+      { id: 'dais_1', kind: 'stone_dais', x: 460, y: 440, w: 180, h: 90, solid: false, level: 0 },
+      { id: 'st_in', kind: 'stairs', x: 740, y: 440, w: 80, h: 120, solid: false, level: 0, baseElevM: 0 },
+      // Entrance 3-step stairs placed right at north yard edge (slightly overlapping top edge of slab)
+      { id: 'entry_steps', kind: 'step_stairs', x: 580, y: 350, w: 140, h: 60, solid: false, level: 0, heightM: 0.45 },
+    ];
+    expect(getFloorElevation(m, 550, 485, 0.45)).toBeCloseTo(0.45 + STONE_DAIS_HEIGHT_M, 3);
+    expect(getFloorElevation(m, 780, 500, 0.8)).toBeCloseTo(0.45 + STAIR_FLIGHT_RISE_M * 0.5, 2);
+
+    // Smooth entry stair ramp from yard (y=350 -> 0m) up through midpoint (y=380 -> 0.225m) to raised floor (y=410 -> 0.45m)
+    expect(getFloorElevation(m, 650, 350, 0)).toBeCloseTo(0, 2);
+    expect(getFloorElevation(m, 650, 380, 0.2)).toBeCloseTo(0.225, 2);
+    expect(getFloorElevation(m, 650, 404, 0.38)).toBeCloseTo(0.405, 2);
+    expect(getFloorElevation(m, 650, 430, 0.45)).toBeCloseTo(0.45, 2);
+
+    // Auto-match detects adjacent raised floor elevation (and returns null far away in the yard)
+    expect(
+      findAdjacentRaisedFloorElev(m.floors, { x: 580, y: 330, w: 140, h: 56, level: 0 }),
+    ).toBeCloseTo(0.45, 2);
+    expect(
+      findAdjacentRaisedFloorElev(m.floors, { x: 100, y: 800, w: 140, h: 56, level: 0 }),
+    ).toBeNull();
+
+    // Bulk helper raises all non-grass/non-water building slabs uniformly across levels 0/1/2
+    const raised2 = setSchoolBuildingElevation(m.floors, 0.3);
+    expect(raised2.count).toBe(3); // room.floor, fl_f2, fl_roof (excludes base yard, lawn, pool)
+    expect(raised2.floors[0].elevM).toBeUndefined();
+    expect(raised2.floors[1].elevM).toBe(0.3);
+    expect(raised2.floors[2].elevM).toBeUndefined(); // grass
+    expect(raised2.floors[3].elevM).toBeUndefined(); // water
+    expect(raised2.floors[4].elevM).toBe(0.3);
+    expect(raised2.floors[5].elevM).toBe(0.3);
+
+    const reset = setSchoolBuildingElevation(raised2.floors, 0);
+    expect(reset.floors[1].elevM).toBeUndefined();
+
+    // `.openfloor.json` serialization & patch round-trip preserves `FloorRegion.elevM` & `step_stairs.heightM`
+    const rt = applyCustomMapPatch(parseMapFile(serializeMapFile(m))!.patch);
+    expect(rt.floors[1].elevM).toBe(0.45);
+    expect(rt.floors[4].elevM).toBe(0.45);
+    expect(rt.floors[5].elevM).toBe(0.45);
+    expect(rt.floors[2].elevM).toBeUndefined();
+    expect(rt.furniture.find((f) => f.id === 'entry_steps')?.heightM).toBe(0.45);
   });
 });

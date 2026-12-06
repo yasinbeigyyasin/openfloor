@@ -95,6 +95,8 @@ export interface FloorRegion {
   rounded?: number;
   /** Story level: 0 = ground floor, 1 = second-floor deck slab (+3.0m), 2 = rooftop (+6.0m) */
   level?: StoryLevel;
+  /** Optional raised plinth elevation in meters above the story base (e.g. 0.30 = 2 steps, 0.45 = 3 steps above yard) */
+  elevM?: number;
 }
 
 export type FurnitureKind =

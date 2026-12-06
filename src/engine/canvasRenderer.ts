@@ -512,6 +512,31 @@ function roundRectPath(
 }
 
 function drawFloorRegion(ctx: CanvasRenderingContext2D, region: FloorRegion) {
+  const isRaisedPlinth =
+    typeof region.elevM === 'number' &&
+    Number.isFinite(region.elevM) &&
+    region.elevM > 0.01 &&
+    region.surface !== 'water' &&
+    !region.level;
+
+  if (isRaisedPlinth) {
+    // Grounded architectural drop-shadow showing the raised school plinth hovering cleanly above the yard
+    ctx.save();
+    const shadowOff = Math.max(4, Math.min(18, Math.round((region.elevM ?? 0) * 16)));
+    ctx.shadowColor = 'rgba(28, 25, 23, 0.28)';
+    ctx.shadowBlur = shadowOff * 1.3;
+    ctx.shadowOffsetX = shadowOff * 0.55;
+    ctx.shadowOffsetY = shadowOff * 0.7;
+    ctx.fillStyle = '#9E978C';
+    if (region.rounded) {
+      roundRectPath(ctx, region.x, region.y, region.w, region.h, region.rounded);
+      ctx.fill();
+    } else {
+      ctx.fillRect(region.x, region.y, region.w, region.h);
+    }
+    ctx.restore();
+  }
+
   ctx.save();
   if (region.rounded) {
     roundRectPath(ctx, region.x, region.y, region.w, region.h, region.rounded);
@@ -688,6 +713,23 @@ function drawFloorRegion(ctx: CanvasRenderingContext2D, region: FloorRegion) {
   }
 
   ctx.restore();
+
+  if (isRaisedPlinth) {
+    // Crisp honed-stone coping rim & subtle highlight on raised 2D school slabs
+    ctx.save();
+    ctx.strokeStyle = '#7E786E';
+    ctx.lineWidth = 3;
+    if (region.rounded) {
+      roundRectPath(ctx, region.x, region.y, region.w, region.h, region.rounded);
+      ctx.stroke();
+    } else {
+      ctx.strokeRect(region.x, region.y, region.w, region.h);
+    }
+    ctx.strokeStyle = 'rgba(255, 252, 247, 0.55)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(region.x + 2, region.y + 2, Math.max(0, region.w - 4), Math.max(0, region.h - 4));
+    ctx.restore();
+  }
 }
 
 function drawZoneBase(ctx: CanvasRenderingContext2D, zone: MapZone, locale: Locale) {
@@ -1808,7 +1850,11 @@ function drawFurniture(ctx: CanvasRenderingContext2D, item: FurnitureItem) {
     case 'step_stairs': {
       ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
       ctx.rotate(item.rotation ?? 0);
-      const count = item.kind === 'tall_stairs' ? 16 : item.kind === 'stairs' ? 8 : 3;
+      const stepStairCount =
+        typeof item.heightM === 'number' && Number.isFinite(item.heightM) && item.heightM > 0.08
+          ? Math.max(1, Math.min(12, Math.round(item.heightM / 0.15)))
+          : 3;
+      const count = item.kind === 'tall_stairs' ? 16 : item.kind === 'stairs' ? 8 : stepStairCount;
       const rawSt = item.color ?? '#C2BCB2';
       ctx.fillStyle =
         rawSt.toUpperCase() === '#DFC7A5' || rawSt.toUpperCase() === '#D6BE99' ? '#C2BCB2' : rawSt;

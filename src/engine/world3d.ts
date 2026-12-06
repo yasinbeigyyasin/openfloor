@@ -19,7 +19,9 @@ import type {
 } from '../maps/types';
 import {
   getFloorElevation,
+  getFloorSlabBaseElevation,
   getMapPxPerMeter,
+  getWallBaseElevation,
   isCircularFurniture,
   LEVEL_HEIGHT_M,
   PX_PER_METER,
@@ -96,7 +98,7 @@ export type BuilderPreview3D =
     }
   | { kind: 'furniture'; item: FurnitureItem; autoSeats?: SeatPoint[] }
   | { kind: 'seat'; seat: SeatPoint }
-  | { kind: 'rect'; x: number; y: number; w: number; h: number; color: string; mode: 'floor' | ZoneKind; level?: StoryLevel }
+  | { kind: 'rect'; x: number; y: number; w: number; h: number; color: string; mode: 'floor' | ZoneKind; level?: StoryLevel; elevM?: number }
   | {
       kind: 'room';
       x: number;
@@ -112,6 +114,7 @@ export type BuilderPreview3D =
       autoMerge?: boolean;
       openedSegments?: OpenedWallHighlight[];
       level?: StoryLevel;
+      elevM?: number;
     }
   | {
       kind: 'plaster';
@@ -1535,6 +1538,7 @@ export class World3DEngine {
     // Zones (subtle glowing frame + floating architectural label)
     for (const zone of map.zones) {
       const obj = this.buildZoneObject(zone, locale);
+      obj.position.y = getFloorSlabBaseElevation(map, zone.x + zone.w / 2, zone.y + zone.h / 2, 0);
       this.tagPickable(obj, { kind: 'zone', id: zone.id }, 0.35);
       this.mapGroup.add(obj);
     }
@@ -1546,7 +1550,8 @@ export class World3DEngine {
     for (let wi = 0; wi < map.walls.length; wi++) {
       const wall = map.walls[wi];
       const join = wallJoins[wi];
-      const obj = this.buildWallObject(wall, false, join);
+      const wallBaseElevM = getWallBaseElevation(map, wall);
+      const obj = this.buildWallObject(wall, false, join, wallBaseElevM);
       const wallLvl: StoryLevel = wall.level === 2 ? 2 : wall.level === 1 ? 1 : 0;
       this.tagPickable(obj, { kind: 'wall', id: wall.id }, 0.08);
       if (isWallPlasterable(wall)) {
@@ -1564,13 +1569,14 @@ export class World3DEngine {
           effLenPx,
           baseY,
           topY,
-          levelY: wallLvl * LEVEL_HEIGHT_M,
+          levelY: wallLvl * LEVEL_HEIGHT_M + wallBaseElevM,
         });
       }
       addToLevelGroup(wallLvl, obj);
     }
     for (const post of angledPosts) {
-      const postObj = this.buildAngledCornerPost(post);
+      const postBaseElevM = getFloorSlabBaseElevation(map, post.x, post.y, post.level, 14);
+      const postObj = this.buildAngledCornerPost(post, postBaseElevM);
       addToLevelGroup(post.level, postObj);
     }
 
@@ -1675,17 +1681,29 @@ export class World3DEngine {
       const levelBaseY = itemLvl * LEVEL_HEIGHT_M;
       const elevOff =
         typeof item.baseElevM === 'number' && Number.isFinite(item.baseElevM) ? item.baseElevM : 0;
+      const isCircItem = isCircularFurniture(item);
+      const itemCx = isCircItem ? item.x : item.x + item.w / 2;
+      const itemCy = isCircItem ? item.y : item.y + item.h / 2;
+
       if (item.kind === 'stairs' || item.kind === 'platform') {
-        obj.position.y = levelBaseY + elevOff;
+        const slabY = getFloorSlabBaseElevation(map, itemCx, itemCy, itemLvl, 14);
+        obj.position.y = levelBaseY + slabY + elevOff;
+      } else if (item.kind === 'step_stairs') {
+        // Anchor entry steps on the LOWER ground at their bottom tread (`ly = -h/2`) so they climb UP onto a raised school plinth!
+        const rot = item.rotation ?? 0;
+        const botX = itemCx + Math.sin(rot) * (item.h / 2);
+        const botY = itemCy - Math.cos(rot) * (item.h / 2);
+        const lowerBase = getFloorSlabBaseElevation(map, botX, botY, itemLvl, 0);
+        obj.position.y = levelBaseY + lowerBase + elevOff;
       } else if (
         item.kind === 'tall_stairs' ||
-        item.kind === 'step_stairs' ||
         item.kind === 'stone_dais' ||
         item.kind === 'roof_slab' ||
         item.kind === 'rooftop_deck' ||
         item.kind === 'canopy'
       ) {
-        obj.position.y = levelBaseY;
+        const slabY = getFloorSlabBaseElevation(map, itemCx, itemCy, itemLvl, 14);
+        obj.position.y = levelBaseY + slabY;
       } else if (
         item.kind === 'chalkboard' ||
         item.kind === 'free_whiteboard' ||
@@ -1694,12 +1712,32 @@ export class World3DEngine {
         item.kind === 'wall_window' ||
         isRadiatorKind(item.kind)
       ) {
-        obj.position.y = levelBaseY;
+        const slabY = getFloorSlabBaseElevation(map, itemCx, itemCy, itemLvl, 18);
+        obj.position.y = levelBaseY + slabY;
+      } else if (isDoorKind(item.kind)) {
+        const doorSlabY = getFloorSlabBaseElevation(map, itemCx, itemCy, itemLvl, 16);
+        obj.position.y = levelBaseY + doorSlabY;
+        // Solid stone doorway threshold block below raised ground-floor exterior doors
+        if (itemLvl === 0 && doorSlabY > 0.015) {
+          const sillW = Math.max(0.55, item.w * this.s + 0.08);
+          const sillD = Math.max(0.28, item.h * this.s + 0.14);
+          const sillMat = this.makeStoneMaterial('#A9A297', false, 0.84);
+          const sillCapMat = this.makeStoneMaterial('#CFC9BE', false, 0.72);
+          const sillBody = new THREE.Mesh(new THREE.BoxGeometry(sillW, doorSlabY, sillD), sillMat);
+          sillBody.position.set(0, -doorSlabY / 2, 0);
+          sillBody.castShadow = true;
+          sillBody.receiveShadow = true;
+          const sillCap = new THREE.Mesh(
+            new THREE.BoxGeometry(sillW + 0.04, 0.042, sillD + 0.05),
+            sillCapMat,
+          );
+          sillCap.position.set(0, -0.02, 0);
+          sillCap.castShadow = true;
+          sillCap.receiveShadow = true;
+          obj.add(sillBody, sillCap);
+        }
       } else {
-        const isCirc = isCircularFurniture(item);
-        const px = isCirc ? item.x : item.x + item.w / 2;
-        const py = isCirc ? item.y : item.y + item.h / 2;
-        obj.position.y = getFloorElevation(map, px, py, undefined, itemLvl);
+        obj.position.y = getFloorElevation(map, itemCx, itemCy, undefined, itemLvl);
       }
       const isWallMount =
         isDoorKind(item.kind) ||
@@ -1866,12 +1904,18 @@ export class World3DEngine {
       envMapIntensity: isWater ? 1.4 : isTerrazzo || isStage ? 0.95 : 0.6,
     });
 
+    const customElevM =
+      typeof region.elevM === 'number' && Number.isFinite(region.elevM) && region.elevM > 0.005
+        ? Math.min(2.0, region.elevM)
+        : 0;
+
     if ((region.level === 1 || region.level === 2) && index >= 1) {
       // Solid architectural walkable upper-story (+3.0m) or rooftop (+6.0m) deck slab with smooth ceiling & fascia trim
       const isRoof = region.level === 2;
       const group = new THREE.Group();
       const slabT = isStage ? 0.36 : isRoof ? 0.22 : 0.18;
-      const topY = region.level * LEVEL_HEIGHT_M + (isStage ? 0.22 : 0) + (index % 12) * 0.0015;
+      const topY =
+        region.level * LEVEL_HEIGHT_M + customElevM + (isStage ? 0.22 : 0) + (index % 12) * 0.0015;
       const topMesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
       topMesh.rotation.x = -Math.PI / 2;
       topMesh.position.set(cx, topY, cz);
@@ -1894,6 +1938,68 @@ export class World3DEngine {
       fascia.scale.set(1, 0.48, 1);
       fascia.position.set(cx, topY - slabT * 0.24, cz);
       group.add(core, fascia, topMesh);
+      return group;
+    }
+
+    if (customElevM > 0.01 && index >= 1 && !isWater) {
+      // Solid architectural raised school / building plinth (stone/concrete foundation from yard y=0 up to elevM)
+      const group = new THREE.Group();
+      const totalH = customElevM + (isStage ? 0.22 : 0);
+      const topBias = (index % 12) * 0.0012;
+      const topY = totalH + topBias;
+      const copingH = Math.min(0.052, totalH * 0.32);
+      const bodyH = Math.max(0.04, totalH - copingH * 0.5);
+
+      // Textured architectural concrete/stone foundation riser core
+      const baseStoneMat = this.makeStoneMaterial('#A9A297', false, 0.86);
+      const plinthCore = new THREE.Mesh(new THREE.BoxGeometry(w, bodyH, h), baseStoneMat);
+      plinthCore.position.set(cx, bodyH / 2, cz);
+      plinthCore.castShadow = true;
+      plinthCore.receiveShadow = true;
+      group.add(plinthCore);
+
+      // Honed overhanging stone coping cap collar along top perimeter edge
+      const copingHex = isStage ? '#8F6A4A' : '#CFC9BE';
+      const copingMat = this.makeStoneMaterial(copingHex, false, 0.72);
+      const coping = new THREE.Mesh(
+        new THREE.BoxGeometry(w + 0.08, copingH, h + 0.08),
+        copingMat,
+      );
+      coping.position.set(cx, totalH - copingH / 2 - 0.003, cz);
+      coping.castShadow = true;
+      coping.receiveShadow = true;
+      group.add(coping);
+
+      // Crisp dark-mortar drip/plinth band right where foundation meets the school yard
+      const bandH = Math.min(0.042, totalH * 0.16);
+      const bandMat = new THREE.MeshStandardMaterial({ color: '#6E685F', roughness: 0.94 });
+      const baseBand = new THREE.Mesh(
+        new THREE.BoxGeometry(w + 0.03, bandH, h + 0.03),
+        bandMat,
+      );
+      baseBand.position.set(cx, bandH / 2, cz);
+      baseBand.receiveShadow = true;
+      group.add(baseBand);
+
+      // Walkable PBR top floor finish right at y = topY
+      const topMesh = new THREE.Mesh(new THREE.PlaneGeometry(w + 0.004, h + 0.004), mat);
+      topMesh.rotation.x = -Math.PI / 2;
+      topMesh.position.set(cx, topY, cz);
+      topMesh.receiveShadow = true;
+      group.add(topMesh);
+
+      // Subtle yard contact shadow frame around foundation perimeter
+      const aoMat = new THREE.MeshBasicMaterial({
+        color: '#2A251F',
+        transparent: true,
+        opacity: 0.14,
+        depthWrite: false,
+      });
+      const aoPad = new THREE.Mesh(new THREE.PlaneGeometry(w + 0.42, h + 0.42), aoMat);
+      aoPad.rotation.x = -Math.PI / 2;
+      aoPad.position.set(cx, 0.0025, cz);
+      group.add(aoPad);
+
       return group;
     }
 
@@ -2027,7 +2133,12 @@ export class World3DEngine {
     return group;
   }
 
-  private buildWallObject(wall: WallSegment, ghost = false, join?: WallEndJoin): THREE.Object3D {
+  private buildWallObject(
+    wall: WallSegment,
+    ghost = false,
+    join?: WallEndJoin,
+    baseElevM = 0,
+  ): THREE.Object3D {
     const rawDx = wall.x2 - wall.x1;
     const rawDy = wall.y2 - wall.y1;
     const rawLenPx = Math.hypot(rawDx, rawDy);
@@ -2058,9 +2169,29 @@ export class World3DEngine {
     const isButted = Boolean(join?.buttStart || join?.buttEnd);
 
     const group = new THREE.Group();
-    const levelY = (wall.level ?? 0) * LEVEL_HEIGHT_M;
+    const levelY = (wall.level ?? 0) * LEVEL_HEIGHT_M + baseElevM;
     group.position.set(cx, levelY, cz);
     group.rotation.y = -angle;
+
+    // Grounded stone foundation footing under raised ground-floor walls so perimeter walls never float above the yard
+    if (!ghost && (wall.level ?? 0) === 0 && baseElevM > 0.015) {
+      const footMat = this.makeStoneMaterial('#9E978C', false, 0.88);
+      const footMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(len + 0.01, baseElevM + 0.01, thick + 0.04),
+        footMat,
+      );
+      footMesh.position.set(0, -baseElevM / 2, 0);
+      footMesh.castShadow = true;
+      footMesh.receiveShadow = true;
+      const bandH = Math.min(0.042, baseElevM * 0.18);
+      const bandMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(len + 0.03, bandH, thick + 0.065),
+        new THREE.MeshStandardMaterial({ color: '#6E685F', roughness: 0.94 }),
+      );
+      bandMesh.position.set(0, -baseElevM + bandH / 2, 0);
+      bandMesh.receiveShadow = true;
+      group.add(footMesh, bandMesh);
+    }
 
     if (wall.material === 'solid') {
       const isOuter = wall.id.includes('outer_');
@@ -2607,13 +2738,23 @@ export class World3DEngine {
   }
 
   /** Seamless cylindrical corner pier post where walls meet at oblique angles (e.g. 45° / 135°) */
-  private buildAngledCornerPost(post: AngledCornerPost): THREE.Object3D {
+  private buildAngledCornerPost(post: AngledCornerPost, baseElevM = 0): THREE.Object3D {
     const group = new THREE.Group();
-    const levelY = (post.level ?? 0) * LEVEL_HEIGHT_M;
+    const levelY = (post.level ?? 0) * LEVEL_HEIGHT_M + baseElevM;
     const thick = Math.max(this.isCompactScale ? 0.08 : 0.14, post.thicknessPx * this.s);
     const r = thick * 0.5;
     const h = post.heightM;
     group.position.set(post.x * this.s, levelY, post.y * this.s);
+    if ((post.level ?? 0) === 0 && baseElevM > 0.015) {
+      const foot = new THREE.Mesh(
+        new THREE.CylinderGeometry(r + 0.02, r + 0.025, baseElevM + 0.01, 16),
+        this.makeStoneMaterial('#9E978C', false, 0.88),
+      );
+      foot.position.y = -baseElevM / 2;
+      foot.castShadow = true;
+      foot.receiveShadow = true;
+      group.add(foot);
+    }
 
     if (post.material === 'brick') {
       const hex = post.color && /^#[0-9a-fA-F]{6}$/.test(post.color) ? post.color : '#A84E3A';
@@ -7352,13 +7493,18 @@ export class World3DEngine {
       }
 
       case 'step_stairs': {
-        // Steep carved stone entrance steps with dark granite anti-slip treads & solid stone cheeks
-        const sw = Math.max(1.2, w);
-        const sd = Math.max(0.65, h);
-        const totalH = 0.42;
-        const steps = 3;
+        // Adjustable carved stone entrance steps (1–12 steps matching raised school floor heightM!)
+        const sw = Math.max(0.55, w);
+        const sd = Math.max(0.45, h);
+        const totalH =
+          typeof item.heightM === 'number' && Number.isFinite(item.heightM) && item.heightM > 0.08
+            ? Math.max(0.12, Math.min(2.0, item.heightM))
+            : 0.42;
+        const steps = Math.max(1, Math.min(12, Math.round(totalH / 0.15)));
         const treadD = sd / steps;
         const riserH = totalH / steps;
+        const cheekW = Math.min(0.11, sw * 0.12);
+        const innerW = Math.max(0.32, sw - cheekW * 1.5);
         const rawCol = item.color ?? '#C5BFB5';
         const stoneHex = rawCol.toUpperCase() === '#D6BE99' ? '#C5BFB5' : rawCol;
         const cheekHex =
@@ -7366,37 +7512,43 @@ export class World3DEngine {
         const stoneMat = this.makeStoneMaterial(stoneHex, ghost, 0.74);
         const cheekMat = this.makeStoneMaterial(cheekHex, ghost, 0.84);
         const gripMat = std(item.accent ?? '#5E5952', 0.68, 0.08);
+        const nosingH = Math.min(0.052, Math.max(0.028, riserH * 0.34));
 
         for (let i = 0; i < steps; i++) {
           const topY = (i + 1) * riserH;
           const zc = -sd / 2 + (i + 0.5) * treadD;
+          const bodyH = Math.max(0.02, topY - nosingH * 0.55);
           const slab = new THREE.Mesh(
-            new RoundedBoxGeometry(sw - 0.16, topY - 0.03, treadD + 0.012, 2, 0.008),
+            new RoundedBoxGeometry(innerW, bodyH, treadD + 0.012, 2, 0.008),
             cheekMat,
           );
-          slab.position.set(0, (topY - 0.03) / 2, zc);
+          slab.position.set(0, bodyH / 2, zc);
           slab.castShadow = !ghost;
           slab.receiveShadow = !ghost;
           const tread = new THREE.Mesh(
-            new RoundedBoxGeometry(sw - 0.12, 0.054, treadD + 0.042, 2, 0.009),
+            new RoundedBoxGeometry(innerW + 0.04, nosingH, treadD + 0.04, 2, 0.008),
             stoneMat,
           );
-          tread.position.set(0, topY - 0.025, zc - 0.014);
+          tread.position.set(0, topY - nosingH / 2, zc - 0.012);
           tread.castShadow = !ghost;
           tread.receiveShadow = !ghost;
           group.add(slab, tread);
           if (!ghost) {
-            const strip = new THREE.Mesh(new THREE.BoxGeometry(sw - 0.22, 0.008, 0.024), gripMat);
+            const strip = new THREE.Mesh(
+              new THREE.BoxGeometry(Math.max(0.2, innerW - 0.06), 0.007, 0.022),
+              gripMat,
+            );
             strip.position.set(0, topY + 0.003, zc - treadD / 2 + 0.012);
             group.add(strip);
           }
         }
+        // Tapered stepped side stone cheeks flanking the yard stairs
         for (const side of [-1, 1] as const) {
           const cheek = new THREE.Mesh(
-            new RoundedBoxGeometry(0.11, totalH + 0.06, sd + 0.06, 2, 0.012),
+            new RoundedBoxGeometry(cheekW, totalH + 0.05, sd + 0.05, 2, 0.012),
             cheekMat,
           );
-          cheek.position.set(side * (sw / 2 - 0.055), (totalH + 0.06) / 2, 0);
+          cheek.position.set(side * (sw / 2 - cheekW / 2), (totalH + 0.05) / 2, 0);
           cheek.castShadow = !ghost;
           cheek.receiveShadow = !ghost;
           group.add(cheek);
@@ -8958,7 +9110,8 @@ export class World3DEngine {
         };
         const { joins: ghostJoins } = computeWallCornerJoins([...map.walls, ghostSeg]);
         const gJoin = ghostJoins[ghostJoins.length - 1];
-        const wallObj = this.buildWallObject(ghostSeg, true, gJoin);
+        const ghostWallElev = getWallBaseElevation(map, ghostSeg);
+        const wallObj = this.buildWallObject(ghostSeg, true, gJoin, ghostWallElev);
         this.previewGroup.add(wallObj);
 
         // Crisp emerald anchor rings when start or end locks seamlessly to an existing wall!
@@ -9002,33 +9155,60 @@ export class World3DEngine {
         typeof preview.item.baseElevM === 'number' && Number.isFinite(preview.item.baseElevM)
           ? preview.item.baseElevM
           : 0;
+      const isCircPrev = isCircularFurniture(preview.item);
+      const prevCx = isCircPrev ? preview.item.x : preview.item.x + preview.item.w / 2;
+      const prevCy = isCircPrev ? preview.item.y : preview.item.y + preview.item.h / 2;
+      const prevSlabY = getFloorSlabBaseElevation(map, prevCx, prevCy, itLvl, 16);
       if (preview.item.kind === 'stairs' || preview.item.kind === 'platform') {
-        ghost.position.y = itLvl * LEVEL_HEIGHT_M + elevOff;
+        ghost.position.y = itLvl * LEVEL_HEIGHT_M + prevSlabY + elevOff;
+      } else if (preview.item.kind === 'step_stairs') {
+        const rot = preview.item.rotation ?? 0;
+        const botX = prevCx + Math.sin(rot) * (preview.item.h / 2);
+        const botY = prevCy - Math.cos(rot) * (preview.item.h / 2);
+        ghost.position.y =
+          itLvl * LEVEL_HEIGHT_M + getFloorSlabBaseElevation(map, botX, botY, itLvl, 0) + elevOff;
       } else if (
         preview.item.kind === 'tall_stairs' ||
-        preview.item.kind === 'step_stairs' ||
         preview.item.kind === 'stone_dais' ||
         preview.item.kind === 'roof_slab' ||
         preview.item.kind === 'rooftop_deck' ||
         preview.item.kind === 'canopy'
       ) {
-        ghost.position.y = itLvl * LEVEL_HEIGHT_M;
+        ghost.position.y = itLvl * LEVEL_HEIGHT_M + prevSlabY;
       } else if (
         preview.item.kind === 'chalkboard' ||
         preview.item.kind === 'free_whiteboard' ||
         preview.item.kind === 'noticeboard' ||
         preview.item.kind === 'upper_cabinet' ||
         preview.item.kind === 'wall_window' ||
-        isRadiatorKind(preview.item.kind)
+        isRadiatorKind(preview.item.kind) ||
+        isDoorKind(preview.item.kind)
       ) {
-        ghost.position.y = itLvl * LEVEL_HEIGHT_M;
+        ghost.position.y = itLvl * LEVEL_HEIGHT_M + prevSlabY;
       } else {
-        const isCirc = isCircularFurniture(preview.item);
-        const px = isCirc ? preview.item.x : preview.item.x + preview.item.w / 2;
-        const py = isCirc ? preview.item.y : preview.item.y + preview.item.h / 2;
-        ghost.position.y = getFloorElevation(map, px, py, undefined, itLvl);
+        ghost.position.y = getFloorElevation(map, prevCx, prevCy, undefined, itLvl);
       }
       this.previewGroup.add(ghost);
+      if (preview.item.kind === 'step_stairs') {
+        const riseH =
+          typeof preview.item.heightM === 'number' && Number.isFinite(preview.item.heightM)
+            ? Math.max(0.12, Math.min(2.0, preview.item.heightM))
+            : 0.42;
+        const stepsCount = Math.max(1, Math.min(12, Math.round(riseH / 0.15)));
+        const wM = (preview.item.w / this.ppm).toFixed(1);
+        const label =
+          locale === 'fa'
+            ? `${stepsCount} پله · +${Math.round(riseH * 100)}cm · عرض ${wM}m`
+            : `${stepsCount} steps · +${Math.round(riseH * 100)}cm · ${wM}m`;
+        const tag = this.makePillSprite(label, locale, {
+          bg: 'rgba(120, 53, 15, 0.92)',
+          fg: '#FFFBEB',
+          border: '#F59E0B',
+          scale: 0.38,
+        });
+        tag.position.set(prevCx * this.s, ghost.position.y + riseH + 0.52, prevCy * this.s);
+        this.previewGroup.add(tag);
+      }
       if (preview.item.kind === 'stone_dais') {
         const wM = (preview.item.w / this.ppm).toFixed(1);
         const hM = (preview.item.h / this.ppm).toFixed(1);
@@ -9040,7 +9220,7 @@ export class World3DEngine {
         });
         tag.position.set(
           (preview.item.x + preview.item.w / 2) * this.s,
-          itLvl * LEVEL_HEIGHT_M + 0.72,
+          itLvl * LEVEL_HEIGHT_M + prevSlabY + 0.72,
           (preview.item.y + preview.item.h / 2) * this.s,
         );
         this.previewGroup.add(tag);
@@ -9113,43 +9293,78 @@ export class World3DEngine {
       const cx = (preview.x + preview.w / 2) * this.s;
       const cz = (preview.y + preview.h / 2) * this.s;
       const lvlY = (preview.level ?? 0) * LEVEL_HEIGHT_M;
-      const slabH = preview.mode === 'stage' ? 0.24 : (preview.level ?? 0) >= 1 ? 0.18 : 0.08;
+      const customElev =
+        preview.mode === 'floor' && typeof preview.elevM === 'number' && preview.elevM > 0.01
+          ? Math.min(2.0, preview.elevM)
+          : 0;
+      const slabH =
+        customElev > 0.01 && (preview.level ?? 0) === 0
+          ? customElev
+          : preview.mode === 'stage'
+            ? 0.24
+            : (preview.level ?? 0) >= 1
+              ? 0.18
+              : 0.08;
       const mesh = new THREE.Mesh(
         new THREE.BoxGeometry(w, slabH, h),
         new THREE.MeshBasicMaterial({
           color: preview.color,
           transparent: true,
-          opacity: 0.44,
+          opacity: customElev > 0.01 ? 0.56 : 0.44,
         }),
       );
-      mesh.position.set(cx, lvlY + slabH / 2 + 0.02, cz);
+      mesh.position.set(
+        cx,
+        lvlY + ((preview.level ?? 0) >= 1 ? customElev : 0) + slabH / 2 + 0.01,
+        cz,
+      );
       this.previewGroup.add(mesh);
 
-      const dims = `${(preview.w / this.ppm).toFixed(1)}×${(preview.h / this.ppm).toFixed(1)}m`;
-      const tag = this.makePillSprite(dims, locale, {
+      const baseDims = `${(preview.w / this.ppm).toFixed(1)}×${(preview.h / this.ppm).toFixed(1)}m`;
+      const elevTag =
+        customElev > 0.01
+          ? locale === 'fa'
+            ? ` · +${Math.round(customElev * 100)}cm (${Math.max(1, Math.round(customElev / 0.15))} پله)`
+            : ` · +${Math.round(customElev * 100)}cm`
+          : '';
+      const tag = this.makePillSprite(`${baseDims}${elevTag}`, locale, {
         bg: 'rgba(28, 25, 23, 0.9)',
         fg: '#FFFCF7',
-        border: '#D97757',
+        border: customElev > 0.01 ? '#F59E0B' : '#D97757',
         scale: 0.42,
       });
-      tag.position.set(cx, lvlY + 1.35, cz);
+      tag.position.set(cx, lvlY + customElev + 1.35, cz);
       this.previewGroup.add(tag);
     } else if (preview.kind === 'room') {
       const w = Math.max(0.25, preview.w * this.s);
       const h = Math.max(0.25, preview.h * this.s);
       const cx = (preview.x + preview.w / 2) * this.s;
       const cz = (preview.y + preview.h / 2) * this.s;
+      const roomElevM =
+        typeof preview.elevM === 'number' && Number.isFinite(preview.elevM) && preview.elevM > 0.01
+          ? Math.min(2.0, preview.elevM)
+          : 0;
       const lvlY = (preview.level ?? 0) * LEVEL_HEIGHT_M;
+      const plinthH =
+        roomElevM > 0.01 && (preview.level ?? 0) === 0
+          ? roomElevM
+          : (preview.level ?? 0) >= 1
+            ? 0.16
+            : 0.06;
 
       const floorMesh = new THREE.Mesh(
-        new THREE.BoxGeometry(w, (preview.level ?? 0) >= 1 ? 0.16 : 0.06, h),
+        new THREE.BoxGeometry(w, plinthH, h),
         new THREE.MeshBasicMaterial({
           color: preview.floorColor,
           transparent: true,
-          opacity: 0.5,
+          opacity: roomElevM > 0.01 ? 0.56 : 0.5,
         }),
       );
-      floorMesh.position.set(cx, lvlY + 0.04, cz);
+      floorMesh.position.set(
+        cx,
+        lvlY + ((preview.level ?? 0) >= 1 ? roomElevM : 0) + plinthH / 2 + 0.01,
+        cz,
+      );
       this.previewGroup.add(floorMesh);
 
       const previewWalls: WallSegment[] = [];
@@ -9273,7 +9488,7 @@ export class World3DEngine {
 
       const { joins: prevJoins } = computeWallCornerJoins(renderWalls);
       for (let pi = 0; pi < renderWalls.length; pi++) {
-        this.previewGroup.add(this.buildWallObject(renderWalls[pi], true, prevJoins[pi]));
+        this.previewGroup.add(this.buildWallObject(renderWalls[pi], true, prevJoins[pi], roomElevM));
       }
 
       if (showDoorBar && previewDoorBar) {
@@ -9380,7 +9595,14 @@ export class World3DEngine {
     const openKey = openHighlights && openHighlights.length > 0
       ? openHighlights.map((s) => `${s.x1},${s.y1},${s.x2},${s.y2}`).join('|')
       : '';
-    const key = `${bounds.kind}:${r.x},${r.y},${r.w},${r.h},${r.level}:${hoveredCorner ?? ''}:${activeCorner ?? ''}:${scaleBucket}:${openKey}:${locale}`;
+    const slabElevM = getFloorSlabBaseElevation(
+      map,
+      r.x + r.w / 2,
+      r.y + r.h / 2,
+      (r.level === 2 ? 2 : r.level === 1 ? 1 : 0) as StoryLevel,
+      0,
+    );
+    const key = `${bounds.kind}:${r.x},${r.y},${r.w},${r.h},${r.level},${slabElevM.toFixed(2)}:${hoveredCorner ?? ''}:${activeCorner ?? ''}:${scaleBucket}:${openKey}:${locale}`;
 
     this.cornerHandleRect = r;
     this.cornerHandleKind = bounds.kind;
@@ -9390,7 +9612,7 @@ export class World3DEngine {
       this.lastCornerKey = key;
       this.clearGroup(this.cornerHandlesGroup);
 
-      const baseY = (r.level ?? 0) * LEVEL_HEIGHT_M;
+      const baseY = (r.level ?? 0) * LEVEL_HEIGHT_M + slabElevM;
       let maxWallH = 2.92;
       if (isRoom) {
         let foundH = 0;

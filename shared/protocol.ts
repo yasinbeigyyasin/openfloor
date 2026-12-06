@@ -23,6 +23,7 @@ export interface CustomMapPatch {
     accentColor?: string;
     rounded?: number;
     level?: 0 | 1 | 2;
+    elevM?: number;
   }>;
   zones: Array<{
     id: string;

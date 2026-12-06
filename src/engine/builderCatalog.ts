@@ -1477,6 +1477,77 @@ export function snapStairChain(
   };
 }
 
+export const FLOOR_ELEV_PRESETS: Array<{ value: number; steps: number; labelFa: string; labelEn: string }> = [
+  { value: 0, steps: 0, labelFa: 'هم‌کف (حیاط)', labelEn: '0m Yard' },
+  { value: 0.15, steps: 1, labelFa: '۱ پله (15cm)', labelEn: '1 Step' },
+  { value: 0.3, steps: 2, labelFa: '۲ پله (30cm)', labelEn: '2 Steps' },
+  { value: 0.45, steps: 3, labelFa: '۳ پله (45cm)', labelEn: '3 Steps' },
+  { value: 0.6, steps: 4, labelFa: '۴ پله (60cm)', labelEn: '4 Steps' },
+  { value: 0.75, steps: 5, labelFa: '۵ پله (75cm)', labelEn: '5 Steps' },
+];
+
+/**
+ * Raises or lowers all non-yard building floor slabs (`index >= 1`, excluding lawns & pools)
+ * uniformly across stories so a 1-, 2-, or 3-story school building elevates cleanly above the yard
+ * while preserving exact 3.0m floor-to-floor spacing.
+ */
+export function setSchoolBuildingElevation(
+  floors: FloorRegion[],
+  rawElevM: number,
+): { floors: FloorRegion[]; count: number } {
+  const clamped = Number(Math.max(0, Math.min(1.8, rawElevM)).toFixed(2));
+  let count = 0;
+  const next = floors.map((fl, idx) => {
+    if (idx === 0) return fl;
+    if (fl.surface === 'grass' || fl.surface === 'water') return fl;
+    count++;
+    const copy: FloorRegion = { ...fl };
+    if (clamped > 0.005) {
+      copy.elevM = clamped;
+    } else {
+      delete copy.elevM;
+    }
+    return copy;
+  });
+  return { floors: next, count };
+}
+
+/**
+ * Finds the nearest raised `FloorRegion` (`elevM > 0.05`) adjacent to a `step_stairs` entry
+ * staircase so dropping steps next to a raised school plinth auto-matches the exact rise height.
+ */
+export function findAdjacentRaisedFloorElev(
+  floors: FloorRegion[],
+  item: Pick<FurnitureItem, 'x' | 'y' | 'w' | 'h' | 'level'>,
+  searchMarginPx = 56,
+): number | null {
+  const lvl: StoryLevel = item.level === 2 ? 2 : item.level === 1 ? 1 : 0;
+  const cx = item.x + item.w / 2;
+  const cy = item.y + item.h / 2;
+  const rx = item.w / 2 + searchMarginPx;
+  const ry = item.h / 2 + searchMarginPx;
+  let bestDist = Infinity;
+  let bestElev: number | null = null;
+  for (let i = 1; i < floors.length; i++) {
+    const fl = floors[i];
+    const flLvl: StoryLevel = fl.level === 2 ? 2 : fl.level === 1 ? 1 : 0;
+    if (flLvl !== lvl) continue;
+    const ev = typeof fl.elevM === 'number' && Number.isFinite(fl.elevM) ? fl.elevM : 0;
+    if (ev <= 0.05) continue;
+    if (cx + rx < fl.x || cx - rx > fl.x + fl.w || cy + ry < fl.y || cy - ry > fl.y + fl.h) {
+      continue;
+    }
+    const nearX = Math.max(fl.x, Math.min(fl.x + fl.w, cx));
+    const nearY = Math.max(fl.y, Math.min(fl.y + fl.h, cy));
+    const dist = Math.hypot(cx - nearX, cy - nearY);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestElev = Number(Math.min(1.8, ev).toFixed(2));
+    }
+  }
+  return bestElev;
+}
+
 export interface BuildRoomParams {
   x: number;
   y: number;
@@ -1486,6 +1557,7 @@ export interface BuildRoomParams {
   wallColor?: string;
   wallHeightM?: number;
   level?: StoryLevel;
+  elevM?: number;
   floorPresetIdx: number;
   doorSide: DoorSide;
   withDoorFrame: boolean;
@@ -1524,7 +1596,7 @@ export function buildRoomElements(params: BuildRoomParams): {
     attenuation: isWin ? 0.52 : wp.attenuation,
     ...(customColor ? { color: customColor } : {}),
     ...(customHeight ? { heightM: customHeight } : {}),
-    ...(lvl === 1 ? { level: 1 as const } : {}),
+    ...(lvl === 1 || lvl === 2 ? { level: lvl } : {}),
   });
 
   const walls: WallSegment[] = [];
@@ -1618,6 +1690,10 @@ export function buildRoomElements(params: BuildRoomParams): {
   buildSide('west', x, y, x, y + h);
   buildSide('east', x + w, y, x + w, y + h);
 
+  const floorElev =
+    typeof params.elevM === 'number' && Number.isFinite(params.elevM) && params.elevM > 0.005
+      ? Number(Math.max(0, Math.min(2.0, params.elevM)).toFixed(2))
+      : 0;
   const floor: FloorRegion = {
     id: makeId('fl'),
     x: Math.round(x),
@@ -1627,7 +1703,8 @@ export function buildRoomElements(params: BuildRoomParams): {
     surface: fp.surface,
     color: fp.color,
     accentColor: fp.accentColor,
-    ...(lvl === 1 ? { level: 1 as const } : {}),
+    ...(lvl === 1 || lvl === 2 ? { level: lvl } : {}),
+    ...(floorElev > 0.005 ? { elevM: floorElev } : {}),
   };
 
   let zone: MapZone | null = null;

@@ -88,6 +88,7 @@ import {
   computeWallCornerJoins,
   computeWallMountedBoardItem,
   describeHitTarget,
+  findAdjacentRaisedFloorElev,
   FLOOR_PRESETS,
   FURNITURE_CATALOG,
   getEffectiveWallFrame,
@@ -106,6 +107,7 @@ import {
   resizeWindowWallWidth,
   resolvePlasterBandV,
   resolveResizableBounds,
+  setSchoolBuildingElevation,
   snapCoord,
   snapOpeningToWall,
   snapStairChain,
@@ -244,6 +246,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     zoneName: '',
     zoneStyleIdx: 0,
     floorPresetIdx: 0,
+    floorElevM: 0,
+    stepStairsHeightM: 0.45,
     roomDoorSide: 'south',
     roomWithDoorFrame: true,
     roomWithWindows: true,
@@ -3007,6 +3011,14 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         const chained = snapStairChain(mapRef.current.furniture, rawCenter, 96);
         if (chained.snapped) return chained.item;
       }
+      if (preset.kind === 'step_stairs') {
+        const adjElev = findAdjacentRaisedFloorElev(mapRef.current.floors, temp, 56);
+        const riseH = adjElev ?? cfg.stepStairsHeightM;
+        return {
+          ...temp,
+          heightM: Number(Math.max(0.12, Math.min(2.0, riseH)).toFixed(2)),
+        };
+      }
       return temp;
     },
     [snapWithCfg],
@@ -3306,6 +3318,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             withWindows: cfg.roomWithWindows,
             autoMerge: cfg.roomAutoMerge,
             level: cfg.buildLevel,
+            ...(cfg.floorElevM > 0.005 ? { elevM: cfg.floorElevM } : {}),
           };
         } else {
           const previewColor =
@@ -3323,6 +3336,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             color: previewColor,
             mode: cfg.tool === 'floor' ? 'floor' : cfg.zoneKind,
             level: cfg.tool === 'floor' ? cfg.buildLevel : 0,
+            ...(cfg.tool === 'floor' && cfg.floorElevM > 0.005 ? { elevM: cfg.floorElevM } : {}),
           };
         }
         dragRef.current = {
@@ -4210,6 +4224,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             autoMerge: cfg.roomAutoMerge,
             openedSegments,
             level: cfg.buildLevel,
+            ...(cfg.floorElevM > 0.005 ? { elevM: cfg.floorElevM } : {}),
           };
         } else {
           const previewColor =
@@ -4227,6 +4242,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             color: previewColor,
             mode: cfg.tool === 'floor' ? 'floor' : cfg.zoneKind,
             level: cfg.tool === 'floor' ? cfg.buildLevel : 0,
+            ...(cfg.tool === 'floor' && cfg.floorElevM > 0.005 ? { elevM: cfg.floorElevM } : {}),
           };
         }
         return;
@@ -4962,6 +4978,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           withPrivateZone: cfg.roomWithPrivateZone,
           roomName: cfg.roomName,
           level: cfg.buildLevel,
+          ...(cfg.floorElevM > 0.005 ? { elevM: cfg.floorElevM } : {}),
         });
         let openedCount = 0;
         let newFloorIdx = -1;
@@ -5006,6 +5023,11 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         const cfg = builderCfgRef.current;
         if (pv.mode === 'floor') {
           const fp = FLOOR_PRESETS[cfg.floorPresetIdx] ?? FLOOR_PRESETS[0];
+          const flElev =
+            fp.surface !== 'water' && cfg.floorElevM > 0.005
+              ? Number(Math.max(0, Math.min(2.0, cfg.floorElevM)).toFixed(2))
+              : 0;
+          let createdFloorIdx = -1;
           mutateMap((draft) => {
             draft.floors.push({
               id: makeId('fl'),
@@ -5017,8 +5039,13 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
               color: fp.color,
               accentColor: fp.accentColor,
               ...(cfg.buildLevel === 1 || cfg.buildLevel === 2 ? { level: cfg.buildLevel } : {}),
+              ...(flElev > 0.005 ? { elevM: flElev } : {}),
             });
+            createdFloorIdx = draft.floors.length - 1;
           });
+          if (createdFloorIdx >= 1) {
+            setSelectedTarget({ kind: 'floor', index: createdFloorIdx });
+          }
         } else {
           const zKind = pv.mode === 'stage' ? 'stage' : 'private';
           const styles = ZONE_STYLE_PRESETS[zKind];
@@ -5345,6 +5372,36 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
               isFullRoom: selRoomInfo.kind === 'room',
             }
           : null;
+        const selFloorIdx =
+          selectedTarget?.kind === 'floor' && selectedTarget.index >= 1
+            ? selectedTarget.index
+            : selRoomInfo && selRoomInfo.floorIndex >= 1
+              ? selRoomInfo.floorIndex
+              : -1;
+        const selFloorObj = selFloorIdx >= 1 ? map.floors[selFloorIdx] : undefined;
+        const selectedFloorElevM =
+          selFloorObj && selFloorObj.surface !== 'water' ? (selFloorObj.elevM ?? 0) : null;
+        const selectedStepStairsInfo =
+          selFurn && selFurn.kind === 'step_stairs'
+            ? {
+                heightM: Number(
+                  (typeof selFurn.heightM === 'number' && Number.isFinite(selFurn.heightM)
+                    ? selFurn.heightM
+                    : 0.42
+                  ).toFixed(2),
+                ),
+                widthM: Number((selFurn.w / ppm).toFixed(2)),
+                depthM: Number((selFurn.h / ppm).toFixed(2)),
+              }
+            : null;
+        const buildingFloors = map.floors.filter(
+          (fl, idx) => idx >= 1 && fl.surface !== 'grass' && fl.surface !== 'water',
+        );
+        const buildingFloorCount = buildingFloors.length;
+        const buildingCurrentElevM = buildingFloors.reduce(
+          (mx, fl) => Math.max(mx, fl.elevM ?? 0),
+          0,
+        );
         return (
           <WorldBuilderPanel
             t={t}
@@ -5377,6 +5434,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 ? (selFurn.baseElevM ?? 0)
                 : null
             }
+            selectedFloorElevM={selectedFloorElevM}
+            selectedStepStairsInfo={selectedStepStairsInfo}
+            buildingFloorCount={buildingFloorCount}
+            buildingCurrentElevM={buildingCurrentElevM}
             selectedFurnitureKind={selFurn?.kind ?? null}
             selectedBoardInfo={selectedBoardInfo}
             selectedWindowInfo={selectedWindowInfo}
@@ -5414,6 +5475,71 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 const next = Math.max(0, Math.min(5, Number(((it.baseElevM ?? 0) + deltaM).toFixed(2))));
                 it.baseElevM = next > 0.001 ? next : undefined;
               });
+            }}
+            onChangeSelectedFloorElev={(elevM) => {
+              if (selFloorIdx < 1) return;
+              const clamped = Number(Math.max(0, Math.min(2.0, elevM)).toFixed(2));
+              mutateMap((draft) => {
+                const fl = draft.floors[selFloorIdx];
+                if (!fl || fl.surface === 'water') return;
+                if (clamped > 0.005) {
+                  fl.elevM = clamped;
+                } else {
+                  delete fl.elevM;
+                }
+              });
+              if (clamped >= 0.15) {
+                setBuilderCfg((prev) => ({ ...prev, stepStairsHeightM: clamped }));
+              }
+            }}
+            onUpdateSelectedStepStairs={(patch) => {
+              if (selectedTarget?.kind !== 'furniture') return;
+              const targetId = selectedTarget.id;
+              mutateMap((draft) => {
+                const it = draft.furniture.find((f) => f.id === targetId);
+                if (!it || it.kind !== 'step_stairs') return;
+                if (typeof patch.heightM === 'number' && Number.isFinite(patch.heightM)) {
+                  it.heightM = Number(Math.max(0.12, Math.min(2.0, patch.heightM)).toFixed(2));
+                }
+                if (typeof patch.widthM === 'number' && Number.isFinite(patch.widthM)) {
+                  const curCx = it.x + it.w / 2;
+                  const nextW = Math.max(24, Math.min(2400, Math.round(patch.widthM * ppm)));
+                  it.w = nextW;
+                  it.x = Math.round(curCx - nextW / 2);
+                }
+                if (typeof patch.depthM === 'number' && Number.isFinite(patch.depthM)) {
+                  const curCy = it.y + it.h / 2;
+                  const nextH = Math.max(20, Math.min(800, Math.round(patch.depthM * ppm)));
+                  it.h = nextH;
+                  it.y = Math.round(curCy - nextH / 2);
+                }
+              });
+            }}
+            onRaiseAllBuildingFloors={(elevM) => {
+              const clamped = Number(Math.max(0, Math.min(1.8, elevM)).toFixed(2));
+              let updated = 0;
+              mutateMap((draft) => {
+                const res = setSchoolBuildingElevation(draft.floors, clamped);
+                draft.floors = res.floors;
+                updated = res.count;
+              });
+              setBuilderCfg((prev) => ({
+                ...prev,
+                floorElevM: clamped,
+                ...(clamped >= 0.15 ? { stepStairsHeightM: clamped } : {}),
+              }));
+              if (updated > 0) {
+                const stCount = Math.max(1, Math.round(clamped / 0.15));
+                pushToast(
+                  clamped > 0.005
+                    ? locale === 'fa'
+                      ? `🏫 کف ساختمان (${updated} بخش) به ارتفاع +${Math.round(clamped * 100)}cm (${stCount} پله) بالا رفت!`
+                      : `🏫 Raised ${updated} building floor(s) to +${Math.round(clamped * 100)}cm (${stCount} steps)!`
+                    : locale === 'fa'
+                      ? `کف ساختمان به هم‌کف حیاط (0m) برگشت.`
+                      : `Reset building floors to yard level (0m).`,
+                );
+              }
             }}
             onUpdateSelectedBoard={(patch) => {
               if (selectedTarget?.kind !== 'furniture') return;
