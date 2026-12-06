@@ -8,6 +8,7 @@ import {
   getFloorElevation,
   getFloorSlabBaseElevation,
   getWallBaseElevation,
+  getWallMountBaseElevation,
   isPointWalkable,
   LEVEL_HEIGHT_M,
   raycastWalls,
@@ -43,8 +44,10 @@ import {
   describeHitTarget,
   DOOR_COLORS,
   findAdjacentRaisedFloorElev,
+  findDoorFlankingWallLintel,
   FLOOR_ELEV_PRESETS,
   FURNITURE_CATALOG,
+  getDoorHeaderBottomM,
   hitTestMapElement,
   hitTestRoomCorner2D,
   insertFreeWallWindow,
@@ -57,6 +60,7 @@ import {
   removeWallPlaster,
   resizeWindowWallWidth,
   resolvePlasterBandV,
+  setAllWallsBaseElevation,
   setSchoolBuildingElevation,
   resolveResizableBounds,
   STONE_COLORS,
@@ -2996,5 +3000,120 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(rt.floors[5].elevM).toBe(0.45);
     expect(rt.floors[2].elevM).toBeUndefined();
     expect(rt.furniture.find((f) => f.id === 'entry_steps')?.heightM).toBe(0.45);
+  });
+
+  it('levels all walls uniformly via WallSegment.baseElevM and renders continuous overhead door lintel walls', () => {
+    const m = cloneMap(studioMap);
+    m.floors = [m.floors[0]]; // NO raised FloorRegion slabs at all!
+    m.walls = [
+      {
+        id: 'w_brick',
+        x1: 400,
+        y1: 200,
+        x2: 400,
+        y2: 600,
+        thickness: 20,
+        material: 'brick',
+        heightM: 3.6,
+        occlusionHz: 280,
+        attenuation: 0.1,
+        plasters: [{ side: 'front', u1: 0, u2: 1, v1: 0, v2: 1, color: '#F4EFE6' }],
+      },
+      {
+        id: 'w_hedge',
+        x1: 100,
+        y1: 100,
+        x2: 260,
+        y2: 100,
+        thickness: 18,
+        material: 'hedge',
+        occlusionHz: 1800,
+        attenuation: 0.72,
+      },
+    ];
+
+    // Raise all building walls uniformly by 3 steps (+0.45m), leaving yard hedge at 0m by default
+    const leveled = setAllWallsBaseElevation(m.walls, 0.45);
+    expect(leveled.count).toBe(1);
+    expect(leveled.walls[0].baseElevM).toBe(0.45);
+    expect(leveled.walls[1].baseElevM).toBeUndefined();
+    m.walls = leveled.walls;
+
+    expect(getWallBaseElevation(m, m.walls[0])).toBeCloseTo(0.45, 3);
+    expect(getWallMountBaseElevation(m, 408, 400, 0, 22)).toBeCloseTo(0.45, 3);
+    expect(getWallMountBaseElevation(m, 180, 100, 0, 22)).toBeCloseTo(0, 3);
+
+    // Cut a single_door into the raised 3.6m brick wall -> preserves baseElevM on both stubs
+    const rawDoor = {
+      id: 'd1',
+      kind: 'single_door' as const,
+      x: 367,
+      y: 390,
+      w: 66,
+      h: 20,
+      rotation: Math.PI / 2,
+      solid: false,
+    };
+    const cut = splitWallsForDoorway(m.walls, rawDoor);
+    expect(cut.didCut).toBe(true);
+    const brickStubs = cut.walls.filter((w) => w.material === 'brick');
+    expect(brickStubs.length).toBe(2);
+    expect(brickStubs[0].baseElevM).toBe(0.45);
+    expect(brickStubs[1].baseElevM).toBe(0.45);
+
+    // Door lintel helper restores the continuous brick header + one-sided interior plaster ABOVE the door!
+    const doorBase = getWallMountBaseElevation({ floors: m.floors, walls: cut.walls }, 400, 400, 0, 56);
+    expect(doorBase).toBeCloseTo(0.45, 3);
+    const lintel = findDoorFlankingWallLintel(cut.walls, cut.door, doorBase, (wl) =>
+      getWallBaseElevation(m, wl),
+    );
+    expect(lintel).not.toBeNull();
+    expect(lintel!.material).toBe('brick');
+    expect(lintel!.spanPx).toBeCloseTo(66, 0);
+    expect(lintel!.botYRelM).toBeCloseTo(getDoorHeaderBottomM('single_door'), 3);
+    expect(lintel!.topYRelM).toBeCloseTo(3.6, 2);
+    expect(lintel!.coats.length).toBe(1);
+    expect(lintel!.coats[0].color).toBe('#F4EFE6');
+
+    // Iron double door keeps forged transom grille unobstructed (lintel starts at 2.96m -> 3.60m)
+    const gateStubs = [
+      { id: 'g1', x1: 8736, y1: 8544, x2: 8736, y2: 8259, thickness: 20, material: 'brick' as const, heightM: 3.6, baseElevM: 0.45, occlusionHz: 280, attenuation: 0.1 },
+      { id: 'g2', x1: 8736, y1: 8725, x2: 8736, y2: 9763, thickness: 20, material: 'brick' as const, heightM: 3.6, baseElevM: 0.45, occlusionHz: 280, attenuation: 0.1 },
+    ];
+    const gateLintel = findDoorFlankingWallLintel(
+      gateStubs,
+      { kind: 'iron_double_door', x: 8652, y: 8629, w: 168, h: 24, rotation: Math.PI / 2 },
+      0.45,
+      (wl) => wl.baseElevM ?? 0,
+    );
+    expect(gateLintel).not.toBeNull();
+    expect(gateLintel!.spanPx).toBe(181); // seamlessly bridges 8544..8725!
+    expect(gateLintel!.botYRelM).toBeCloseTo(2.96, 2);
+    expect(gateLintel!.topYRelM).toBeCloseTo(3.6, 2);
+
+    // Opposite door rotation flips plaster coat side cleanly
+    const flippedLintel = findDoorFlankingWallLintel(
+      cut.walls,
+      { ...cut.door, rotation: -Math.PI / 2 },
+      doorBase,
+      (wl) => getWallBaseElevation(m, wl),
+    );
+    expect(flippedLintel!.coats[0].side).toBe('back');
+
+    // Freestanding door with no flanking wall gets no lintel
+    expect(
+      findDoorFlankingWallLintel(
+        cut.walls,
+        { kind: 'single_door', x: 1200, y: 1200, w: 66, h: 20, rotation: 0 },
+        0,
+        () => 0,
+      ),
+    ).toBeNull();
+
+    // `.openfloor.json` round-trip preserves WallSegment.baseElevM
+    m.walls = cut.walls;
+    const rt = applyCustomMapPatch(parseMapFile(serializeMapFile(m))!.patch);
+    expect(rt.walls.find((w) => w.material === 'brick')?.baseElevM).toBe(0.45);
+    expect(setAllWallsBaseElevation(rt.walls, 0).walls.every((w) => w.baseElevM === undefined)).toBe(true);
   });
 });

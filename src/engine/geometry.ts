@@ -57,17 +57,59 @@ export function getFloorSlabBaseElevation(
 
 /**
  * Returns the raised floor plinth elevation (m) supporting a wall segment on its story level.
- * Checks the wall midpoint so perimeter & interior building walls lift cleanly with the raised
- * school floor while perpendicular yard fences extending into the yard stay grounded at 0m.
+ * Combines explicit `wall.baseElevM` (so walls raised uniformly without a `FloorRegion` underneath
+ * still align!) with the midpoint floor slab lookup (`12px` tolerance so raised perimeter/interior
+ * building walls lift with their slab while perpendicular yard fences stay grounded at 0m).
  */
 export function getWallBaseElevation(
   map: Pick<MapDefinition, 'floors'>,
-  wall: Pick<WallSegment, 'x1' | 'y1' | 'x2' | 'y2' | 'level'>,
+  wall: Pick<WallSegment, 'x1' | 'y1' | 'x2' | 'y2' | 'level' | 'baseElevM'>,
 ): number {
   const lvl: StoryLevel = wall.level === 2 ? 2 : wall.level === 1 ? 1 : 0;
   const mx = (wall.x1 + wall.x2) / 2;
   const my = (wall.y1 + wall.y2) / 2;
-  return getFloorSlabBaseElevation(map, mx, my, lvl, 12);
+  const slabElev = getFloorSlabBaseElevation(map, mx, my, lvl, 12);
+  const explicitElev =
+    typeof wall.baseElevM === 'number' && Number.isFinite(wall.baseElevM) && wall.baseElevM > 0.005
+      ? Math.min(2.0, wall.baseElevM)
+      : 0;
+  return Math.max(slabElev, explicitElev);
+}
+
+/**
+ * Returns the raised base elevation (m) for doors, angled corner posts, and wall-mounted items
+ * (whiteboards, noticeboards, cabinets, radiators, windows), honoring BOTH raised `FloorRegion`s
+ * AND adjacent walls that carry an explicit `baseElevM`.
+ */
+export function getWallMountBaseElevation(
+  map: Pick<MapDefinition, 'floors' | 'walls'>,
+  px: number,
+  py: number,
+  level: StoryLevel = 0,
+  tolPx = 20,
+): number {
+  let best = getFloorSlabBaseElevation(map, px, py, level, tolPx);
+  for (let i = 0; i < map.walls.length; i++) {
+    const wl = map.walls[i];
+    const wlLvl: StoryLevel = wl.level === 2 ? 2 : wl.level === 1 ? 1 : 0;
+    if (wlLvl !== level) continue;
+    const wlElev =
+      typeof wl.baseElevM === 'number' && Number.isFinite(wl.baseElevM) && wl.baseElevM > 0.005
+        ? Math.min(2.0, wl.baseElevM)
+        : 0;
+    if (wlElev <= best) continue;
+    const dx = wl.x2 - wl.x1;
+    const dy = wl.y2 - wl.y1;
+    const lenSq = dx * dx + dy * dy;
+    const t = lenSq > 1e-4 ? Math.max(0, Math.min(1, ((px - wl.x1) * dx + (py - wl.y1) * dy) / lenSq)) : 0;
+    const nx = wl.x1 + dx * t;
+    const ny = wl.y1 + dy * t;
+    const maxDist = tolPx + (wl.thickness ?? 16) * 0.5;
+    if ((px - nx) * (px - nx) + (py - ny) * (py - ny) <= maxDist * maxDist) {
+      best = wlElev;
+    }
+  }
+  return best;
 }
 
 /**

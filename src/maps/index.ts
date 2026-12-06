@@ -289,6 +289,9 @@ export function applyCustomMapPatch(patch: CustomMapPatch): MapDefinition {
         : undefined,
     heightM: typeof w.heightM === 'number' && Number.isFinite(w.heightM) ? clamp(w.heightM, 0.8, 6.5) : undefined,
     level: w.level === 2 ? 2 : w.level === 1 ? 1 : undefined,
+    ...(typeof w.baseElevM === 'number' && Number.isFinite(w.baseElevM) && w.baseElevM > 0.005
+      ? { baseElevM: Number(clamp(w.baseElevM, 0, 2.0).toFixed(2)) }
+      : {}),
     plasters: Array.isArray(w.plasters) && w.plasters.length > 0
       ? w.plasters
           .slice(0, 24)

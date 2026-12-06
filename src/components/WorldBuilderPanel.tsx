@@ -122,6 +122,7 @@ interface WorldBuilderPanelProps {
   selectedRoomDims?: { wM: string; hM: string; isFullRoom: boolean } | null;
   selectedWallColor?: string;
   selectedWallHeightM?: number;
+  selectedWallBaseElevM?: number;
   selectedWallPlasterCount?: number;
   selectedStairElevM?: number | null;
   selectedFloorElevM?: number | null;
@@ -163,6 +164,8 @@ interface WorldBuilderPanelProps {
   onRecolorSelected: (color: string) => void;
   onChangeSelectedWallMaterial: (material: WallMaterial, framedWindow?: boolean) => void;
   onChangeSelectedWallHeight: (heightM: number) => void;
+  onChangeSelectedWallBaseElev?: (elevM: number) => void;
+  onRaiseAllWalls?: (elevM: number) => void;
   onClearSelectedWallPlaster?: () => void;
   onChangeLighting: (mood: LightingMood) => void;
   onLoadTemplate: (mapId: MapId) => void;
@@ -190,6 +193,7 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
   selectedRoomDims,
   selectedWallColor,
   selectedWallHeightM,
+  selectedWallBaseElevM = 0,
   selectedWallPlasterCount = 0,
   selectedStairElevM = null,
   selectedFloorElevM = null,
@@ -219,6 +223,8 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
   onRecolorSelected,
   onChangeSelectedWallMaterial,
   onChangeSelectedWallHeight,
+  onChangeSelectedWallBaseElev,
+  onRaiseAllWalls,
   onClearSelectedWallPlaster,
   onChangeLighting,
   onLoadTemplate,
@@ -957,6 +963,53 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                   </div>
                 </div>
 
+                {/* Selected wall base elevation (plinth footing above yard) */}
+                {onChangeSelectedWallBaseElev && (
+                  <div className="space-y-1.5 rounded-xl border border-amber-300/80 bg-amber-50/90 p-2">
+                    <div className="flex items-center justify-between text-[10px] font-bold text-amber-950">
+                      <span>🏛️ {locale === 'fa' ? 'ارتفاع پایه این دیوار' : 'Wall Base Level'}</span>
+                      <span className="font-mono tabular-nums">
+                        +{Math.round(selectedWallBaseElevM * 100)}cm
+                        {selectedWallBaseElevM > 0.02
+                          ? locale === 'fa'
+                            ? ` (${Math.max(1, Math.round(selectedWallBaseElevM / 0.15))} پله)`
+                            : ` (${Math.max(1, Math.round(selectedWallBaseElevM / 0.15))} st)`
+                          : ''}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1">
+                      {[
+                        { v: 0, fa: 'هم‌کف', en: '0m' },
+                        { v: 0.3, fa: '۲ پله', en: '2 st' },
+                        { v: 0.45, fa: '۳ پله', en: '3 st' },
+                        { v: 0.6, fa: '۴ پله', en: '4 st' },
+                      ].map((opt) => (
+                        <button
+                          key={opt.v}
+                          type="button"
+                          onClick={() => onChangeSelectedWallBaseElev(opt.v)}
+                          className={`rounded-lg border py-1 text-[9.5px] font-semibold cursor-pointer ${
+                            Math.abs(selectedWallBaseElevM - opt.v) < 0.04
+                              ? 'border-amber-700 bg-amber-700 text-white'
+                              : 'border-amber-300/80 bg-white text-amber-950 hover:bg-amber-100/60'
+                          }`}
+                        >
+                          {locale === 'fa' ? opt.fa : opt.en}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1.5}
+                      step={0.05}
+                      value={selectedWallBaseElevM}
+                      onChange={(e) => onChangeSelectedWallBaseElev(Number(e.target.value))}
+                      className="w-full accent-amber-700 cursor-pointer"
+                    />
+                  </div>
+                )}
+
                 {/* Selected wall color swatches */}
                 <div>
                   <div className="mb-1 flex items-center justify-between text-[10.5px] text-[var(--color-ink-muted)]">
@@ -1496,6 +1549,69 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                 />
                 <span>{t.builder.wallChainLabel}</span>
               </label>
+            </div>
+
+            {/* Wall base elevation (new walls + level all existing walls uniformly) */}
+            <div className="space-y-1.5 rounded-xl border border-amber-300/80 bg-amber-50/85 p-2">
+              <div className="flex items-center justify-between text-[10px] font-bold text-amber-950">
+                <span>🏛️ {locale === 'fa' ? 'ارتفاع پایه دیوار جدید' : 'New Wall Base Level'}</span>
+                <span className="font-mono tabular-nums">
+                  {config.floorElevM > 0.01 ? `+${Math.round(config.floorElevM * 100)}cm` : '0m'}
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-1">
+                {[
+                  { v: 0, fa: 'هم‌کف', en: '0m' },
+                  { v: 0.3, fa: '۲ پله', en: '2 st' },
+                  { v: 0.45, fa: '۳ پله', en: '3 st' },
+                  { v: 0.6, fa: '۴ پله', en: '4 st' },
+                ].map((opt) => (
+                  <button
+                    key={opt.v}
+                    type="button"
+                    onClick={() =>
+                      onChangeConfig({
+                        floorElevM: opt.v,
+                        ...(opt.v >= 0.15 ? { stepStairsHeightM: opt.v } : {}),
+                      })
+                    }
+                    className={`rounded-lg border py-1 text-[9.5px] font-semibold cursor-pointer ${
+                      Math.abs(config.floorElevM - opt.v) < 0.04
+                        ? 'border-amber-700 bg-amber-700 text-white'
+                        : 'border-amber-300/80 bg-white text-amber-950 hover:bg-amber-100/70'
+                    }`}
+                  >
+                    {locale === 'fa' ? opt.fa : opt.en}
+                  </button>
+                ))}
+              </div>
+              {onRaiseAllWalls && mapStats.walls > 0 && (
+                <div className="space-y-1 border-t border-amber-300/60 pt-1.5">
+                  <div className="text-[9.5px] font-bold text-amber-950">
+                    🧱{' '}
+                    {locale === 'fa'
+                      ? `هم‌سطح کردن همه دیوارها (${mapStats.walls})`
+                      : `Level All Walls (${mapStats.walls})`}
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {[
+                      { v: 0, fa: '0m', en: '0m' },
+                      { v: 0.3, fa: '۲ پله', en: '2 st' },
+                      { v: 0.45, fa: '۳ پله', en: '3 st' },
+                      { v: 0.6, fa: '۴ پله', en: '4 st' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.v}
+                        type="button"
+                        onClick={() => onRaiseAllWalls(opt.v)}
+                        className="rounded-lg border border-amber-400/80 bg-white py-1 text-[9.5px] font-semibold text-amber-950 transition hover:bg-amber-200/70 cursor-pointer"
+                      >
+                        {locale === 'fa' ? opt.fa : opt.en}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -2363,15 +2479,15 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
               />
             </div>
 
-            {/* One-click raise existing school building above yard */}
-            {onRaiseAllBuildingFloors && buildingFloorCount > 0 && (
+            {/* One-click raise existing school building (floors + ALL walls uniformly!) */}
+            {onRaiseAllBuildingFloors && (buildingFloorCount > 0 || mapStats.walls > 0) && (
               <div className="space-y-1.5 rounded-xl border border-stone-300/90 bg-white/90 p-2">
                 <div className="flex items-center justify-between text-[10px] font-bold text-[var(--color-ink)]">
                   <span>
                     🏫{' '}
                     {locale === 'fa'
-                      ? `بالا بردن کل کف ساختمان (${buildingFloorCount})`
-                      : `Raise Whole Building (${buildingFloorCount})`}
+                      ? `هم‌سطح کردن کل ساختمان (${buildingFloorCount} کف + ${mapStats.walls} دیوار)`
+                      : `Raise Whole Building (${buildingFloorCount} fl · ${mapStats.walls} w)`}
                   </span>
                   {buildingCurrentElevM > 0.01 && (
                     <span className="font-mono text-[9.5px] text-amber-800">

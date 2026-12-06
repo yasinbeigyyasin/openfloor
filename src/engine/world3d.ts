@@ -22,6 +22,7 @@ import {
   getFloorSlabBaseElevation,
   getMapPxPerMeter,
   getWallBaseElevation,
+  getWallMountBaseElevation,
   isCircularFurniture,
   LEVEL_HEIGHT_M,
   PX_PER_METER,
@@ -31,6 +32,7 @@ import {
 import type { Waypoint } from './pathfinding';
 import {
   computeWallCornerJoins,
+  findDoorFlankingWallLintel,
   getRoomCornerPos,
   getWallPlasterVerticalBounds,
   isDoorKind,
@@ -95,6 +97,7 @@ export type BuilderPreview3D =
       color?: string;
       heightM?: number;
       level?: StoryLevel;
+      baseElevM?: number;
     }
   | { kind: 'furniture'; item: FurnitureItem; autoSeats?: SeatPoint[] }
   | { kind: 'seat'; seat: SeatPoint }
@@ -1575,7 +1578,7 @@ export class World3DEngine {
       addToLevelGroup(wallLvl, obj);
     }
     for (const post of angledPosts) {
-      const postBaseElevM = getFloorSlabBaseElevation(map, post.x, post.y, post.level, 14);
+      const postBaseElevM = getWallMountBaseElevation(map, post.x, post.y, post.level, 14);
       const postObj = this.buildAngledCornerPost(post, postBaseElevM);
       addToLevelGroup(post.level, postObj);
     }
@@ -1712,10 +1715,16 @@ export class World3DEngine {
         item.kind === 'wall_window' ||
         isRadiatorKind(item.kind)
       ) {
-        const slabY = getFloorSlabBaseElevation(map, itemCx, itemCy, itemLvl, 18);
-        obj.position.y = levelBaseY + slabY;
+        const mountY = getWallMountBaseElevation(map, itemCx, itemCy, itemLvl, 22);
+        obj.position.y = levelBaseY + mountY;
       } else if (isDoorKind(item.kind)) {
-        const doorSlabY = getFloorSlabBaseElevation(map, itemCx, itemCy, itemLvl, 16);
+        const doorSlabY = getWallMountBaseElevation(
+          map,
+          itemCx,
+          itemCy,
+          itemLvl,
+          Math.max(24, item.w / 2 + 24),
+        );
         obj.position.y = levelBaseY + doorSlabY;
         // Solid stone doorway threshold block below raised ground-floor exterior doors
         if (itemLvl === 0 && doorSlabY > 0.015) {
@@ -1735,6 +1744,105 @@ export class World3DEngine {
           sillCap.castShadow = true;
           sillCap.receiveShadow = true;
           obj.add(sillBody, sillCap);
+        }
+        // Keep continuous overhead wall lintel / header above the door frame matching flanking walls!
+        const lintel = findDoorFlankingWallLintel(map.walls, item, doorSlabY, (wl) =>
+          getWallBaseElevation(map, wl),
+        );
+        if (lintel) {
+          const lLen = Math.max(0.12, lintel.spanPx * this.s + 0.008);
+          const lH = lintel.topYRelM - lintel.botYRelM;
+          const lThick = Math.max(this.isCompactScale ? 0.08 : 0.14, lintel.thicknessPx * this.s);
+          const lCx = lintel.centerOffsetPx * this.s;
+          const lCz = lintel.perpOffsetPx * this.s;
+          const lCy = lintel.botYRelM + lH / 2;
+
+          if (lintel.material === 'brick') {
+            const brickHex =
+              lintel.color && /^#[0-9a-fA-F]{6}$/.test(lintel.color) ? lintel.color : '#A84E3A';
+            const repY = Math.max(0.25, lH / 1.36);
+            const faceMat = this.makeBrickMaterial(brickHex, Math.max(0.3, lLen / 1.12), repY);
+            const sideMat = this.makeBrickMaterial(brickHex, Math.max(0.15, lThick / 1.12), repY);
+            const capInnerMat = new THREE.MeshStandardMaterial({ color: '#9E9488', roughness: 0.9 });
+            const lBody = new THREE.Mesh(
+              new THREE.BoxGeometry(lLen, lH, lThick),
+              [sideMat, sideMat, capInnerMat, capInnerMat, faceMat, faceMat],
+            );
+            lBody.position.set(lCx, lCy, lCz);
+            lBody.castShadow = true;
+            lBody.receiveShadow = true;
+            // Matching cast-stone coping cap bridging seamlessly across the doorway top
+            const lCoping = new THREE.Mesh(
+              new RoundedBoxGeometry(lLen + 0.014, 0.094, lThick + 0.074, 2, 0.014),
+              new THREE.MeshStandardMaterial({ color: '#CFC7BA', roughness: 0.78 }),
+            );
+            lCoping.position.set(lCx, lintel.topYRelM + 0.0432, lCz);
+            lCoping.castShadow = true;
+            lCoping.receiveShadow = true;
+            obj.add(lBody, lCoping);
+          } else {
+            const wallHex =
+              lintel.color && /^#[0-9a-fA-F]{6}$/.test(lintel.color)
+                ? lintel.color
+                : lintel.isClassPlaster
+                  ? '#F4EFE6'
+                  : lintel.isOuter
+                    ? '#EFE9DF'
+                    : '#5A4E43';
+            const lBody = new THREE.Mesh(
+              new THREE.BoxGeometry(lLen, lH, lThick),
+              this.makePlasterMaterial(wallHex, lLen),
+            );
+            lBody.position.set(lCx, lCy, lCz);
+            lBody.castShadow = true;
+            lBody.receiveShadow = true;
+            const lCap = new THREE.Mesh(
+              new THREE.BoxGeometry(lLen + 0.014, 0.089, lThick + 0.039),
+              new THREE.MeshStandardMaterial({
+                color: lintel.isOuter ? '#403831' : '#3A312A',
+                roughness: 0.5,
+              }),
+            );
+            lCap.position.set(lCx, lintel.topYRelM + 0.0392, lCz);
+            obj.add(lBody, lCap);
+          }
+
+          // Bridge any matching one-sided plaster or brick face coats across the overhead header!
+          const coatDepth = 0.018;
+          const coatEmbed = 0.004;
+          for (const c of lintel.coats) {
+            const cH = c.y2M - c.y1M;
+            if (cH < 0.03) continue;
+            const isBrickCoat = c.finish === 'brick';
+            const cHex = /^#[0-9a-fA-F]{6}$/.test(c.color)
+              ? c.color
+              : isBrickCoat
+                ? '#B46248'
+                : '#F4EFE6';
+            const faceMat = isBrickCoat
+              ? this.makeBrickMaterial(cHex, Math.max(0.3, lLen / 1.12), Math.max(0.25, cH / 1.36))
+              : this.makePlasterMaterial(cHex, Math.max(0.35, lLen));
+            const rimMat = new THREE.MeshStandardMaterial({
+              color: new THREE.Color(cHex).lerp(
+                new THREE.Color(isBrickCoat ? '#5B493E' : '#7C7266'),
+                isBrickCoat ? 0.24 : 0.16,
+              ),
+              roughness: 0.94,
+            });
+            const sideSign = c.side === 'back' ? -1 : 1;
+            const coatMesh = new THREE.Mesh(
+              new THREE.BoxGeometry(lLen, cH, coatDepth),
+              [rimMat, rimMat, rimMat, rimMat, faceMat, faceMat],
+            );
+            coatMesh.position.set(
+              lCx,
+              c.y1M + cH / 2,
+              lCz + sideSign * (lThick / 2 + coatDepth / 2 - coatEmbed),
+            );
+            coatMesh.castShadow = true;
+            coatMesh.receiveShadow = true;
+            obj.add(coatMesh);
+          }
         }
       } else {
         obj.position.y = getFloorElevation(map, itemCx, itemCy, undefined, itemLvl);
@@ -9117,6 +9225,7 @@ export class World3DEngine {
           color: preview.color,
           heightM: preview.heightM,
           level: preview.level,
+          ...(preview.baseElevM && preview.baseElevM > 0.005 ? { baseElevM: preview.baseElevM } : {}),
           occlusionHz: 520,
           attenuation: 0.34,
         };
@@ -9196,7 +9305,12 @@ export class World3DEngine {
         isRadiatorKind(preview.item.kind) ||
         isDoorKind(preview.item.kind)
       ) {
-        ghost.position.y = itLvl * LEVEL_HEIGHT_M + prevSlabY;
+        const mountReach = isDoorKind(preview.item.kind)
+          ? Math.max(24, preview.item.w / 2 + 24)
+          : 22;
+        ghost.position.y =
+          itLvl * LEVEL_HEIGHT_M +
+          getWallMountBaseElevation(map, prevCx, prevCy, itLvl, mountReach);
       } else {
         ghost.position.y = getFloorElevation(map, prevCx, prevCy, undefined, itLvl);
       }

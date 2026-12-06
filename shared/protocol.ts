@@ -65,6 +65,7 @@ export interface CustomMapPatch {
     winHeightM?: number;
     winBaseMaterial?: 'solid' | 'brick';
     winFrameColor?: string;
+    baseElevM?: number;
   }>;
   furniture: Array<{
     id: string;

@@ -1513,6 +1513,259 @@ export function setSchoolBuildingElevation(
 }
 
 /**
+ * Raises or lowers the explicit foundation base elevation (`WallSegment.baseElevM`) of ALL
+ * building walls uniformly across stories so even walls drawn without a `FloorRegion` slab
+ * underneath sit at the exact same plinth height (e.g. +0.45m = 3 steps).
+ */
+export function setAllWallsBaseElevation(
+  walls: WallSegment[],
+  rawElevM: number,
+  options?: { includeHedges?: boolean },
+): { walls: WallSegment[]; count: number } {
+  const clamped = Number(Math.max(0, Math.min(2.0, rawElevM)).toFixed(2));
+  const includeHedges = options?.includeHedges ?? false;
+  let count = 0;
+  const next = walls.map((wl) => {
+    if (!includeHedges && wl.material === 'hedge') return wl;
+    count++;
+    const copy: WallSegment = { ...wl };
+    if (clamped > 0.005) {
+      copy.baseElevM = clamped;
+    } else {
+      delete copy.baseElevM;
+    }
+    return copy;
+  });
+  return { walls: next, count };
+}
+
+/** Default header bottom Y (meters above door base) where an overhead wall lintel begins seamlessly. */
+export function getDoorHeaderBottomM(kind: FurnitureKind | string): number {
+  switch (kind) {
+    case 'single_door':
+      return 2.27;
+    case 'iron_door':
+      return 2.31;
+    case 'iron_double_door':
+      return 2.96; // Above forged iron transom grille
+    case 'double_door':
+      return 3.02; // Above glazed wooden transom window
+    case 'doorway':
+    default:
+      return 2.26;
+  }
+}
+
+export interface DoorLintelCoat {
+  side: 'front' | 'back'; // In door local frame (+Z = front, -Z = back)
+  color: string;
+  finish: 'plaster' | 'brick';
+  y1M: number; // Relative to door base (meters)
+  y2M: number; // Relative to door base (meters)
+}
+
+export interface DoorLintelSpec {
+  /** Span center offset along door local +X axis (map px) */
+  centerOffsetPx: number;
+  /** Lateral offset along door local +Z axis to match flanking wall centerline (map px) */
+  perpOffsetPx: number;
+  /** Total span width between flanking wall stub ends (map px) */
+  spanPx: number;
+  /** Wall thickness (map px) */
+  thicknessPx: number;
+  material: 'solid' | 'brick';
+  color?: string;
+  isOuter: boolean;
+  isClassPlaster: boolean;
+  /** Lintel bottom Y relative to door base (meters) */
+  botYRelM: number;
+  /** Lintel top Y relative to door base (meters, matching flanking wall top) */
+  topYRelM: number;
+  /** Matching one-sided plaster / brick coats bridging across the overhead door lintel */
+  coats: DoorLintelCoat[];
+}
+
+function resolveEffectiveWallHeightM(wl: WallSegment): number {
+  if (typeof wl.heightM === 'number' && Number.isFinite(wl.heightM)) {
+    return Math.max(0.8, Math.min(6.5, wl.heightM));
+  }
+  if (wl.material === 'brick') return 2.92;
+  if (wl.id.startsWith('cls_wall_')) return 2.92;
+  if (wl.id.includes('outer_')) return 2.45;
+  return 2.15;
+}
+
+/**
+ * Finds collinear flanking wall stub(s) beside a placed door (`isDoorKind`) so the 3D renderer
+ * keeps a continuous solid/brick header wall (lintel) ABOVE the door frame instead of leaving an
+ * open slot up to the sky. Works seamlessly for both newly placed AND existing saved doors while
+ * keeping the doorway 100% open & walkable for collision and pathfinding!
+ */
+export function findDoorFlankingWallLintel(
+  walls: WallSegment[],
+  door: Pick<FurnitureItem, 'kind' | 'x' | 'y' | 'w' | 'h' | 'rotation' | 'level'>,
+  doorBaseElevM: number,
+  resolveWallBaseElevM: (wall: WallSegment) => number,
+): DoorLintelSpec | null {
+  if (!isDoorKind(door.kind)) return null;
+  const lvl: StoryLevel = door.level === 2 ? 2 : door.level === 1 ? 1 : 0;
+  const cx = door.x + door.w / 2;
+  const cy = door.y + door.h / 2;
+  const rot = door.rotation ?? 0;
+  const ux = Math.cos(rot);
+  const uy = Math.sin(rot);
+  const nx = -Math.sin(rot);
+  const ny = Math.cos(rot);
+  const halfW = door.w / 2;
+  const reach = halfW + 52;
+
+  interface FlankHit {
+    wall: WallSegment;
+    edgeS: number;
+    touchIsEnd: boolean; // true if wall's (x2,y2) is the edge facing the door
+    dotSign: 1 | -1; // +1 if wall +X matches door +X
+    perp: number;
+    mat: 'solid' | 'brick';
+    topAbsM: number;
+  }
+
+  let leftHit: FlankHit | null = null;
+  let rightHit: FlankHit | null = null;
+
+  for (let i = 0; i < walls.length; i++) {
+    const wl = walls[i];
+    const wlLvl: StoryLevel = wl.level === 2 ? 2 : wl.level === 1 ? 1 : 0;
+    if (wlLvl !== lvl) continue;
+    let mat: 'solid' | 'brick' | null = null;
+    if (wl.material === 'brick') mat = 'brick';
+    else if (wl.material === 'solid') mat = 'solid';
+    else if (wl.material === 'glass' && (wl.winBaseMaterial === 'brick' || wl.winBaseMaterial === 'solid')) {
+      mat = wl.winBaseMaterial;
+    }
+    if (!mat) continue;
+
+    const dx = wl.x2 - wl.x1;
+    const dy = wl.y2 - wl.y1;
+    const wLen = Math.hypot(dx, dy);
+    if (wLen < 6) continue;
+    const wux = dx / wLen;
+    const wuy = dy / wLen;
+    const dot = wux * ux + wuy * uy;
+    if (Math.abs(dot) < 0.94) continue;
+
+    const sA = (wl.x1 - cx) * ux + (wl.y1 - cy) * uy;
+    const sB = (wl.x2 - cx) * ux + (wl.y2 - cy) * uy;
+    const pA = (wl.x1 - cx) * nx + (wl.y1 - cy) * ny;
+    const pB = (wl.x2 - cx) * nx + (wl.y2 - cy) * ny;
+    const perp = (pA + pB) / 2;
+    if (Math.abs(perp) > 22) continue;
+
+    const sMin = Math.min(sA, sB);
+    const sMax = Math.max(sA, sB);
+
+    // If a continuous solid wall already runs uninterrupted across the door, skip duplicate header
+    if (sMin < -halfW * 0.4 && sMax > halfW * 0.4) return null;
+
+    const dotSign: 1 | -1 = dot >= 0 ? 1 : -1;
+    const topAbsM = resolveWallBaseElevM(wl) + resolveEffectiveWallHeightM(wl);
+
+    if (sMax <= 10 && sMax >= -reach) {
+      if (!leftHit || sMax > leftHit.edgeS) {
+        leftHit = {
+          wall: wl,
+          edgeS: sMax,
+          touchIsEnd: sB >= sA,
+          dotSign,
+          perp: sB >= sA ? pB : pA,
+          mat,
+          topAbsM,
+        };
+      }
+    } else if (sMin >= -10 && sMin <= reach) {
+      if (!rightHit || sMin < rightHit.edgeS) {
+        rightHit = {
+          wall: wl,
+          edgeS: sMin,
+          touchIsEnd: sB <= sA,
+          dotSign,
+          perp: sB <= sA ? pB : pA,
+          mat,
+          topAbsM,
+        };
+      }
+    }
+  }
+
+  if (!leftHit && !rightHit) return null;
+
+  const leftS = leftHit ? leftHit.edgeS : Math.min(rightHit!.edgeS - 20, -halfW);
+  const rightS = rightHit ? rightHit.edgeS : Math.max(leftHit!.edgeS + 20, halfW);
+  const spanPx = rightS - leftS;
+  if (spanPx < 8) return null;
+
+  const ref = leftHit ?? rightHit!;
+  const botYRelM = getDoorHeaderBottomM(door.kind);
+  const maxTopAbsM = Math.max(leftHit ? leftHit.topAbsM : 0, rightHit ? rightHit.topAbsM : 0);
+  const topYRelM = maxTopAbsM - doorBaseElevM;
+  if (topYRelM - botYRelM <= 0.04) return null;
+
+  const perpOffsetPx =
+    leftHit && rightHit ? (leftHit.perp + rightHit.perp) / 2 : ref.perp;
+  const thicknessPx = Math.max(
+    leftHit ? leftHit.wall.thickness : 0,
+    rightHit ? rightHit.wall.thickness : 0,
+  );
+
+  // Carry over any one-sided plaster or brick coat touching the doorway cut on the flanking wall(s)
+  const coats: DoorLintelCoat[] = [];
+  const seenSideKey = new Set<string>();
+  const collectCoats = (hit: FlankHit | null) => {
+    if (!hit || !hit.wall.plasters || hit.wall.plasters.length === 0) return;
+    const wlBase = resolveWallBaseElevM(hit.wall);
+    const { baseY, topY } = getWallPlasterVerticalBounds(hit.wall);
+    const vSpan = Math.max(0.05, topY - baseY);
+    for (const p of hit.wall.plasters) {
+      const touchesDoor = hit.touchIsEnd ? p.u2 >= 0.92 : p.u1 <= 0.08;
+      if (!touchesDoor) continue;
+      const pv1 = wlBase + baseY + (p.v1 ?? 0) * vSpan - doorBaseElevM;
+      const pv2 = wlBase + baseY + (p.v2 ?? 1) * vSpan - doorBaseElevM;
+      const y1M = Math.max(botYRelM, pv1);
+      const y2M = Math.min(topYRelM, pv2);
+      if (y2M - y1M < 0.03) continue;
+      // If wall runs opposite to door local +X (dotSign === -1), front/back normal flips!
+      const doorSide: 'front' | 'back' =
+        hit.dotSign === 1 ? p.side : p.side === 'front' ? 'back' : 'front';
+      const key = `${doorSide}:${p.color}:${p.finish ?? 'plaster'}:${y1M.toFixed(2)}:${y2M.toFixed(2)}`;
+      if (seenSideKey.has(key)) continue;
+      seenSideKey.add(key);
+      coats.push({
+        side: doorSide,
+        color: p.color,
+        finish: p.finish === 'brick' ? 'brick' : 'plaster',
+        y1M,
+        y2M,
+      });
+    }
+  };
+  collectCoats(leftHit);
+  collectCoats(rightHit);
+
+  return {
+    centerOffsetPx: (leftS + rightS) / 2,
+    perpOffsetPx,
+    spanPx,
+    thicknessPx,
+    material: ref.mat,
+    color: ref.wall.color,
+    isOuter: ref.wall.id.includes('outer_'),
+    isClassPlaster: ref.wall.id.startsWith('cls_wall_'),
+    botYRelM,
+    topYRelM,
+    coats,
+  };
+}
+
+/**
  * Finds the nearest raised `FloorRegion` (`elevM > 0.05`) adjacent to a `step_stairs` entry
  * staircase so dropping steps next to a raised school plinth auto-matches the exact rise height.
  */

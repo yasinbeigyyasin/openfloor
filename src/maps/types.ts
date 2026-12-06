@@ -43,6 +43,8 @@ export interface WallSegment {
   heightM?: number;
   /** Story level: 0 = ground floor (0m), 1 = second floor (+3.0m), 2 = rooftop (+6.0m) */
   level?: StoryLevel;
+  /** Optional explicit raised foundation base elevation in meters (e.g. 0.45 = 3 steps above yard), even without a FloorRegion underneath */
+  baseElevM?: number;
   /** Optional partial / one-sided plaster or brick coat regions painted onto this wall */
   plasters?: WallPlasterPatch[];
   /** For framed `win_*` segments: custom sill height above floor in meters */

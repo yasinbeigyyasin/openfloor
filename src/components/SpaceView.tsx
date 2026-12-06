@@ -55,6 +55,7 @@ import {
   elevationToStoryLevel,
   getMapPxPerMeter,
   getZoneById,
+  getWallBaseElevation,
   isCircularFurniture,
   lerpAngle,
   LEVEL_HEIGHT_M,
@@ -107,6 +108,7 @@ import {
   resizeWindowWallWidth,
   resolvePlasterBandV,
   resolveResizableBounds,
+  setAllWallsBaseElevation,
   setSchoolBuildingElevation,
   snapCoord,
   snapOpeningToWall,
@@ -3232,7 +3234,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 material: wp.material,
                 ...(customColor ? { color: customColor } : {}),
                 heightM: customHeight,
-                ...(lvl === 1 ? { level: 1 as const } : {}),
+                ...(lvl === 1 || lvl === 2 ? { level: lvl } : {}),
+                ...(cfg.floorElevM > 0.005 ? { baseElevM: Number(cfg.floorElevM.toFixed(2)) } : {}),
                 occlusionHz: wp.occlusionHz,
                 attenuation: wp.attenuation,
               });
@@ -3249,6 +3252,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
               color: customColor,
               heightM: customHeight,
               level: cfg.buildLevel,
+              ...(cfg.floorElevM > 0.005 ? { baseElevM: cfg.floorElevM } : {}),
             };
           }
           return;
@@ -3267,6 +3271,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           color: customColor,
           heightM: customHeight,
           level: cfg.buildLevel,
+          ...(cfg.floorElevM > 0.005 ? { baseElevM: cfg.floorElevM } : {}),
         };
         dragRef.current = {
           active: true,
@@ -4168,6 +4173,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           color: cfg.wallColor || undefined,
           heightM: cfg.wallHeightM,
           level: cfg.buildLevel,
+          ...(cfg.floorElevM > 0.005 ? { baseElevM: cfg.floorElevM } : {}),
         };
         return;
       }
@@ -4417,6 +4423,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           color: cfg.wallColor || undefined,
           heightM: cfg.wallHeightM,
           level: cfg.buildLevel,
+          ...(cfg.floorElevM > 0.005 ? { baseElevM: cfg.floorElevM } : {}),
         };
         eraseHoverRef.current = null;
         setEraseHoverLabel((prev) => (prev === null ? prev : null));
@@ -4820,6 +4827,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             ...(cfg.wallColor ? { color: cfg.wallColor } : {}),
             heightM: cfg.wallHeightM,
             ...(cfg.buildLevel === 1 || cfg.buildLevel === 2 ? { level: cfg.buildLevel } : {}),
+            ...(cfg.floorElevM > 0.005 ? { baseElevM: Number(cfg.floorElevM.toFixed(2)) } : {}),
             occlusionHz: wp.occlusionHz,
             attenuation: wp.attenuation,
           });
@@ -5398,10 +5406,15 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           (fl, idx) => idx >= 1 && fl.surface !== 'grass' && fl.surface !== 'water',
         );
         const buildingFloorCount = buildingFloors.length;
-        const buildingCurrentElevM = buildingFloors.reduce(
+        const maxFloorElevM = buildingFloors.reduce(
           (mx, fl) => Math.max(mx, fl.elevM ?? 0),
           0,
         );
+        const maxWallElevM = map.walls.reduce(
+          (mx, wl) => Math.max(mx, wl.baseElevM ?? 0),
+          0,
+        );
+        const buildingCurrentElevM = Math.max(maxFloorElevM, maxWallElevM);
         return (
           <WorldBuilderPanel
             t={t}
@@ -5428,6 +5441,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                   ? 1.55
                   : 2.92)
             }
+            selectedWallBaseElevM={selWall ? getWallBaseElevation(map, selWall) : 0}
             selectedWallPlasterCount={selWall?.plasters?.length ?? 0}
             selectedStairElevM={
               selFurn && (selFurn.kind === 'stairs' || selFurn.kind === 'platform')
@@ -5517,27 +5531,71 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             }}
             onRaiseAllBuildingFloors={(elevM) => {
               const clamped = Number(Math.max(0, Math.min(1.8, elevM)).toFixed(2));
-              let updated = 0;
+              let updatedFloors = 0;
+              let updatedWalls = 0;
               mutateMap((draft) => {
-                const res = setSchoolBuildingElevation(draft.floors, clamped);
-                draft.floors = res.floors;
-                updated = res.count;
+                const fRes = setSchoolBuildingElevation(draft.floors, clamped);
+                draft.floors = fRes.floors;
+                updatedFloors = fRes.count;
+                const wRes = setAllWallsBaseElevation(draft.walls, clamped);
+                draft.walls = wRes.walls;
+                updatedWalls = wRes.count;
               });
               setBuilderCfg((prev) => ({
                 ...prev,
                 floorElevM: clamped,
                 ...(clamped >= 0.15 ? { stepStairsHeightM: clamped } : {}),
               }));
-              if (updated > 0) {
+              if (updatedFloors > 0 || updatedWalls > 0) {
                 const stCount = Math.max(1, Math.round(clamped / 0.15));
                 pushToast(
                   clamped > 0.005
                     ? locale === 'fa'
-                      ? `🏫 کف ساختمان (${updated} بخش) به ارتفاع +${Math.round(clamped * 100)}cm (${stCount} پله) بالا رفت!`
-                      : `🏫 Raised ${updated} building floor(s) to +${Math.round(clamped * 100)}cm (${stCount} steps)!`
+                      ? `🏫 کل ساختمان (${updatedFloors} کف + ${updatedWalls} دیوار) هم‌سطح به +${Math.round(clamped * 100)}cm (${stCount} پله) بالا رفت!`
+                      : `🏫 Leveled ${updatedFloors} floor(s) & ${updatedWalls} wall(s) to +${Math.round(clamped * 100)}cm (${stCount} steps)!`
                     : locale === 'fa'
-                      ? `کف ساختمان به هم‌کف حیاط (0m) برگشت.`
-                      : `Reset building floors to yard level (0m).`,
+                      ? `کل کف‌ها و دیوارها به هم‌کف حیاط (0m) برگشت.`
+                      : `Reset all floors & walls to yard level (0m).`,
+                );
+              }
+            }}
+            onChangeSelectedWallBaseElev={(elevM) => {
+              if (selectedTarget?.kind !== 'wall') return;
+              const targetId = selectedTarget.id;
+              const clamped = Number(Math.max(0, Math.min(2.0, elevM)).toFixed(2));
+              mutateMap((draft) => {
+                const wl = draft.walls.find((w) => w.id === targetId);
+                if (!wl) return;
+                if (clamped > 0.005) {
+                  wl.baseElevM = clamped;
+                } else {
+                  delete wl.baseElevM;
+                }
+              });
+            }}
+            onRaiseAllWalls={(elevM) => {
+              const clamped = Number(Math.max(0, Math.min(2.0, elevM)).toFixed(2));
+              let updatedWalls = 0;
+              mutateMap((draft) => {
+                const wRes = setAllWallsBaseElevation(draft.walls, clamped);
+                draft.walls = wRes.walls;
+                updatedWalls = wRes.count;
+              });
+              setBuilderCfg((prev) => ({
+                ...prev,
+                floorElevM: clamped,
+                ...(clamped >= 0.15 ? { stepStairsHeightM: clamped } : {}),
+              }));
+              if (updatedWalls > 0) {
+                const stCount = Math.max(1, Math.round(clamped / 0.15));
+                pushToast(
+                  clamped > 0.005
+                    ? locale === 'fa'
+                      ? `🧱 پایهٔ همهٔ ${updatedWalls} دیوار هم‌سطح به +${Math.round(clamped * 100)}cm (${stCount} پله) بالا رفت!`
+                      : `🧱 Leveled all ${updatedWalls} walls to +${Math.round(clamped * 100)}cm (${stCount} steps)!`
+                    : locale === 'fa'
+                      ? `پایهٔ همهٔ دیوارها به هم‌کف (0m) برگشت.`
+                      : `Reset all wall bases to 0m.`,
                 );
               }
             }}

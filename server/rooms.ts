@@ -592,6 +592,9 @@ function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
         ...(typeof w?.winFrameColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(w.winFrameColor.trim())
           ? { winFrameColor: w.winFrameColor.trim() }
           : {}),
+        ...(typeof w?.baseElevM === 'number' && Number.isFinite(w.baseElevM) && w.baseElevM > 0.005
+          ? { baseElevM: Number(clampFinite(w.baseElevM, 0, 2.0, 0).toFixed(2)) }
+          : {}),
       }))
     : [];
 
