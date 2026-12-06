@@ -2631,6 +2631,30 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(rt.furniture.find((f) => f.id === 'dais_f1')?.kind).toBe('stone_dais');
     expect(rt.furniture.find((f) => f.id === 'dais_f2')?.level).toBe(1);
     expect(rt.furniture.find((f) => f.id === 'dais_rf')?.level).toBe(2);
+
+    // 4-corner free resizing via resolveResizableBounds + captureRoomResizeSnapshot + computeResizedRoomFromSnapshot
+    const bounds = resolveResizableBounds(m, { kind: 'furniture', id: 'dais_f1' });
+    expect(bounds).not.toBeNull();
+    expect(bounds!.furnitureId).toBe('dais_f1');
+    const snap = captureRoomResizeSnapshot(m, bounds!);
+    expect(snap).not.toBeNull();
+    const resizedRect = computeResizedRect(snap!.origRect, 'se', 560, 380, {
+      minW: 28,
+      minH: 28,
+      maxW: 2400,
+      maxH: 2400,
+      mapW: m.width,
+      mapH: m.height,
+    });
+    const out = computeResizedRoomFromSnapshot(snap!, resizedRect);
+    const updatedDais = out.furniture.find((f) => f.id === 'dais_f1')!;
+    expect(updatedDais.x).toBe(200);
+    expect(updatedDais.y).toBe(200);
+    expect(updatedDais.w).toBe(360);
+    expect(updatedDais.h).toBe(180);
+    // Walkable elevation tracks the newly resized custom bounds
+    const mResized = { ...m, furniture: out.furniture };
+    expect(getFloorElevation(mResized, 520, 350, 0)).toBeCloseTo(0.22, 3);
   });
 
   it('provides compact student tablet-arm chair (tablet_chair), slimmed single chairs, and narrower yet walkable single doors', () => {

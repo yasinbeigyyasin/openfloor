@@ -442,6 +442,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       | 'build_wall'
       | 'build_plaster'
       | 'build_rect'
+      | 'build_dais'
       | 'build_move'
       | 'build_resize_room'
       | 'build_erase';
@@ -3300,6 +3301,55 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         return;
       }
 
+      if (cfg.tool === 'furniture' && cfg.furnitureKind === 'stone_dais') {
+        // Drag-to-draw custom-sized 1-step stone teacher dais (just like drawing a wall/room/floor!)
+        const lineSnap = snapPointToWallLines(
+          mapRef.current.walls,
+          wClamped.x,
+          wClamped.y,
+          18,
+          cfg.buildLevel,
+        );
+        const startX = lineSnap.snappedX ? lineSnap.x : sx;
+        const startY = lineSnap.snappedY ? lineSnap.y : sy;
+        const preset =
+          FURNITURE_CATALOG.find((p) => p.kind === 'stone_dais') ?? FURNITURE_CATALOG[0];
+        const ghostDais: FurnitureItem = {
+          id: '__ghost__',
+          kind: 'stone_dais',
+          x: startX,
+          y: startY,
+          w: 32,
+          h: 32,
+          rotation: 0,
+          color: cfg.color || preset.defaultColor,
+          accent: preset.defaultAccent,
+          solid: false,
+          ...(cfg.buildLevel === 1 || cfg.buildLevel === 2 ? { level: cfg.buildLevel } : {}),
+        };
+        builderPreviewRef.current = { kind: 'furniture', item: ghostDais };
+        dragRef.current = {
+          active: true,
+          mode: 'build_dais',
+          moved: false,
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          worldStartX: startX,
+          worldStartY: startY,
+          camStartX: cam3d.targetX,
+          camStartY: cam3d.targetY,
+          yawStart: cam3d.yaw,
+          pitchStart: cam3d.pitch,
+          fpPitchStart: cam3d.fpPitch,
+          moveTarget: null,
+          moveOrigX: 0,
+          moveOrigY: 0,
+          moveRecordedUndo: false,
+        };
+        return;
+      }
+
       if (cfg.tool === 'furniture') {
         const placed = buildFurnitureFromCursor(wClamped.x, wClamped.y, cfg);
         placed.id = makeId('item');
@@ -3640,6 +3690,46 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         return;
       }
 
+      if (d.mode === 'build_dais') {
+        const pt = screenToWorld(e.clientX, e.clientY);
+        const w = clampToFloor(pt.x, pt.y);
+        const cfg = builderCfgRef.current;
+        const lineSnap = snapPointToWallLines(mapRef.current.walls, w.x, w.y, 18, cfg.buildLevel);
+        const ex = lineSnap.snappedX ? lineSnap.x : snapWithCfg(w.x, cfg);
+        const ey = lineSnap.snappedY ? lineSnap.y : snapWithCfg(w.y, cfg);
+        const rx = Math.min(d.worldStartX, ex);
+        const ry = Math.min(d.worldStartY, ey);
+        const rw = Math.max(28, Math.min(2400, Math.abs(ex - d.worldStartX)));
+        const rh = Math.max(28, Math.min(2400, Math.abs(ey - d.worldStartY)));
+        const preset =
+          FURNITURE_CATALOG.find((p) => p.kind === 'stone_dais') ?? FURNITURE_CATALOG[0];
+        builderPreviewRef.current = {
+          kind: 'furniture',
+          item: {
+            id: '__ghost__',
+            kind: 'stone_dais',
+            x: rx,
+            y: ry,
+            w: rw,
+            h: rh,
+            rotation: 0,
+            color: cfg.color || preset.defaultColor,
+            accent: preset.defaultAccent,
+            solid: false,
+            ...(cfg.buildLevel === 1 || cfg.buildLevel === 2 ? { level: cfg.buildLevel } : {}),
+          },
+        };
+        const ppm = getMapPxPerMeter(mapRef.current);
+        setRoomActionHint({
+          label:
+            locale === 'fa'
+              ? `🪨 نیم‌سن سنگی: ${(rw / ppm).toFixed(1)} × ${(rh / ppm).toFixed(1)} متر (+22cm)`
+              : `🪨 Stone Dais: ${(rw / ppm).toFixed(1)} × ${(rh / ppm).toFixed(1)} m (+22cm)`,
+          tone: 'emerald',
+        });
+        return;
+      }
+
       if (d.mode === 'build_wall') {
         const pt = screenToWorld(e.clientX, e.clientY);
         const w = clampToFloor(pt.x, pt.y);
@@ -3757,8 +3847,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         const isRoom = snap.kind === 'room';
         const curMap = mapRef.current;
         const nextRect = computeResizedRect(snap.origRect, corner, tx, ty, {
-          minW: isRoom ? 96 : snap.kind === 'zone' ? 64 : 48,
-          minH: isRoom ? 96 : snap.kind === 'zone' ? 64 : 48,
+          minW: isRoom ? 96 : snap.furnitureId ? 28 : snap.kind === 'zone' ? 64 : 48,
+          minH: isRoom ? 96 : snap.furnitureId ? 28 : snap.kind === 'zone' ? 64 : 48,
           maxW: 2400,
           maxH: 2400,
           mapW: curMap.width,
@@ -3798,6 +3888,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           (draft) => {
             if (isRoom) {
               draft.walls = [...res.foreignWalls, ...res.roomWalls];
+              draft.furniture = res.furniture;
+            } else if (snap.furnitureId) {
               draft.furniture = res.furniture;
             }
             if (res.floor && snap.floorIndex >= 1 && draft.floors[snap.floorIndex]) {
@@ -4216,6 +4308,51 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           wallChainAnchorRef.current = { x: pv.x2, y: pv.y2 };
         }
       }
+      return;
+    }
+
+    if (mode === 'build_dais') {
+      const pv = builderPreviewRef.current;
+      builderPreviewRef.current = { kind: 'none' };
+      setRoomActionHint(null);
+      const cfg = builderCfgRef.current;
+      const preset =
+        FURNITURE_CATALOG.find((p) => p.kind === 'stone_dais') ?? FURNITURE_CATALOG[0];
+      const useDragged =
+        pv.kind === 'furniture' &&
+        pv.item.kind === 'stone_dais' &&
+        wasMoved &&
+        (pv.item.w >= 36 || pv.item.h >= 36);
+      const placed: FurnitureItem = useDragged
+        ? {
+            ...pv.item,
+            id: makeId('item'),
+            w: Math.max(28, pv.item.w),
+            h: Math.max(28, pv.item.h),
+          }
+        : {
+            id: makeId('item'),
+            kind: 'stone_dais',
+            x: Math.round(dragRef.current.worldStartX - preset.w / 2),
+            y: Math.round(dragRef.current.worldStartY - preset.h / 2),
+            w: preset.w,
+            h: preset.h,
+            rotation: cfg.rotationRad,
+            color: cfg.color || preset.defaultColor,
+            accent: preset.defaultAccent,
+            solid: false,
+            ...(cfg.buildLevel === 1 || cfg.buildLevel === 2 ? { level: cfg.buildLevel } : {}),
+          };
+      mutateMap((draft) => {
+        draft.furniture.unshift(placed);
+      });
+      setSelectedTarget({ kind: 'furniture', id: placed.id });
+      const ppm = getMapPxPerMeter(mapRef.current);
+      pushToast(
+        locale === 'fa'
+          ? `🪨 نیم‌سن سنگی اضافه شد (${(placed.w / ppm).toFixed(1)} × ${(placed.h / ppm).toFixed(1)}m)`
+          : `🪨 Stone dais added (${(placed.w / ppm).toFixed(1)} × ${(placed.h / ppm).toFixed(1)}m)`,
+      );
       return;
     }
 

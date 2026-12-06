@@ -2059,8 +2059,9 @@ export interface RoomRect {
 
 export interface ResizableRoomInfo {
   kind: 'room' | 'floor' | 'zone';
-  floorIndex: number; // -1 for standalone zone
+  floorIndex: number; // -1 for standalone zone or resizable surface furniture (e.g. stone_dais)
   zoneId: string | null;
+  furnitureId?: string;
   rect: RoomRect;
   wallCount: number;
 }
@@ -2092,6 +2093,7 @@ export interface RoomResizeSnapshot {
   kind: 'room' | 'floor' | 'zone';
   floorIndex: number;
   zoneId: string | null;
+  furnitureId?: string;
   origRect: RoomRect;
   sides: Record<RoomSide, RoomSideSnapshot>;
   ownedWallIds: Set<string>;
@@ -2495,6 +2497,23 @@ export function resolveResizableBounds(
     return best;
   }
 
+  if (target.kind === 'furniture') {
+    const f = map.furniture.find((it) => it.id === target.id);
+    if (!f || f.kind !== 'stone_dais') return null;
+    const rot = Math.abs((((f.rotation ?? 0) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2));
+    const axisAligned = rot < 0.05 || Math.abs(rot - Math.PI) < 0.05 || Math.abs(rot - Math.PI * 2) < 0.05;
+    if (!axisAligned) return null;
+    const fLvl: StoryLevel = f.level === 2 ? 2 : f.level === 1 ? 1 : 0;
+    return {
+      kind: 'floor',
+      floorIndex: -1,
+      zoneId: null,
+      furnitureId: f.id,
+      rect: { x: f.x, y: f.y, w: f.w, h: f.h, level: fLvl },
+      wallCount: 0,
+    };
+  }
+
   return null;
 }
 
@@ -2661,6 +2680,7 @@ export function captureRoomResizeSnapshot(
     kind: info.kind,
     floorIndex: info.floorIndex,
     zoneId: info.zoneId,
+    ...(info.furnitureId ? { furnitureId: info.furnitureId } : {}),
     origRect: rect,
     sides,
     ownedWallIds,
@@ -3022,10 +3042,21 @@ export function computeResizedRoomFromSnapshot(
     : undefined;
 
   if (snapshot.kind !== 'room') {
+    const fId = snapshot.furnitureId;
     return {
       foreignWalls,
       roomWalls: [],
-      furniture: snapshot.baseFurniture.map((f) => ({ ...f })),
+      furniture: snapshot.baseFurniture.map((f) =>
+        fId && f.id === fId
+          ? {
+              ...f,
+              x: Math.round(newRect.x),
+              y: Math.round(newRect.y),
+              w: Math.max(28, Math.round(newRect.w)),
+              h: Math.max(28, Math.round(newRect.h)),
+            }
+          : { ...f },
+      ),
       floor,
       zone,
     };

@@ -1437,6 +1437,13 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                     ] ?? config.color}
                   </span>
                 </div>
+                {config.furnitureKind === 'stone_dais' && (
+                  <p className="mb-1.5 rounded-lg bg-teal-50 px-2 py-1 text-[10px] leading-relaxed text-teal-900">
+                    {locale === 'fa'
+                      ? '🖱️ مثل دیوار و اتاق، روی زمین کلیک کن و بکش تا دقیقاً به اندازه دلخواه ساخته شود! بعد از ساخت هم می‌توانی ۴ گوشه‌اش را بکشی.'
+                      : '🖱️ Click & drag on the floor (like a room/wall) to draw any exact width × depth! After placing, drag any of its 4 corners to resize.'}
+                  </p>
+                )}
                 <div className="flex flex-wrap gap-1.5">
                   {STONE_COLORS.map((sc) => (
                     <button

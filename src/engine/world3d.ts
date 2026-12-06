@@ -6732,8 +6732,8 @@ export class World3DEngine {
 
       case 'stone_dais': {
         // Classic Iranian classroom low single-step stone teacher dais (نیم‌سن سنگی یک‌پله پای تخته · 22cm tall!)
-        const dw = Math.max(1.4, w);
-        const dd = Math.max(0.95, h);
+        const dw = Math.max(0.35, w);
+        const dd = Math.max(0.35, h);
         const dh = 0.22;
         const capT = 0.058;
         const riserH = dh - capT;
@@ -8490,6 +8490,22 @@ export class World3DEngine {
         ghost.position.y = getFloorElevation(map, px, py, undefined, itLvl);
       }
       this.previewGroup.add(ghost);
+      if (preview.item.kind === 'stone_dais') {
+        const wM = (preview.item.w / this.ppm).toFixed(1);
+        const hM = (preview.item.h / this.ppm).toFixed(1);
+        const tag = this.makePillSprite(`${wM}×${hM}m · +22cm`, locale, {
+          bg: 'rgba(15, 118, 110, 0.92)',
+          fg: '#FFFFFF',
+          border: '#5EEAD4',
+          scale: 0.4,
+        });
+        tag.position.set(
+          (preview.item.x + preview.item.w / 2) * this.s,
+          itLvl * LEVEL_HEIGHT_M + 0.72,
+          (preview.item.y + preview.item.h / 2) * this.s,
+        );
+        this.previewGroup.add(tag);
+      }
       if (preview.autoSeats) {
         for (const s of preview.autoSeats) {
           const so = this.buildSeatObject(s, true);
