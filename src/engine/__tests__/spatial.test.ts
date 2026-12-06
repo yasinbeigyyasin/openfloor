@@ -7,14 +7,18 @@ import {
   DEFAULT_PILLAR_BRICK_COLOR,
   DEFAULT_PILLAR_HEIGHT_M,
   elevationToStoryLevel,
+  findSupportingLowerWallTopY,
   findZoneAt,
   getDaisHeightM,
   getDominantWallHeightM,
   getFloorElevation,
   getFloorSlabBaseElevation,
   getPillarHeightM,
+  getStoryBaseY,
   getWallBaseElevation,
   getWallMountBaseElevation,
+  getWallWorldBaseY,
+  hasStackedUpperWall,
   isOutdoorGroundSurface,
   isPointWalkable,
   LEVEL_HEIGHT_M,
@@ -62,7 +66,15 @@ import {
   isDaisOrStageKind,
   isDoorKind,
   isRadiatorKind,
+  isUpperLevelFloorSupported,
+  isUpperLevelItemSupported,
+  isUpperLevelPointSupported,
+  isUpperLevelRoomSupported,
+  isUpperLevelWallSupported,
+  isUpperLevelZoneSupported,
   isWallWindowTarget,
+  hasUpperLevelStructureAt,
+  hasUpperLevelSurfaceAt,
   mergeRoomWalls,
   pickWallFace2D,
   RADIATOR_COLORS,
@@ -2947,11 +2959,15 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     ];
     m.walls = [...room.walls];
 
-    // Yard stays at 0m; ground school floor rises to 0.45m; F2 to 3.45m; rooftop to 6.45m
+    // Yard stays at 0m; ground school floor rises to 0.45m; F2 & rooftop sit flush above the 0.45 + 2.92 = 3.37m ground walls
+    const s1 = getStoryBaseY(m, 1);
+    const s2 = getStoryBaseY(m, 2);
+    expect(s1).toBeCloseTo(3.37, 3);
+    expect(s2).toBeCloseTo(6.37, 3);
     expect(getFloorElevation(m, 200, 200, 0)).toBeCloseTo(0, 3);
     expect(getFloorElevation(m, 650, 580, 0)).toBeCloseTo(0.45, 3);
-    expect(getFloorElevation(m, 650, 580, 3.2)).toBeCloseTo(LEVEL_HEIGHT_M + 0.45, 3);
-    expect(getFloorElevation(m, 650, 580, 6.2)).toBeCloseTo(LEVEL_HEIGHT_M * 2 + 0.45, 3);
+    expect(getFloorElevation(m, 650, 580, s1)).toBeCloseTo(s1 + 0.45, 3);
+    expect(getFloorElevation(m, 650, 580, s2)).toBeCloseTo(s2 + 0.45, 3);
     expect(elevationToStoryLevel(0.45)).toBe(0);
     expect(elevationToStoryLevel(3.45)).toBe(1);
     expect(elevationToStoryLevel(6.45)).toBe(2);
@@ -3291,5 +3307,220 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
       expect(rt.floors.some((f) => f.surface === surface)).toBe(true);
     }
     expect(rt.furniture.find((f) => f.id === 'pil_tall')?.heightM).toBe(5.4);
+  });
+
+  it('stacks upper-story walls flush onto tall/elevated lower walls with zero clipping and snaps magnetically', () => {
+    const m = cloneMap(getMap('blank'));
+    // Empty map keeps standard 3.0m / 6.0m story heights for backward compatibility
+    expect(getStoryBaseY(m, 0)).toBe(0);
+    expect(getStoryBaseY(m, 1)).toBe(3.0);
+    expect(getStoryBaseY(m, 2)).toBe(6.0);
+
+    // School-style ground floor: 0.45m raised terrazzo slab + 3.60m brick walls (top = 4.05m)
+    m.floors.push({
+      id: 'fl_school',
+      x: 200,
+      y: 200,
+      w: 600,
+      h: 400,
+      surface: 'terrazzo',
+      color: '#D9D3C7',
+      elevM: 0.45,
+    });
+    const lowerNorth = {
+      id: 'w_n',
+      x1: 200,
+      y1: 200,
+      x2: 800,
+      y2: 200,
+      thickness: 20,
+      material: 'brick' as const,
+      baseElevM: 0.45,
+      heightM: 3.6,
+      occlusionHz: 500,
+      attenuation: 0.08,
+    };
+    const lowerShort = {
+      id: 'w_short',
+      x1: 200,
+      y1: 720,
+      x2: 500,
+      y2: 720,
+      thickness: 20,
+      material: 'brick' as const,
+      heightM: 2.92,
+      occlusionHz: 500,
+      attenuation: 0.08,
+    };
+    m.walls.push(
+      lowerNorth,
+      { ...lowerNorth, id: 'w_s', y1: 600, y2: 600 },
+      { ...lowerNorth, id: 'w_w', x1: 200, y1: 200, x2: 200, y2: 600 },
+      { ...lowerNorth, id: 'w_e', x1: 800, y1: 200, x2: 800, y2: 600 },
+      lowerShort,
+    );
+
+    // Dominant story 1 base adapts cleanly to 0.45 + 3.60 = 4.05m (NOT hardcoded 3.0m!)
+    expect(getStoryBaseY(m, 1)).toBeCloseTo(4.05, 3);
+    expect(getStoryBaseY(m, 2)).toBeCloseTo(7.05, 3);
+    expect(elevationToStoryLevel(2.5)).toBe(1); // default 3.0m threshold = 1.85m
+    expect(elevationToStoryLevel(2.5, m)).toBe(0); // dynamic 4.05m threshold = 2.90m
+    expect(elevationToStoryLevel(4.05, m)).toBe(1);
+
+    // Stacked upper wall on the 4.05m school wall sits flush at Y = 4.05m (zero sink/clip)
+    const upperNorth = {
+      id: 'w_u_n',
+      x1: 200,
+      y1: 200,
+      x2: 800,
+      y2: 200,
+      thickness: 20,
+      material: 'brick' as const,
+      heightM: 3.2,
+      level: 1 as const,
+      occlusionHz: 500,
+      attenuation: 0.08,
+    };
+    // Stacked upper wall on the shorter 2.92m garden wall sits directly on its 2.92m top (no floating gap!)
+    const upperShort = {
+      id: 'w_u_short',
+      x1: 200,
+      y1: 720,
+      x2: 500,
+      y2: 720,
+      thickness: 20,
+      material: 'brick' as const,
+      heightM: 2.8,
+      level: 1 as const,
+      occlusionHz: 500,
+      attenuation: 0.08,
+    };
+    m.walls.push(upperNorth, upperShort);
+
+    expect(findSupportingLowerWallTopY(m, upperNorth)).toBeCloseTo(4.05, 3);
+    expect(getWallWorldBaseY(m, upperNorth)).toBeCloseTo(4.05, 3);
+    expect(findSupportingLowerWallTopY(m, upperShort)).toBeCloseTo(2.92, 3);
+    expect(getWallWorldBaseY(m, upperShort)).toBeCloseTo(2.92, 3);
+
+    // Seamless vertical stacking flag detects lower walls that hold an upper wall
+    expect(hasStackedUpperWall(m, lowerNorth)).toBe(true);
+    expect(hasStackedUpperWall(m, lowerShort)).toBe(true);
+    expect(hasStackedUpperWall(m, m.walls.find((w) => w.id === 'w_s')!)).toBe(false);
+
+    // Upper-story story 2 base now adapts to 4.05 + 3.20 = 7.25m!
+    expect(getStoryBaseY(m, 2)).toBeCloseTo(7.25, 3);
+
+    // Floor 2 slab elevation tracks dynamic 4.05m story height
+    m.floors.push({
+      id: 'fl_2',
+      x: 200,
+      y: 200,
+      w: 600,
+      h: 400,
+      surface: 'ceramic',
+      color: '#E5E7EB',
+      level: 1,
+    });
+    expect(getFloorElevation(m, 500, 400, undefined, 1)).toBeCloseTo(4.05, 3);
+
+    // Magnetic snapping on Floor 2 reaches down to Floor 1 walls when includeLowerLevel = true
+    const noLower = snapToWallAnchor(m.walls, 505, 608, 28, 20, 1, false);
+    expect(noLower.snapped).toBe(false);
+    const withLower = snapToWallAnchor(m.walls, 505, 608, 28, 20, 1, true);
+    expect(withLower.snapped).toBe(true);
+    expect(withLower.y).toBe(600);
+    expect(withLower.fromLowerLevel).toBe(true);
+
+    const lineSnap = snapPointToWallLines(m.walls, 792, 591, 20, 1, undefined, true);
+    expect(lineSnap.snappedX).toBe(true);
+    expect(lineSnap.x).toBe(800);
+    expect(lineSnap.snappedY).toBe(true);
+    expect(lineSnap.y).toBe(600);
+  });
+
+  it('blocks mid-air placement on upper floors while allowing placement on lower walls, doors, pillars, and upper slabs', () => {
+    const m = cloneMap(getMap('blank'));
+    // Ground-floor walled room at (200,200) -> (600,500) with a doorway gap on south wall and a standalone pillar
+    m.floors.push({
+      id: 'fl_g',
+      x: 200,
+      y: 200,
+      w: 400,
+      h: 300,
+      surface: 'terrazzo',
+      color: '#D8D2C6',
+      elevM: 0.45,
+    });
+    m.walls.push(
+      { id: 'gn', x1: 200, y1: 200, x2: 600, y2: 200, thickness: 20, material: 'brick', heightM: 3.6, baseElevM: 0.45, occlusionHz: 500, attenuation: 0.08 },
+      { id: 'gw', x1: 200, y1: 200, x2: 200, y2: 500, thickness: 20, material: 'brick', heightM: 3.6, baseElevM: 0.45, occlusionHz: 500, attenuation: 0.08 },
+      { id: 'ge', x1: 600, y1: 200, x2: 600, y2: 500, thickness: 20, material: 'brick', heightM: 3.6, baseElevM: 0.45, occlusionHz: 500, attenuation: 0.08 },
+      { id: 'gs1', x1: 200, y1: 500, x2: 360, y2: 500, thickness: 20, material: 'brick', heightM: 3.6, baseElevM: 0.45, occlusionHz: 500, attenuation: 0.08 },
+      { id: 'gs2', x1: 440, y1: 500, x2: 600, y2: 500, thickness: 20, material: 'brick', heightM: 3.6, baseElevM: 0.45, occlusionHz: 500, attenuation: 0.08 },
+      // Non-load-bearing hedge should NOT support Floor 2 walls
+      { id: 'ghedge', x1: 900, y1: 200, x2: 1200, y2: 200, thickness: 20, material: 'hedge', heightM: 1.5, occlusionHz: 2000, attenuation: 0.7 },
+    );
+    m.furniture.push(
+      { id: 'gdoor', kind: 'doorway', x: 360, y: 490, w: 80, h: 20, color: '#78350F', solid: false },
+      { id: 'gpillar', kind: 'pillar', x: 740, y: 290, w: 20, h: 20, color: '#B46248', solid: true, heightM: 3.6 },
+    );
+
+    // Walls on Floor 2: valid over lower brick wall & across doorway lintel, rejected in mid-air or over hedge
+    expect(isUpperLevelWallSupported(m, 200, 200, 600, 200, 1)).toBe(true);
+    expect(isUpperLevelWallSupported(m, 200, 500, 600, 500, 1)).toBe(true);
+    expect(isUpperLevelWallSupported(m, 900, 900, 1200, 900, 1)).toBe(false);
+    expect(isUpperLevelWallSupported(m, 900, 200, 1200, 200, 1)).toBe(false);
+    // Partially cantilevered wall (starts on brick wall, extends into open yard) is blocked
+    expect(isUpperLevelWallSupported(m, 500, 200, 900, 200, 1)).toBe(false);
+
+    // Floor slab & room on Floor 2: allowed spanning lower walled room, blocked floating in open air
+    expect(isUpperLevelFloorSupported(m, 200, 200, 400, 300, 1)).toBe(true);
+    expect(isUpperLevelFloorSupported(m, 1000, 1000, 300, 300, 1)).toBe(false);
+    expect(isUpperLevelRoomSupported(m, 200, 200, 400, 300, 1)).toBe(true);
+    expect(isUpperLevelRoomSupported(m, 1000, 1000, 300, 300, 1)).toBe(false);
+
+    // Before placing a Floor 2 slab, interior furniture/seats/zones CANNOT float inside the hollow room!
+    expect(hasUpperLevelSurfaceAt(m, 400, 350, 1)).toBe(false);
+    expect(hasUpperLevelStructureAt(m, 750, 300, 1)).toBe(true);
+    expect(
+      isUpperLevelItemSupported(m, { kind: 'desk', x: 360, y: 320, w: 80, h: 50, level: 1 }, 1),
+    ).toBe(false);
+    expect(isUpperLevelPointSupported(m, 400, 350, 1)).toBe(false);
+    expect(isUpperLevelZoneSupported(m, 260, 260, 240, 180, 1)).toBe(false);
+
+    // Pillar & railing CAN rest directly on a lower-story pillar/wall even before a slab is poured
+    expect(
+      isUpperLevelItemSupported(m, { kind: 'pillar', x: 740, y: 290, w: 20, h: 20, level: 1 }, 1),
+    ).toBe(true);
+    expect(
+      isUpperLevelItemSupported(m, { kind: 'pillar', x: 1100, y: 1100, w: 20, h: 20, level: 1 }, 1),
+    ).toBe(false);
+    expect(
+      isUpperLevelItemSupported(m, { kind: 'railing', x: 250, y: 194, w: 120, h: 12, level: 1 }, 1),
+    ).toBe(true);
+
+    // Door on Floor 2 requires a Floor 2 wall (cannot float even above a Floor 1 wall!)
+    expect(
+      isUpperLevelItemSupported(m, { kind: 'doorway', x: 360, y: 190, w: 80, h: 20, level: 1 }, 1),
+    ).toBe(false);
+
+    // Now add the Floor 2 slab + a Floor 2 wall → interior partition walls, desks, seats, zones, and doors become valid!
+    m.floors.push({ id: 'fl_2', x: 200, y: 200, w: 400, h: 300, surface: 'ceramic', color: '#E2E8F0', level: 1 });
+    m.walls.push({ id: 'un', x1: 200, y1: 200, x2: 600, y2: 200, thickness: 20, material: 'brick', heightM: 3.0, level: 1, occlusionHz: 500, attenuation: 0.08 });
+
+    expect(isUpperLevelWallSupported(m, 400, 200, 400, 500, 1)).toBe(true);
+    expect(
+      isUpperLevelItemSupported(m, { kind: 'desk', x: 360, y: 320, w: 80, h: 50, level: 1 }, 1),
+    ).toBe(true);
+    expect(
+      isUpperLevelItemSupported(m, { kind: 'doorway', x: 360, y: 190, w: 80, h: 20, level: 1 }, 1),
+    ).toBe(true);
+    expect(isUpperLevelPointSupported(m, 400, 350, 1)).toBe(true);
+    expect(isUpperLevelZoneSupported(m, 260, 260, 240, 180, 1)).toBe(true);
+    // Open yard outside the Floor 2 slab stays blocked!
+    expect(isUpperLevelPointSupported(m, 950, 350, 1)).toBe(false);
+    // Ground floor (level 0) is always unrestricted
+    expect(isUpperLevelWallSupported(m, 1200, 1200, 1500, 1200, 0)).toBe(true);
+    expect(isUpperLevelPointSupported(m, 1200, 1200, 0)).toBe(true);
   });
 });

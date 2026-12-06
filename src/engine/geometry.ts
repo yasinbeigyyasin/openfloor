@@ -85,10 +85,236 @@ export function getDaisHeightM(item: Pick<FurnitureItem, 'kind' | 'heightM'>): n
   return item.kind === 'free_stage' ? DEFAULT_FREE_STAGE_HEIGHT_M : STONE_DAIS_HEIGHT_M;
 }
 
+/**
+ * Returns the effective vertical height (meters) of any wall segment, matching the 3D builder defaults.
+ */
+export function getWallEffectiveHeightM(
+  wall: Pick<WallSegment, 'id' | 'material' | 'heightM'>,
+): number {
+  if (typeof wall.heightM === 'number' && Number.isFinite(wall.heightM)) {
+    return Math.max(0.8, Math.min(6.5, wall.heightM));
+  }
+  if (wall.material === 'half') return 1.08;
+  if (wall.material === 'hedge') return 1.4;
+  if (wall.material === 'glass') return 2.55;
+  if (wall.material === 'brick') return 2.92;
+  if (wall.id.startsWith('cls_wall_')) return 2.92;
+  if (wall.id.includes('outer_')) return 2.45;
+  return 2.15;
+}
+
+/**
+ * Returns the dynamic world-space base elevation (meters) of story level `0`, `1` (Floor 2), or `2` (Rooftop).
+ * Automatically adapts to actual lower-story structural wall heights + raised floor plinths (e.g. a school
+ * with `baseElevM = 0.45m` + `heightM = 3.60m` brick walls yields `4.05m` for Floor 2 instead of clipping
+ * inside the ground floor at hardcoded `3.0m`!), while staying `3.0m` / `6.0m` on standard/empty maps.
+ */
+export function getStoryBaseY(
+  map: Pick<MapDefinition, 'floors' | 'walls'>,
+  level: StoryLevel,
+): number {
+  if (level === 0) return 0;
+
+  const computeNextStoryY = (lowerLevel: StoryLevel, lowerBaseY: number): number => {
+    const minY = lowerBaseY + LEVEL_HEIGHT_M;
+    const buckets = new Map<number, number>();
+    for (let i = 0; i < map.walls.length; i++) {
+      const w = map.walls[i];
+      const wLvl: StoryLevel = w.level === 2 ? 2 : w.level === 1 ? 1 : 0;
+      if (wLvl !== lowerLevel) continue;
+      if (w.material === 'half' || w.material === 'hedge') continue;
+      // Ignore tiny inserted framed window infill segments unless no solid/brick walls exist
+      const wBase = getWallBaseElevation(map, w);
+      const wTop = Math.round((lowerBaseY + wBase + getWallEffectiveHeightM(w)) * 100) / 100;
+      const len = Math.max(12, Math.hypot(w.x2 - w.x1, w.y2 - w.y1));
+      const weight = w.material === 'glass' ? len * 0.2 : len;
+      buckets.set(wTop, (buckets.get(wTop) ?? 0) + weight);
+    }
+    if (buckets.size === 0) return minY;
+    let bestTop = minY;
+    let bestWeight = -1;
+    for (const [topY, weight] of buckets.entries()) {
+      if (weight > bestWeight || (weight === bestWeight && topY > bestTop)) {
+        bestWeight = weight;
+        bestTop = topY;
+      }
+    }
+    return bestTop > minY + 0.02 ? Number(bestTop.toFixed(2)) : minY;
+  };
+
+  const floor2Y = computeNextStoryY(0, 0);
+  if (level === 1) return floor2Y;
+  return computeNextStoryY(1, floor2Y);
+}
+
+/**
+ * Checks if an upper-story wall (`level >= 1`) sits directly along a structural lower-story wall
+ * (`level - 1`), returning the exact world-space top Y (m) of that lower wall so upper walls connect
+ * flush on top with zero clipping into the lower wall and zero floating air gap.
+ */
+export function findSupportingLowerWallTopY(
+  map: Pick<MapDefinition, 'floors' | 'walls'>,
+  wall: Pick<WallSegment, 'id' | 'x1' | 'y1' | 'x2' | 'y2' | 'thickness' | 'level'>,
+  tolPx = 20,
+): number | null {
+  const lvl: StoryLevel = wall.level === 2 ? 2 : wall.level === 1 ? 1 : 0;
+  if (lvl === 0) return null;
+  const lowerLvl: StoryLevel = (lvl - 1) as StoryLevel;
+  const lowerStoryY = getStoryBaseY(map, lowerLvl);
+
+  const ux = wall.x2 - wall.x1;
+  const uy = wall.y2 - wall.y1;
+  const uLen = Math.hypot(ux, uy);
+  if (uLen < 4) return null;
+  const uDirX = ux / uLen;
+  const uDirY = uy / uLen;
+
+  const samples = [0.15, 0.35, 0.5, 0.65, 0.85];
+  let bestTopY: number | null = null;
+  let bestScore = 0;
+
+  for (let i = 0; i < map.walls.length; i++) {
+    const lw = map.walls[i];
+    const lwLvl: StoryLevel = lw.level === 2 ? 2 : lw.level === 1 ? 1 : 0;
+    if (lwLvl !== lowerLvl) continue;
+    if (lw.material === 'half' || lw.material === 'hedge') continue;
+    const lx = lw.x2 - lw.x1;
+    const ly = lw.y2 - lw.y1;
+    const lLenSq = lx * lx + ly * ly;
+    if (lLenSq < 16) continue;
+    const lLen = Math.sqrt(lLenSq);
+    const dot = Math.abs((uDirX * lx + uDirY * ly) / lLen);
+    if (dot < 0.72) continue; // Only stack-align onto roughly collinear/parallel supporting walls
+
+    const maxDist = Math.max(tolPx, ((wall.thickness ?? 16) + (lw.thickness ?? 16)) * 0.62);
+    const maxDistSq = maxDist * maxDist;
+    let hits = 0;
+    for (const s of samples) {
+      const px = wall.x1 + ux * s;
+      const py = wall.y1 + uy * s;
+      const t = Math.max(0, Math.min(1, ((px - lw.x1) * lx + (py - lw.y1) * ly) / lLenSq));
+      const nx = lw.x1 + lx * t;
+      const ny = lw.y1 + ly * t;
+      if ((px - nx) * (px - nx) + (py - ny) * (py - ny) <= maxDistSq) {
+        hits++;
+      }
+    }
+    if (hits >= 1) {
+      const lwBaseY =
+        lowerLvl === 0
+          ? getWallBaseElevation(map, lw)
+          : (findSupportingLowerWallTopY(map, lw, tolPx) ??
+              lowerStoryY + getWallBaseElevation(map, lw));
+      const topY = Number((lwBaseY + getWallEffectiveHeightM(lw)).toFixed(3));
+      const score = hits * (lw.material === 'glass' ? 0.5 : 1);
+      if (score > bestScore || (score === bestScore && (bestTopY === null || topY > bestTopY))) {
+        bestScore = score;
+        bestTopY = topY;
+      }
+    }
+  }
+  return bestTopY;
+}
+
+/**
+ * Returns true if any structural wall on `lowerWall.level + 1` rests directly on top of `lowerWall`,
+ * so the 3D renderer can suppress the overhanging roof-style coping cap and fuse both stories seamlessly.
+ */
+export function hasStackedUpperWall(
+  map: Pick<MapDefinition, 'walls'>,
+  lowerWall: Pick<WallSegment, 'id' | 'x1' | 'y1' | 'x2' | 'y2' | 'thickness' | 'level' | 'material'>,
+  tolPx = 20,
+): boolean {
+  const lvl: StoryLevel = lowerWall.level === 2 ? 2 : lowerWall.level === 1 ? 1 : 0;
+  if (lvl >= 2) return false;
+  if (lowerWall.material === 'half' || lowerWall.material === 'hedge') return false;
+  const upperLvl: StoryLevel = (lvl + 1) as StoryLevel;
+
+  const lx = lowerWall.x2 - lowerWall.x1;
+  const ly = lowerWall.y2 - lowerWall.y1;
+  const lLenSq = lx * lx + ly * ly;
+  if (lLenSq < 16) return false;
+  const lLen = Math.sqrt(lLenSq);
+
+  for (let i = 0; i < map.walls.length; i++) {
+    const uw = map.walls[i];
+    const uwLvl: StoryLevel = uw.level === 2 ? 2 : uw.level === 1 ? 1 : 0;
+    if (uwLvl !== upperLvl) continue;
+    if (uw.material === 'half' || uw.material === 'hedge') continue;
+    const ux = uw.x2 - uw.x1;
+    const uy = uw.y2 - uw.y1;
+    const uLen = Math.hypot(ux, uy);
+    if (uLen < 8) continue;
+    const dot = Math.abs((ux * lx + uy * ly) / (uLen * lLen));
+    if (dot < 0.72) continue;
+
+    const maxDist = Math.max(tolPx, ((lowerWall.thickness ?? 16) + (uw.thickness ?? 16)) * 0.62);
+    const maxDistSq = maxDist * maxDist;
+    // Check overlap: midpoint of lowerWall near upperWall OR midpoint of upperWall near lowerWall
+    const checkNear = (
+      px: number,
+      py: number,
+      ax: number,
+      ay: number,
+      bx: number,
+      by: number,
+    ) => {
+      const dx = bx - ax;
+      const dy = by - ay;
+      const lenSq = dx * dx + dy * dy;
+      const t = lenSq > 1e-4 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq)) : 0;
+      const nx = ax + dx * t;
+      const ny = ay + dy * t;
+      return (px - nx) * (px - nx) + (py - ny) * (py - ny) <= maxDistSq;
+    };
+    const lmx = (lowerWall.x1 + lowerWall.x2) / 2;
+    const lmy = (lowerWall.y1 + lowerWall.y2) / 2;
+    const umx = (uw.x1 + uw.x2) / 2;
+    const umy = (uw.y1 + uw.y2) / 2;
+    if (
+      checkNear(lmx, lmy, uw.x1, uw.y1, uw.x2, uw.y2) ||
+      checkNear(umx, umy, lowerWall.x1, lowerWall.y1, lowerWall.x2, lowerWall.y2)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns the exact world-space Y (meters) where a wall segment starts.
+ * - Floor 1 (`level === 0`): raised floor plinth / explicit `baseElevM`.
+ * - Floor 2 / Rooftop (`level >= 1`): flush on top of its supporting lower-story wall when stacked
+ *   directly on one, otherwise seated cleanly at `getStoryBaseY(map, level) + getWallBaseElevation(map, wall)`.
+ */
+export function getWallWorldBaseY(
+  map: Pick<MapDefinition, 'floors' | 'walls'>,
+  wall: Pick<WallSegment, 'id' | 'x1' | 'y1' | 'x2' | 'y2' | 'thickness' | 'level' | 'baseElevM'>,
+): number {
+  const lvl: StoryLevel = wall.level === 2 ? 2 : wall.level === 1 ? 1 : 0;
+  const localBase = getWallBaseElevation(map, wall);
+  if (lvl === 0) return localBase;
+
+  const storyY = getStoryBaseY(map, lvl);
+  const lowerTopY = findSupportingLowerWallTopY(map, wall);
+  if (lowerTopY !== null) {
+    if (localBase > 0.005) {
+      return Math.max(lowerTopY, storyY + localBase);
+    }
+    return lowerTopY;
+  }
+  return storyY + localBase;
+}
+
 /** Converts a continuous avatar elevation (m) to its active discrete story level (0=F1, 1=F2, 2=Roof). */
-export function elevationToStoryLevel(elevM: number): StoryLevel {
-  if (elevM >= LEVEL_HEIGHT_M * 2 - 1.15) return 2;
-  if (elevM >= LEVEL_HEIGHT_M - 1.15) return 1;
+export function elevationToStoryLevel(
+  elevM: number,
+  map?: Pick<MapDefinition, 'floors' | 'walls'>,
+): StoryLevel {
+  const y1 = map ? getStoryBaseY(map, 1) : LEVEL_HEIGHT_M;
+  const y2 = map ? getStoryBaseY(map, 2) : LEVEL_HEIGHT_M * 2;
+  if (elevM >= y2 - 1.15) return 2;
+  if (elevM >= y1 - 1.15) return 1;
   return 0;
 }
 
@@ -197,8 +423,11 @@ export function getFloorElevation(
   currentElevM?: number,
   forceLevel?: StoryLevel,
 ): number {
+  const story1Y = getStoryBaseY(map, 1);
+  const story2Y = getStoryBaseY(map, 2);
+  const storyYOf = (l: StoryLevel) => (l === 2 ? story2Y : l === 1 ? story1Y : 0);
   const targetLvl: StoryLevel | null = forceLevel ?? null;
-  let maxElev = targetLvl !== null ? targetLvl * LEVEL_HEIGHT_M : 0;
+  let maxElev = targetLvl !== null ? storyYOf(targetLvl) : 0;
 
   let onFloor2Deck = false;
   let onRoofDeck = false;
@@ -213,21 +442,21 @@ export function getFloorElevation(
     const stageLift = fl.surface === 'stage_wood' ? 0.22 : 0;
     if (flLvl === 2) {
       onRoofDeck = true;
-      if (targetLvl === 2 || (currentElevM !== undefined && currentElevM >= 4.85)) {
-        const deckY = LEVEL_HEIGHT_M * 2 + flElev + stageLift;
+      if (targetLvl === 2 || (currentElevM !== undefined && currentElevM >= story2Y - 1.15)) {
+        const deckY = story2Y + flElev + stageLift;
         if (deckY > maxElev) maxElev = deckY;
       }
     } else if (flLvl === 1) {
       onFloor2Deck = true;
       if (
         targetLvl === 1 ||
-        (currentElevM !== undefined && currentElevM >= 1.85 && currentElevM < 4.85)
+        (currentElevM !== undefined && currentElevM >= story1Y - 1.15 && currentElevM < story2Y - 1.15)
       ) {
-        const deckY = LEVEL_HEIGHT_M + flElev + stageLift;
+        const deckY = story1Y + flElev + stageLift;
         if (deckY > maxElev) maxElev = deckY;
       }
     } else if (targetLvl === null || targetLvl === 0) {
-      if (currentElevM === undefined || currentElevM < 1.85) {
+      if (currentElevM === undefined || currentElevM < story1Y - 1.15) {
         const groundY = flElev + stageLift;
         if (groundY > maxElev) maxElev = groundY;
       }
@@ -269,7 +498,7 @@ export function getFloorElevation(
     const hh = it.h / 2;
     if (Math.abs(lx) > hw || Math.abs(ly) > hh) continue;
 
-    const base = itLvl * LEVEL_HEIGHT_M;
+    const base = storyYOf(itLvl);
     const offset = typeof it.baseElevM === 'number' && Number.isFinite(it.baseElevM) ? it.baseElevM : 0;
 
     if (it.kind === 'rooftop_deck') {
@@ -307,11 +536,13 @@ export function getFloorElevation(
       const slabBase = getFloorSlabBaseElevation(map, cx, cy, itLvl, 12);
       const t = Math.max(0, Math.min(1, (ly + hh) / Math.max(1, it.h)));
       const botY = base + slabBase;
-      const elev = botY + t * LEVEL_HEIGHT_M;
-      const topY = botY + LEVEL_HEIGHT_M;
+      const nextY = itLvl === 0 ? story1Y : itLvl === 1 ? story2Y : story2Y + LEVEL_HEIGHT_M;
+      const spanH = Math.max(LEVEL_HEIGHT_M, nextY - botY);
+      const elev = botY + t * spanH;
+      const topY = botY + spanH;
       if (currentElevM !== undefined) {
-        if (itLvl === 1 && onRoofDeck && currentElevM >= 4.85) return elev;
-        if (itLvl === 0 && onFloor2Deck && currentElevM >= 1.85 && currentElevM < 4.85) return elev;
+        if (itLvl === 1 && onRoofDeck && currentElevM >= story2Y - 1.15) return elev;
+        if (itLvl === 0 && onFloor2Deck && currentElevM >= story1Y - 1.15 && currentElevM < story2Y - 1.15) return elev;
         if (currentElevM >= botY - 0.5 && currentElevM <= topY + 0.65) {
           const delta = Math.abs(elev - currentElevM);
           if (delta < bestStairDelta) {
@@ -332,8 +563,15 @@ export function getFloorElevation(
         // Allow stepping smoothly onto this flight when walking up from bottom OR down from top / upper slab
         const reachable =
           (currentElevM >= botY - 0.55 && currentElevM <= topY + 0.65) ||
-          (itLvl === 0 && Math.abs(topY - (LEVEL_HEIGHT_M + slabBase)) < 0.25 && onFloor2Deck && currentElevM >= 1.85 && currentElevM < 4.85) ||
-          (itLvl === 1 && Math.abs(topY - (LEVEL_HEIGHT_M * 2 + slabBase)) < 0.25 && onRoofDeck && currentElevM >= 4.85);
+          (itLvl === 0 &&
+            (Math.abs(topY - (story1Y + slabBase)) < 0.25 || Math.abs(topY - story1Y) < 0.35) &&
+            onFloor2Deck &&
+            currentElevM >= story1Y - 1.15 &&
+            currentElevM < story2Y - 1.15) ||
+          (itLvl === 1 &&
+            (Math.abs(topY - (story2Y + slabBase)) < 0.25 || Math.abs(topY - story2Y) < 0.35) &&
+            onRoofDeck &&
+            currentElevM >= story2Y - 1.15);
         if (reachable) {
           const delta = Math.abs(elev - currentElevM);
           if (delta < bestStairDelta) {

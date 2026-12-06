@@ -19,13 +19,17 @@ import type {
 } from '../maps/types';
 import {
   DEFAULT_PILLAR_BRICK_COLOR,
+  findSupportingLowerWallTopY,
   getDaisHeightM,
   getFloorElevation,
   getFloorSlabBaseElevation,
   getMapPxPerMeter,
   getPillarHeightM,
+  getStoryBaseY,
   getWallBaseElevation,
   getWallMountBaseElevation,
+  getWallWorldBaseY,
+  hasStackedUpperWall,
   isCircularFurniture,
   LEVEL_HEIGHT_M,
   PX_PER_METER,
@@ -103,10 +107,24 @@ export type BuilderPreview3D =
       heightM?: number;
       level?: StoryLevel;
       baseElevM?: number;
+      invalid?: boolean;
+      invalidReason?: string;
     }
-  | { kind: 'furniture'; item: FurnitureItem; autoSeats?: SeatPoint[] }
-  | { kind: 'seat'; seat: SeatPoint }
-  | { kind: 'rect'; x: number; y: number; w: number; h: number; color: string; mode: 'floor' | ZoneKind; level?: StoryLevel; elevM?: number }
+  | { kind: 'furniture'; item: FurnitureItem; autoSeats?: SeatPoint[]; invalid?: boolean; invalidReason?: string }
+  | { kind: 'seat'; seat: SeatPoint; invalid?: boolean; invalidReason?: string }
+  | {
+      kind: 'rect';
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      color: string;
+      mode: 'floor' | ZoneKind;
+      level?: StoryLevel;
+      elevM?: number;
+      invalid?: boolean;
+      invalidReason?: string;
+    }
   | {
       kind: 'room';
       x: number;
@@ -122,6 +140,8 @@ export type BuilderPreview3D =
       autoMerge?: boolean;
       openedSegments?: OpenedWallHighlight[];
       level?: StoryLevel;
+      invalid?: boolean;
+      invalidReason?: string;
       elevM?: number;
     }
   | {
@@ -365,6 +385,8 @@ export class World3DEngine {
   private lastShadowSnapZ = Number.NaN;
   private pickableObjects: THREE.Object3D[] = [];
   private targetObjectMap = new Map<string, THREE.Object3D>();
+  /** Dynamic world-space Y base (meters) for levels [0, 1, 2], adapting to actual lower-story wall heights */
+  private storyBaseY: [number, number, number] = [0, LEVEL_HEIGHT_M, LEVEL_HEIGHT_M * 2];
   /** Bounded cache of quantized-repeat brick/floor PBR textures to eliminate redundant GPU mipmap uploads on rebuilds */
   private scaledBrickPbrCache = new Map<string, PBRTextureSet>();
   /** Active zero-rebuild GPU live drag transform (smooth 60-120 FPS moving of any entity in 3D) */
@@ -885,7 +907,7 @@ export class World3DEngine {
 
     // Generous screen-space projection fallback (tests both floor base & top-of-wall knob)
     const r = this.cornerHandleRect;
-    const baseY = (r.level ?? 0) * LEVEL_HEIGHT_M;
+    const baseY = this.getStoryY(r.level);
     const ys = this.cornerHandleKind === 'room' ? [baseY + 0.14, baseY + this.cornerHandleTopY + 0.22] : [baseY + 0.14];
     const corners: RectCorner[] = ['nw', 'ne', 'sw', 'se'];
     const mx = clientX - rect.left;
@@ -917,7 +939,7 @@ export class World3DEngine {
       return corner === 'nw' || corner === 'se' ? 'nwse-resize' : 'nesw-resize';
     }
     const r = this.cornerHandleRect;
-    const baseY = (r.level ?? 0) * LEVEL_HEIGHT_M;
+    const baseY = this.getStoryY(r.level);
     const cp = getRoomCornerPos(r, corner);
     const vCenter = new THREE.Vector3((r.x + r.w / 2) * this.s, baseY, (r.y + r.h / 2) * this.s).project(this.camera);
     const vCorner = new THREE.Vector3(cp.x * this.s, baseY, cp.y * this.s).project(this.camera);
@@ -928,6 +950,12 @@ export class World3DEngine {
 
   private hitTargetKey(t: HitTarget): string {
     return t.kind === 'floor' ? `floor:${t.index}` : `${t.kind}:${t.id}`;
+  }
+
+  private getStoryY(level?: StoryLevel | number): number {
+    if (level === 2) return this.storyBaseY[2];
+    if (level === 1) return this.storyBaseY[1];
+    return 0;
   }
 
   private tagPickable(obj: THREE.Object3D, target: HitTarget, priority = 0) {
@@ -1143,7 +1171,7 @@ export class World3DEngine {
     }
 
     // 3b. Keep sky dome, drifting 3D clouds, horizon hills & crisp build grid cleanly positioned
-    const activeGridY = buildMode ? buildLevel * LEVEL_HEIGHT_M : 0;
+    const activeGridY = buildMode ? this.getStoryY(buildLevel) : 0;
     this.horizonHillsGroup.visible = this.isOpenWorld;
     if (this.isOpenWorld) {
       const focusX = isFirstPerson ? self.renderX * this.s : this.smoothTargetX;
@@ -1524,6 +1552,7 @@ export class World3DEngine {
     this.clearGroup(this.gridGroup);
     this.roofMaterials.length = 0;
     this.clearLiveDragOffset();
+    this.storyBaseY = [0, getStoryBaseY(map, 1), getStoryBaseY(map, 2)];
     this.pickableObjects = [];
     this.targetObjectMap.clear();
     this.lastSelectKey = '';
@@ -1614,9 +1643,16 @@ export class World3DEngine {
     for (let wi = 0; wi < map.walls.length; wi++) {
       const wall = map.walls[wi];
       const join = wallJoins[wi];
-      const wallBaseElevM = getWallBaseElevation(map, wall);
-      const obj = this.buildWallObject(wall, false, join, wallBaseElevM);
       const wallLvl: StoryLevel = wall.level === 2 ? 2 : wall.level === 1 ? 1 : 0;
+      const wallWorldY = getWallWorldBaseY(map, wall);
+      const lowerTopY = wallLvl >= 1 ? findSupportingLowerWallTopY(map, wall) : null;
+      const stackedOnLower = lowerTopY !== null;
+      const suppressCap = wallLvl < 2 && hasStackedUpperWall(map, wall);
+      const obj = this.buildWallObject(wall, false, join, wallWorldY, {
+        suppressCap,
+        stackedOnLower,
+        isWorldY: true,
+      });
       this.tagPickable(obj, { kind: 'wall', id: wall.id }, 0.08);
       if (isWallPlasterable(wall)) {
         const rLen = Math.hypot(wall.x2 - wall.x1, wall.y2 - wall.y1);
@@ -1633,7 +1669,7 @@ export class World3DEngine {
           effLenPx,
           baseY,
           topY,
-          levelY: wallLvl * LEVEL_HEIGHT_M + wallBaseElevM,
+          levelY: wallWorldY,
         });
       }
       addToLevelGroup(wallLvl, obj);
@@ -1742,7 +1778,7 @@ export class World3DEngine {
         return false;
       });
       const itemLvl: StoryLevel = item.level === 2 ? 2 : item.level === 1 ? 1 : 0;
-      const levelBaseY = itemLvl * LEVEL_HEIGHT_M;
+      const levelBaseY = this.getStoryY(itemLvl);
       const elevOff =
         typeof item.baseElevM === 'number' && Number.isFinite(item.baseElevM) ? item.baseElevM : 0;
       const isCircItem = isCircularFurniture(item);
@@ -2181,7 +2217,7 @@ export class World3DEngine {
       const group = new THREE.Group();
       const slabT = isStage ? 0.36 : isRoof ? 0.22 : 0.18;
       const topY =
-        region.level * LEVEL_HEIGHT_M + customElevM + (isStage ? 0.22 : 0) + (index % 28) * 0.004;
+        this.getStoryY(region.level) + customElevM + (isStage ? 0.22 : 0) + (index % 28) * 0.004;
       const topMesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
       topMesh.rotation.x = -Math.PI / 2;
       topMesh.position.set(cx, topY, cz);
@@ -2439,6 +2475,7 @@ export class World3DEngine {
     ghost = false,
     join?: WallEndJoin,
     baseElevM = 0,
+    stackOpts?: { suppressCap?: boolean; stackedOnLower?: boolean; isWorldY?: boolean },
   ): THREE.Object3D {
     const rawDx = wall.x2 - wall.x1;
     const rawDy = wall.y2 - wall.y1;
@@ -2470,7 +2507,11 @@ export class World3DEngine {
     const isButted = Boolean(join?.buttStart || join?.buttEnd);
 
     const group = new THREE.Group();
-    const levelY = (wall.level ?? 0) * LEVEL_HEIGHT_M + baseElevM;
+    const levelY = stackOpts?.isWorldY
+      ? baseElevM
+      : this.getStoryY(wall.level) + baseElevM;
+    const suppressCap = Boolean(stackOpts?.suppressCap);
+    const stackedOnLower = Boolean(stackOpts?.stackedOnLower);
     group.position.set(cx, levelY, cz);
     group.rotation.y = -angle;
 
@@ -2520,22 +2561,24 @@ export class World3DEngine {
       group.add(body);
 
       if (!ghost) {
-        // Dark walnut architectural coping cap along top edge (flush mitered at 90° corners!)
-        const capT = trimSpan(0.02, 0.02);
-        const cap = new THREE.Mesh(
-          new THREE.BoxGeometry(capT.tLen, 0.09, thick + 0.04),
-          new THREE.MeshStandardMaterial({
-            color: isOuter ? '#403831' : '#3A312A',
-            roughness: 0.5,
-          }),
-        );
-        cap.position.set(capT.tX, h + (isButted ? 0.039 : 0.04), 0);
-        group.add(cap);
+        if (!suppressCap) {
+          // Dark walnut architectural coping cap along top edge (flush mitered at 90° corners!)
+          const capT = trimSpan(0.02, 0.02);
+          const cap = new THREE.Mesh(
+            new THREE.BoxGeometry(capT.tLen, 0.09, thick + 0.04),
+            new THREE.MeshStandardMaterial({
+              color: isOuter ? '#403831' : '#3A312A',
+              roughness: 0.5,
+            }),
+          );
+          cap.position.set(capT.tX, h + (isButted ? 0.039 : 0.04), 0);
+          group.add(cap);
+        }
 
-        // Beveled hardwood baseboard trim (flush at corners!)
+        // Beveled hardwood baseboard trim (omit bulky ground baseboard when seamlessly stacked over lower wall)
         const baseT = trimSpan(0.025, 0.025);
         const base = new THREE.Mesh(
-          new THREE.BoxGeometry(baseT.tLen, 0.14, thick + 0.05),
+          new THREE.BoxGeometry(baseT.tLen, stackedOnLower ? 0.055 : 0.14, thick + (stackedOnLower ? 0.016 : 0.05)),
           isClassPlaster
             ? this.makeWoodMaterial('#6B533E', false, 0.54)
             : new THREE.MeshStandardMaterial({ color: '#3E362F', roughness: 0.58 }),
@@ -2611,40 +2654,54 @@ export class World3DEngine {
         body.receiveShadow = true;
         group.add(body);
 
-        // Chamfered cast-stone / concrete top coping cap — symmetrical overhang at outer corners, tucked flush at T/L butts!
-        const copT = trimSpan(0.0375, 0.022);
-        const coping = new THREE.Mesh(
-          new RoundedBoxGeometry(copT.tLen, 0.095, thick + 0.075, 2, 0.014),
-          new THREE.MeshStandardMaterial({ color: '#CFC7BA', roughness: 0.78 }),
-        );
-        coping.position.set(copT.tX, h + (isButted ? 0.0428 : 0.044), 0);
-        coping.castShadow = true;
-        coping.receiveShadow = true;
-        group.add(coping);
+        if (!suppressCap) {
+          // Chamfered cast-stone / concrete top coping cap — suppressed when an upper-story wall stacks seamlessly atop!
+          const copT = trimSpan(0.0375, 0.022);
+          const coping = new THREE.Mesh(
+            new RoundedBoxGeometry(copT.tLen, 0.095, thick + 0.075, 2, 0.014),
+            new THREE.MeshStandardMaterial({ color: '#CFC7BA', roughness: 0.78 }),
+          );
+          coping.position.set(copT.tX, h + (isButted ? 0.0428 : 0.044), 0);
+          coping.castShadow = true;
+          coping.receiveShadow = true;
+          group.add(coping);
+        }
 
-        // Weathered cement plinth / foundation skirt — flush wrap at corners with zero notch or Z-fighting!
-        const plinthH = Math.min(0.22, h * 0.22);
-        const plT = trimSpan(0.0225, 0.0225);
-        const plinth = new THREE.Mesh(
-          new THREE.BoxGeometry(plT.tLen, plinthH, thick + 0.045),
-          new THREE.MeshStandardMaterial({ color: '#A59E94', roughness: 0.88 }),
-        );
-        plinth.position.set(plT.tX, plinthH / 2, 0);
-        plinth.receiveShadow = true;
-        group.add(plinth);
+        if (stackedOnLower) {
+          // Sleek flush concrete floor-line tie-beam reveal connecting Floor 1 & Floor 2 brick courses cleanly
+          const bandT = trimSpan(0.008, 0.008);
+          const tieBand = new THREE.Mesh(
+            new THREE.BoxGeometry(bandT.tLen, 0.06, thick + 0.02),
+            new THREE.MeshStandardMaterial({ color: '#BEB6A9', roughness: 0.86 }),
+          );
+          tieBand.position.set(bandT.tX, 0.0, 0);
+          tieBand.receiveShadow = true;
+          group.add(tieBand);
+        } else {
+          // Weathered cement plinth / foundation skirt — flush wrap at corners with zero notch or Z-fighting!
+          const plinthH = Math.min(0.22, h * 0.22);
+          const plT = trimSpan(0.0225, 0.0225);
+          const plinth = new THREE.Mesh(
+            new THREE.BoxGeometry(plT.tLen, plinthH, thick + 0.045),
+            new THREE.MeshStandardMaterial({ color: '#A59E94', roughness: 0.88 }),
+          );
+          plinth.position.set(plT.tX, plinthH / 2, 0);
+          plinth.receiveShadow = true;
+          group.add(plinth);
 
-        // Subtle contact AO shadow strip meeting the floor cleanly along the joined edges
-        const aoMat = new THREE.MeshBasicMaterial({
-          color: '#221712',
-          transparent: true,
-          opacity: 0.14,
-          depthWrite: false,
-        });
-        for (const side of [-1, 1]) {
-          const strip = new THREE.Mesh(new THREE.PlaneGeometry(len, 0.24), aoMat);
-          strip.rotation.x = -Math.PI / 2;
-          strip.position.set(0, 0.015, side * (thick / 2 + 0.12));
-          group.add(strip);
+          // Subtle contact AO shadow strip meeting the floor cleanly along the joined edges
+          const aoMat = new THREE.MeshBasicMaterial({
+            color: '#221712',
+            transparent: true,
+            opacity: 0.14,
+            depthWrite: false,
+          });
+          for (const side of [-1, 1]) {
+            const strip = new THREE.Mesh(new THREE.PlaneGeometry(len, 0.24), aoMat);
+            strip.rotation.x = -Math.PI / 2;
+            strip.position.set(0, 0.015, side * (thick / 2 + 0.12));
+            group.add(strip);
+          }
         }
       }
     } else if (wall.material === 'glass') {
@@ -3041,7 +3098,7 @@ export class World3DEngine {
   /** Seamless cylindrical corner pier post where walls meet at oblique angles (e.g. 45° / 135°) */
   private buildAngledCornerPost(post: AngledCornerPost, baseElevM = 0): THREE.Object3D {
     const group = new THREE.Group();
-    const levelY = (post.level ?? 0) * LEVEL_HEIGHT_M + baseElevM;
+    const levelY = this.getStoryY(post.level) + baseElevM;
     const thick = Math.max(this.isCompactScale ? 0.08 : 0.14, post.thicknessPx * this.s);
     const r = thick * 0.5;
     const h = post.heightM;
@@ -7224,7 +7281,11 @@ export class World3DEngine {
         const isTall = item.kind === 'tall_stairs';
         const sw = Math.max(1.25, w);
         const sd = Math.max(isTall ? 2.6 : 1.25, h);
-        const totalH = isTall ? LEVEL_HEIGHT_M : STAIR_FLIGHT_RISE_M;
+        const storySpan =
+          item.level === 1
+            ? Math.max(LEVEL_HEIGHT_M, this.storyBaseY[2] - this.storyBaseY[1])
+            : Math.max(LEVEL_HEIGHT_M, this.storyBaseY[1]);
+        const totalH = isTall ? storySpan : STAIR_FLIGHT_RISE_M;
         const steps = isTall ? 16 : 7;
         const treadD = sd / steps;
         const riserH = totalH / steps;
@@ -7421,7 +7482,10 @@ export class World3DEngine {
       case 'roof_slab': {
         const rw = Math.max(1.8, w);
         const rd = Math.max(1.8, h);
-        const roofY = 2.98;
+        const roofY =
+          item.level === 1
+            ? Math.max(2.98, this.storyBaseY[2] - this.storyBaseY[1])
+            : Math.max(2.98, this.storyBaseY[1]);
         const slabMat = new THREE.MeshStandardMaterial({
           color: item.color ?? '#E7E2D8',
           roughness: 0.84,
@@ -9496,36 +9560,68 @@ export class World3DEngine {
 
     if (preview.kind === 'wall') {
       const lenPx = Math.hypot(preview.x2 - preview.x1, preview.y2 - preview.y1);
-      const lvlY = (preview.level ?? 0) * LEVEL_HEIGHT_M;
+      const isInv = Boolean(preview.invalid);
+      const previewSegBase: WallSegment = {
+        id: '__preview__',
+        x1: preview.x1,
+        y1: preview.y1,
+        x2: lenPx > 8 ? preview.x2 : preview.x1 + 12,
+        y2: lenPx > 8 ? preview.y2 : preview.y1,
+        thickness: preview.thickness,
+        material: preview.material,
+        color: isInv ? '#DC2626' : preview.color,
+        heightM: preview.heightM,
+        level: preview.level,
+        ...(preview.baseElevM && preview.baseElevM > 0.005 ? { baseElevM: preview.baseElevM } : {}),
+        occlusionHz: 520,
+        attenuation: 0.34,
+      };
+      const ghostWorldY = getWallWorldBaseY(map, previewSegBase);
+      const lvlY = ghostWorldY;
       // Start point beacon
       const dot = new THREE.Mesh(
         new THREE.CylinderGeometry(0.18, 0.18, 0.25, 16),
-        new THREE.MeshBasicMaterial({ color: '#D97757' }),
+        new THREE.MeshBasicMaterial({ color: isInv ? '#DC2626' : '#D97757' }),
       );
       dot.position.set(preview.x1 * this.s, lvlY + 0.13, preview.y1 * this.s);
       this.previewGroup.add(dot);
 
       if (lenPx > 8) {
         const ghostSeg: WallSegment = {
-          id: '__preview__',
-          x1: preview.x1,
-          y1: preview.y1,
+          ...previewSegBase,
           x2: preview.x2,
           y2: preview.y2,
-          thickness: preview.thickness,
-          material: preview.material,
-          color: preview.color,
-          heightM: preview.heightM,
-          level: preview.level,
-          ...(preview.baseElevM && preview.baseElevM > 0.005 ? { baseElevM: preview.baseElevM } : {}),
-          occlusionHz: 520,
-          attenuation: 0.34,
         };
         const { joins: ghostJoins } = computeWallCornerJoins([...map.walls, ghostSeg]);
         const gJoin = ghostJoins[ghostJoins.length - 1];
-        const ghostWallElev = getWallBaseElevation(map, ghostSeg);
-        const wallObj = this.buildWallObject(ghostSeg, true, gJoin, ghostWallElev);
+        const wallObj = this.buildWallObject(ghostSeg, true, gJoin, ghostWorldY, {
+          isWorldY: true,
+        });
+        if (isInv) {
+          wallObj.traverse((o) => {
+            const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+            if (m && 'color' in m && m.color) {
+              m.color.set('#DC2626');
+              m.transparent = true;
+              m.opacity = 0.52;
+            }
+          });
+        }
         this.previewGroup.add(wallObj);
+        if (isInv && preview.invalidReason) {
+          const errTag = this.makePillSprite(`⛔ ${preview.invalidReason}`, locale, {
+            bg: 'rgba(153, 27, 27, 0.95)',
+            fg: '#FEF2F2',
+            border: '#FCA5A5',
+            scale: 0.44,
+          });
+          errTag.position.set(
+            ((preview.x1 + preview.x2) / 2) * this.s,
+            ghostWorldY + (preview.heightM ?? 2.92) + 0.82,
+            ((preview.y1 + preview.y2) / 2) * this.s,
+          );
+          this.previewGroup.add(errTag);
+        }
 
         // Crisp emerald anchor rings when start or end locks seamlessly to an existing wall!
         if (gJoin.extStartPx !== 0 || gJoin.buttStart || gJoin.collinearStart) {
@@ -9572,14 +9668,15 @@ export class World3DEngine {
       const prevCx = isCircPrev ? preview.item.x : preview.item.x + preview.item.w / 2;
       const prevCy = isCircPrev ? preview.item.y : preview.item.y + preview.item.h / 2;
       const prevSlabY = getFloorSlabBaseElevation(map, prevCx, prevCy, itLvl, 16);
+      const itStoryY = this.getStoryY(itLvl);
       if (preview.item.kind === 'stairs' || preview.item.kind === 'platform') {
-        ghost.position.y = itLvl * LEVEL_HEIGHT_M + prevSlabY + elevOff;
+        ghost.position.y = itStoryY + prevSlabY + elevOff;
       } else if (preview.item.kind === 'step_stairs') {
         const rot = preview.item.rotation ?? 0;
         const botX = prevCx + Math.sin(rot) * (preview.item.h / 2);
         const botY = prevCy - Math.cos(rot) * (preview.item.h / 2);
         ghost.position.y =
-          itLvl * LEVEL_HEIGHT_M + getFloorSlabBaseElevation(map, botX, botY, itLvl, 0) + elevOff;
+          itStoryY + getFloorSlabBaseElevation(map, botX, botY, itLvl, 0) + elevOff;
       } else if (
         preview.item.kind === 'tall_stairs' ||
         isDaisOrStageKind(preview.item.kind) ||
@@ -9587,7 +9684,7 @@ export class World3DEngine {
         preview.item.kind === 'rooftop_deck' ||
         preview.item.kind === 'canopy'
       ) {
-        ghost.position.y = itLvl * LEVEL_HEIGHT_M + prevSlabY;
+        ghost.position.y = itStoryY + prevSlabY;
       } else if (
         preview.item.kind === 'chalkboard' ||
         preview.item.kind === 'free_whiteboard' ||
@@ -9601,12 +9698,35 @@ export class World3DEngine {
           ? Math.max(24, preview.item.w / 2 + 24)
           : 22;
         ghost.position.y =
-          itLvl * LEVEL_HEIGHT_M +
+          itStoryY +
           getWallMountBaseElevation(map, prevCx, prevCy, itLvl, mountReach);
       } else {
         ghost.position.y = getFloorElevation(map, prevCx, prevCy, undefined, itLvl);
       }
+      if (preview.invalid) {
+        ghost.traverse((o) => {
+          const mat = (o as THREE.Mesh).material;
+          const tint = (m: THREE.Material) => {
+            const sm = m as THREE.MeshStandardMaterial;
+            if (sm && 'color' in sm && sm.color) sm.color.set('#DC2626');
+            sm.transparent = true;
+            sm.opacity = 0.45;
+          };
+          if (Array.isArray(mat)) mat.forEach(tint);
+          else if (mat) tint(mat);
+        });
+      }
       this.previewGroup.add(ghost);
+      if (preview.invalid && preview.invalidReason) {
+        const errTag = this.makePillSprite(`⛔ ${preview.invalidReason}`, locale, {
+          bg: 'rgba(153, 27, 27, 0.95)',
+          fg: '#FEF2F2',
+          border: '#FCA5A5',
+          scale: 0.4,
+        });
+        errTag.position.set(prevCx * this.s, ghost.position.y + 1.55, prevCy * this.s);
+        this.previewGroup.add(errTag);
+      }
       if (preview.item.kind === 'step_stairs') {
         const riseH =
           typeof preview.item.heightM === 'number' && Number.isFinite(preview.item.heightM)
@@ -9670,7 +9790,7 @@ export class World3DEngine {
         );
         tag.position.set(
           (preview.item.x + preview.item.w / 2) * this.s,
-          itLvl * LEVEL_HEIGHT_M + prevSlabY + dh + 0.5,
+          itStoryY + prevSlabY + dh + 0.5,
           (preview.item.y + preview.item.h / 2) * this.s,
         );
         this.previewGroup.add(tag);
@@ -9686,7 +9806,7 @@ export class World3DEngine {
         });
         tag.position.set(
           (preview.item.x + preview.item.w / 2) * this.s,
-          itLvl * LEVEL_HEIGHT_M + my + (preview.item.heightM ?? 1.2) + 0.28,
+          itStoryY + my + (preview.item.heightM ?? 1.2) + 0.28,
           (preview.item.y + preview.item.h / 2) * this.s,
         );
         this.previewGroup.add(tag);
@@ -9706,7 +9826,7 @@ export class World3DEngine {
         });
         tag.position.set(
           (preview.item.x + preview.item.w / 2) * this.s,
-          itLvl * LEVEL_HEIGHT_M + sill + (preview.item.heightM ?? 1.45) + 0.32,
+          itStoryY + sill + (preview.item.heightM ?? 1.45) + 0.32,
           (preview.item.y + preview.item.h / 2) * this.s,
         );
         this.previewGroup.add(tag);
@@ -9720,7 +9840,7 @@ export class World3DEngine {
         });
         tag.position.set(
           (preview.item.x + preview.item.w / 2) * this.s,
-          itLvl * LEVEL_HEIGHT_M + 0.96,
+          itStoryY + 0.96,
           (preview.item.y + preview.item.h / 2) * this.s,
         );
         this.previewGroup.add(tag);
@@ -9736,13 +9856,30 @@ export class World3DEngine {
       const ghost = this.buildSeatObject(preview.seat, true);
       const sLvl: StoryLevel = preview.seat.level === 2 ? 2 : preview.seat.level === 1 ? 1 : 0;
       ghost.position.y = getFloorElevation(map, preview.seat.x, preview.seat.y, undefined, sLvl);
+      if (preview.invalid) {
+        ghost.traverse((o) => {
+          const sm = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+          if (sm && 'color' in sm && sm.color) sm.color.set('#DC2626');
+        });
+        if (preview.invalidReason) {
+          const errTag = this.makePillSprite(`⛔ ${preview.invalidReason}`, locale, {
+            bg: 'rgba(153, 27, 27, 0.95)',
+            fg: '#FEF2F2',
+            border: '#FCA5A5',
+            scale: 0.38,
+          });
+          errTag.position.set(preview.seat.x * this.s, ghost.position.y + 1.35, preview.seat.y * this.s);
+          this.previewGroup.add(errTag);
+        }
+      }
       this.previewGroup.add(ghost);
     } else if (preview.kind === 'rect') {
       const w = Math.max(0.25, preview.w * this.s);
       const h = Math.max(0.25, preview.h * this.s);
       const cx = (preview.x + preview.w / 2) * this.s;
       const cz = (preview.y + preview.h / 2) * this.s;
-      const lvlY = (preview.level ?? 0) * LEVEL_HEIGHT_M;
+      const lvlY = this.getStoryY(preview.level);
+      const isInv = Boolean(preview.invalid);
       const customElev =
         preview.mode === 'floor' && typeof preview.elevM === 'number' && preview.elevM > 0.01
           ? Math.min(2.0, preview.elevM)
@@ -9758,14 +9895,16 @@ export class World3DEngine {
       const mesh = new THREE.Mesh(
         new THREE.BoxGeometry(w, slabH, h),
         new THREE.MeshBasicMaterial({
-          color: preview.color,
+          color: isInv ? '#DC2626' : preview.color,
           transparent: true,
-          opacity: customElev > 0.01 ? 0.56 : 0.44,
+          opacity: isInv ? 0.48 : customElev > 0.01 ? 0.56 : 0.44,
         }),
       );
       mesh.position.set(
         cx,
-        lvlY + ((preview.level ?? 0) >= 1 ? customElev : 0) + slabH / 2 + 0.01,
+        (preview.level ?? 0) >= 1
+          ? lvlY + customElev - slabH / 2 + 0.01
+          : lvlY + slabH / 2 + 0.01,
         cz,
       );
       this.previewGroup.add(mesh);
@@ -9777,11 +9916,14 @@ export class World3DEngine {
             ? ` · +${Math.round(customElev * 100)}cm (${Math.max(1, Math.round(customElev / 0.15))} پله)`
             : ` · +${Math.round(customElev * 100)}cm`
           : '';
-      const tag = this.makePillSprite(`${baseDims}${elevTag}`, locale, {
-        bg: 'rgba(28, 25, 23, 0.9)',
-        fg: '#FFFCF7',
-        border: customElev > 0.01 ? '#F59E0B' : '#D97757',
-        scale: 0.42,
+      const tag = this.makePillSprite(
+        isInv && preview.invalidReason ? `⛔ ${preview.invalidReason}` : `${baseDims}${elevTag}`,
+        locale,
+        {
+          bg: isInv ? 'rgba(153, 27, 27, 0.95)' : 'rgba(28, 25, 23, 0.9)',
+          fg: isInv ? '#FEF2F2' : '#FFFCF7',
+          border: isInv ? '#FCA5A5' : customElev > 0.01 ? '#F59E0B' : '#D97757',
+          scale: 0.42,
       });
       tag.position.set(cx, lvlY + customElev + 1.35, cz);
       this.previewGroup.add(tag);
@@ -9794,7 +9936,8 @@ export class World3DEngine {
         typeof preview.elevM === 'number' && Number.isFinite(preview.elevM) && preview.elevM > 0.01
           ? Math.min(2.0, preview.elevM)
           : 0;
-      const lvlY = (preview.level ?? 0) * LEVEL_HEIGHT_M;
+      const lvlY = this.getStoryY(preview.level);
+      const isInvRoom = Boolean(preview.invalid);
       const plinthH =
         roomElevM > 0.01 && (preview.level ?? 0) === 0
           ? roomElevM
@@ -9805,14 +9948,16 @@ export class World3DEngine {
       const floorMesh = new THREE.Mesh(
         new THREE.BoxGeometry(w, plinthH, h),
         new THREE.MeshBasicMaterial({
-          color: preview.floorColor,
+          color: isInvRoom ? '#DC2626' : preview.floorColor,
           transparent: true,
-          opacity: roomElevM > 0.01 ? 0.56 : 0.5,
+          opacity: isInvRoom ? 0.48 : roomElevM > 0.01 ? 0.56 : 0.5,
         }),
       );
       floorMesh.position.set(
         cx,
-        lvlY + ((preview.level ?? 0) >= 1 ? roomElevM : 0) + plinthH / 2 + 0.01,
+        (preview.level ?? 0) >= 1
+          ? lvlY + roomElevM - plinthH / 2 + 0.01
+          : lvlY + plinthH / 2 + 0.01,
         cz,
       );
       this.previewGroup.add(floorMesh);
@@ -9961,16 +10106,30 @@ export class World3DEngine {
         this.addOpenedWallBars(this.previewGroup, openedSegs, openH);
       }
 
+      if (isInvRoom) {
+        this.previewGroup.traverse((o) => {
+          const sm = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+          if (sm && 'color' in sm && sm.color && !(o instanceof THREE.Sprite)) {
+            sm.color.set('#DC2626');
+          }
+        });
+      }
       const dims = `${(rw / this.ppm).toFixed(1)}×${(rh / this.ppm).toFixed(1)}m`;
       const tag = this.makePillSprite(
-        openedSegs.length > 0
-          ? `${dims} · ↔ ${locale === 'fa' ? 'باز شدن دیوار' : 'Open wall'}`
-          : dims,
+        isInvRoom && preview.invalidReason
+          ? `⛔ ${preview.invalidReason}`
+          : openedSegs.length > 0
+            ? `${dims} · ↔ ${locale === 'fa' ? 'باز شدن دیوار' : 'Open wall'}`
+            : dims,
         locale,
         {
-          bg: openedSegs.length > 0 ? 'rgba(6, 95, 70, 0.94)' : 'rgba(28, 25, 23, 0.92)',
-          fg: '#FFFCF7',
-          border: openedSegs.length > 0 ? '#34D399' : '#D97757',
+          bg: isInvRoom
+            ? 'rgba(153, 27, 27, 0.95)'
+            : openedSegs.length > 0
+              ? 'rgba(6, 95, 70, 0.94)'
+              : 'rgba(28, 25, 23, 0.92)',
+          fg: isInvRoom ? '#FEF2F2' : '#FFFCF7',
+          border: isInvRoom ? '#FCA5A5' : openedSegs.length > 0 ? '#34D399' : '#D97757',
           scale: 0.46,
         },
       );
@@ -10002,7 +10161,7 @@ export class World3DEngine {
       const midX = ((seg.x1 + seg.x2) / 2) * this.s;
       const midZ = ((seg.y1 + seg.y2) / 2) * this.s;
       const rotY = -Math.atan2(seg.y2 - seg.y1, seg.x2 - seg.x1);
-      const y0 = (seg.level ?? 0) * LEVEL_HEIGHT_M;
+      const y0 = this.getStoryY(seg.level);
 
       const geo = new THREE.BoxGeometry(len + 0.08, barH, 0.56);
       const mesh = new THREE.Mesh(geo, fillMat);
@@ -10067,7 +10226,7 @@ export class World3DEngine {
       this.lastCornerKey = key;
       this.clearGroup(this.cornerHandlesGroup);
 
-      const baseY = (r.level ?? 0) * LEVEL_HEIGHT_M + slabElevM;
+      const baseY = this.getStoryY(r.level) + slabElevM;
       let maxWallH = 2.92;
       if (isRoom) {
         let foundH = 0;
@@ -10338,7 +10497,7 @@ export class World3DEngine {
         const len = Math.max(0.2, Math.hypot(w.x2 - w.x1, w.y2 - w.y1) * this.s);
         const defaultWh = w.material === 'half' ? 1.12 : w.material === 'hedge' ? 1.55 : 2.98;
         const wh = typeof w.heightM === 'number' ? w.heightM + 0.08 : defaultWh;
-        const wy = (w.level ?? 0) * LEVEL_HEIGHT_M;
+        const wy = getWallWorldBaseY(map, w);
         addOutlinedBox(
           len + 0.14,
           wh,
@@ -10355,7 +10514,7 @@ export class World3DEngine {
       } else if (active.kind === 'floor') {
         const fl = map.floors[active.index];
         if (!fl) return;
-        const fy = (fl.level ?? 0) * LEVEL_HEIGHT_M + (fl.elevM ?? 0);
+        const fy = this.getStoryY(fl.level) + (fl.elevM ?? 0);
         addOutlinedBox(fl.w * this.s, 0.22, fl.h * this.s, (fl.x + fl.w / 2) * this.s, fy + 0.08, (fl.y + fl.h / 2) * this.s);
       } else {
         // Compute tight real 3D silhouette box from the actual rendered mesh!

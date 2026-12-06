@@ -700,33 +700,51 @@ export function snapToWallAnchor(
   endpointRadius = 28,
   segmentRadius = 20,
   level: StoryLevel = 0,
-): { x: number; y: number; snapped: boolean; kind: 'none' | 'endpoint' | 'segment' } {
-  const ep = snapToWallEndpoint(walls, x, y, endpointRadius, level);
-  if (ep.snapped) return { x: ep.x, y: ep.y, snapped: true, kind: 'endpoint' };
+  includeLowerLevel = false,
+): { x: number; y: number; snapped: boolean; kind: 'none' | 'endpoint' | 'segment'; fromLowerLevel?: boolean } {
+  const tryLevel = (
+    targetLvl: StoryLevel,
+    structuralOnly: boolean,
+  ): { x: number; y: number; snapped: boolean; kind: 'none' | 'endpoint' | 'segment' } => {
+    const filtered = structuralOnly
+      ? walls.filter((w) => w.material !== 'half' && w.material !== 'hedge')
+      : walls;
+    const ep = snapToWallEndpoint(filtered, x, y, endpointRadius, targetLvl);
+    if (ep.snapped) return { x: ep.x, y: ep.y, snapped: true, kind: 'endpoint' };
 
-  let bestX = x;
-  let bestY = y;
-  let bestD = segmentRadius;
-  let snapped = false;
-  for (let i = 0; i < walls.length; i++) {
-    const w = walls[i];
-    if ((w.level ?? 0) !== level) continue;
-    const dx = w.x2 - w.x1;
-    const dy = w.y2 - w.y1;
-    const lenSq = dx * dx + dy * dy;
-    if (lenSq < 16) continue;
-    const t = Math.max(0, Math.min(1, ((x - w.x1) * dx + (y - w.y1) * dy) / lenSq));
-    const px = w.x1 + dx * t;
-    const py = w.y1 + dy * t;
-    const d = Math.hypot(x - px, y - py);
-    if (d < bestD) {
-      bestD = d;
-      bestX = Math.round(px);
-      bestY = Math.round(py);
-      snapped = true;
+    let bestX = x;
+    let bestY = y;
+    let bestD = segmentRadius;
+    let snapped = false;
+    for (let i = 0; i < filtered.length; i++) {
+      const w = filtered[i];
+      if ((w.level ?? 0) !== targetLvl) continue;
+      const dx = w.x2 - w.x1;
+      const dy = w.y2 - w.y1;
+      const lenSq = dx * dx + dy * dy;
+      if (lenSq < 16) continue;
+      const t = Math.max(0, Math.min(1, ((x - w.x1) * dx + (y - w.y1) * dy) / lenSq));
+      const px = w.x1 + dx * t;
+      const py = w.y1 + dy * t;
+      const d = Math.hypot(x - px, y - py);
+      if (d < bestD) {
+        bestD = d;
+        bestX = Math.round(px);
+        bestY = Math.round(py);
+        snapped = true;
+      }
     }
+    return { x: bestX, y: bestY, snapped, kind: snapped ? 'segment' : 'none' };
+  };
+
+  const same = tryLevel(level, false);
+  if (same.snapped) return same;
+
+  if (includeLowerLevel && level >= 1) {
+    const lower = tryLevel((level - 1) as StoryLevel, true);
+    if (lower.snapped) return { ...lower, fromLowerLevel: true };
   }
-  return { x: bestX, y: bestY, snapped, kind: snapped ? 'segment' : 'none' };
+  return { x, y, snapped: false, kind: 'none' };
 }
 
 export interface WallEndJoin {
@@ -3167,6 +3185,7 @@ export function snapPointToWallLines(
   radius = 18,
   level: StoryLevel = 0,
   excludeWallIds?: Set<string>,
+  includeLowerLevel = false,
 ): { x: number; y: number; snappedX: boolean; snappedY: boolean } {
   let bestX = x;
   let bestY = y;
@@ -3177,7 +3196,9 @@ export function snapPointToWallLines(
 
   for (let i = 0; i < walls.length; i++) {
     const w = walls[i];
-    if ((w.level ?? 0) !== level) continue;
+    const wLvl: StoryLevel = w.level === 2 ? 2 : w.level === 1 ? 1 : 0;
+    const isLower = includeLowerLevel && level >= 1 && wLvl === level - 1 && w.material !== 'half' && w.material !== 'hedge';
+    if (wLvl !== level && !isLower) continue;
     if (excludeWallIds && excludeWallIds.has(w.id)) continue;
     if (isVerticalWall(w)) {
       const lo = Math.min(w.y1, w.y2);
@@ -4419,4 +4440,414 @@ export function mergeRoomWalls(params: MergeRoomWallsParams): MergeRoomWallsResu
     openedCount,
   };
 }
+
+/* -------------------------------------------------------------------------- */
+/* Upper-story (Floor 2 / Rooftop) structural support validation              */
+/* Prevents placing walls, rooms, floors, furniture, or seats floating in air */
+/* -------------------------------------------------------------------------- */
+
+function distPointToSegSq(
+  px: number,
+  py: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-4) {
+    const ex = px - x1;
+    const ey = py - y1;
+    return ex * ex + ey * ey;
+  }
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+  const nx = x1 + dx * t;
+  const ny = y1 + dy * t;
+  return (px - nx) * (px - nx) + (py - ny) * (py - ny);
+}
+
+function isPointInsideRotatedRect(
+  px: number,
+  py: number,
+  item: Pick<FurnitureItem, 'x' | 'y' | 'w' | 'h' | 'rotation'>,
+  marginPx = 0,
+): boolean {
+  const cx = item.x + item.w / 2;
+  const cy = item.y + item.h / 2;
+  const dx = px - cx;
+  const dy = py - cy;
+  const rot = -(item.rotation ?? 0);
+  const cos = Math.cos(rot);
+  const sin = Math.sin(rot);
+  const lx = dx * cos - dy * sin;
+  const ly = dx * sin + dy * cos;
+  return Math.abs(lx) <= item.w / 2 + marginPx && Math.abs(ly) <= item.h / 2 + marginPx;
+}
+
+/**
+ * Returns true if `(x, y)` sits on a real walkable floor/deck/roof surface on `level >= 1`:
+ * - A `FloorRegion` placed on `level` (`idx >= 1`)
+ * - A `roof_slab`, `rooftop_deck`, or `canopy` placed on `level - 1` (acting as the ceiling deck)
+ * - A `rooftop_deck`, `free_stage`, `stone_dais`, or `platform` placed on `level`
+ */
+export function hasUpperLevelSurfaceAt(
+  map: Pick<MapDefinition, 'floors' | 'furniture'>,
+  x: number,
+  y: number,
+  level: StoryLevel,
+  marginPx = 8,
+): boolean {
+  if (level === 0) return true;
+  for (let i = 1; i < map.floors.length; i++) {
+    const fl = map.floors[i];
+    const flLvl: StoryLevel = fl.level === 2 ? 2 : fl.level === 1 ? 1 : 0;
+    if (flLvl !== level) continue;
+    if (
+      x >= fl.x - marginPx &&
+      x <= fl.x + fl.w + marginPx &&
+      y >= fl.y - marginPx &&
+      y <= fl.y + fl.h + marginPx
+    ) {
+      return true;
+    }
+  }
+  const lowerLvl = level - 1;
+  for (let i = 0; i < map.furniture.length; i++) {
+    const it = map.furniture[i];
+    const itLvl: StoryLevel = it.level === 2 ? 2 : it.level === 1 ? 1 : 0;
+    if (
+      itLvl === lowerLvl &&
+      (it.kind === 'roof_slab' || it.kind === 'rooftop_deck' || it.kind === 'canopy')
+    ) {
+      if (isPointInsideRotatedRect(x, y, it, marginPx)) return true;
+    }
+    if (
+      itLvl === level &&
+      (it.kind === 'rooftop_deck' ||
+        it.kind === 'free_stage' ||
+        it.kind === 'stone_dais' ||
+        it.kind === 'platform')
+    ) {
+      if (isPointInsideRotatedRect(x, y, it, marginPx)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true if `(x, y)` is directly supported by a load-bearing structure on `level - 1`:
+ * a structural wall (`solid` / `brick` / `glass`), a `pillar`, or a door/window lintel opening.
+ */
+export function hasUpperLevelStructureAt(
+  map: Pick<MapDefinition, 'walls' | 'furniture'>,
+  x: number,
+  y: number,
+  level: StoryLevel,
+  tolPx = 22,
+): boolean {
+  if (level === 0) return true;
+  const lowerLvl: StoryLevel = (level - 1) as StoryLevel;
+  for (let i = 0; i < map.walls.length; i++) {
+    const w = map.walls[i];
+    const wLvl: StoryLevel = w.level === 2 ? 2 : w.level === 1 ? 1 : 0;
+    if (wLvl !== lowerLvl) continue;
+    if (w.material === 'half' || w.material === 'hedge') continue;
+    const maxD = tolPx + (w.thickness ?? 16) * 0.5;
+    if (distPointToSegSq(x, y, w.x1, w.y1, w.x2, w.y2) <= maxD * maxD) {
+      return true;
+    }
+  }
+  for (let i = 0; i < map.furniture.length; i++) {
+    const it = map.furniture[i];
+    const itLvl: StoryLevel = it.level === 2 ? 2 : it.level === 1 ? 1 : 0;
+    if (itLvl !== lowerLvl) continue;
+    if (
+      it.kind === 'pillar' ||
+      isDoorKind(it.kind) ||
+      it.kind === 'window_frame' ||
+      it.kind === 'wall_window'
+    ) {
+      if (isPointInsideRotatedRect(x, y, it, tolPx)) return true;
+    }
+  }
+  return false;
+}
+
+/** Returns true if `(x, y)` is near any structural wall on the SAME story `level`. */
+function hasSameLevelWallNear(
+  map: Pick<MapDefinition, 'walls'>,
+  x: number,
+  y: number,
+  level: StoryLevel,
+  tolPx = 30,
+): boolean {
+  for (let i = 0; i < map.walls.length; i++) {
+    const w = map.walls[i];
+    const wLvl: StoryLevel = w.level === 2 ? 2 : w.level === 1 ? 1 : 0;
+    if (wLvl !== level) continue;
+    if (w.material === 'hedge') continue;
+    const maxD = tolPx + (w.thickness ?? 16) * 0.5;
+    if (distPointToSegSq(x, y, w.x1, w.y1, w.x2, w.y2) <= maxD * maxD) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Checks whether a wall drawn from `(x1,y1)` to `(x2,y2)` on `level >= 1` is continuously supported
+ * along its entire span by lower-story walls/pillars/lintels OR by an upper-story floor/roof slab.
+ */
+export function isUpperLevelWallSupported(
+  map: Pick<MapDefinition, 'floors' | 'walls' | 'furniture'>,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  level: StoryLevel,
+  tolPx = 22,
+): boolean {
+  if (level === 0) return true;
+  const len = Math.hypot(x2 - x1, y2 - y1);
+  const steps = Math.max(4, Math.ceil(len / 24));
+  for (let s = 0; s <= steps; s++) {
+    const t = s / steps;
+    const px = x1 + (x2 - x1) * t;
+    const py = y1 + (y2 - y1) * t;
+    if (
+      !hasUpperLevelSurfaceAt(map, px, py, level, 12) &&
+      !hasUpperLevelStructureAt(map, px, py, level, tolPx)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Returns true if a point falls inside an indoor/building FloorRegion on `level - 1`. */
+function isInsideLowerBuildingFloor(
+  map: Pick<MapDefinition, 'floors'>,
+  x: number,
+  y: number,
+  level: StoryLevel,
+  marginPx = 24,
+): boolean {
+  const lowerLvl: StoryLevel = (level - 1) as StoryLevel;
+  for (let i = 1; i < map.floors.length; i++) {
+    const fl = map.floors[i];
+    const flLvl: StoryLevel = fl.level === 2 ? 2 : fl.level === 1 ? 1 : 0;
+    if (flLvl !== lowerLvl) continue;
+    if (lowerLvl === 0 && isOutdoorGroundSurface(fl.surface)) continue;
+    if (
+      x >= fl.x - marginPx &&
+      x <= fl.x + fl.w + marginPx &&
+      y >= fl.y - marginPx &&
+      y <= fl.y + fl.h + marginPx
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Checks whether a new floor/ceiling slab (`FloorRegion`, `roof_slab`, `rooftop_deck`) on `level >= 1`
+ * rests on real structure (an existing upper deck OR lower-story walls/pillars enclosing it) rather
+ * than floating over empty yard/air.
+ */
+export function isUpperLevelFloorSupported(
+  map: Pick<MapDefinition, 'floors' | 'walls' | 'furniture'>,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  level: StoryLevel,
+): boolean {
+  if (level === 0) return true;
+  const corners: Array<[number, number]> = [
+    [x, y],
+    [x + w, y],
+    [x + w, y + h],
+    [x, y + h],
+  ];
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+
+  // Case 1: Drawing an overlay texture (carpet/oak/ceramic) entirely inside an existing upper floor
+  if (
+    hasUpperLevelSurfaceAt(map, cx, cy, level, 12) &&
+    corners.every(([px, py]) => hasUpperLevelSurfaceAt(map, px, py, level, 14))
+  ) {
+    return true;
+  }
+
+  // Case 2: Spanning a structural ceiling/floor slab across lower-story walls/pillars
+  // Count how many distinct perimeter sides touch real support (lower wall/pillar/lintel or existing upper deck)
+  const edges: Array<[number, number, number, number]> = [
+    [x, y, x + w, y],
+    [x + w, y, x + w, y + h],
+    [x + w, y + h, x, y + h],
+    [x, y + h, x, y],
+  ];
+  let supportedSides = 0;
+  let totalEdgeHits = 0;
+  for (const [ax, ay, bx, by] of edges) {
+    let sideHits = 0;
+    for (let s = 0; s <= 4; s++) {
+      const t = s / 4;
+      const px = ax + (bx - ax) * t;
+      const py = ay + (by - ay) * t;
+      if (
+        hasUpperLevelStructureAt(map, px, py, level, 28) ||
+        hasUpperLevelSurfaceAt(map, px, py, level, 16)
+      ) {
+        sideHits++;
+        totalEdgeHits++;
+      }
+    }
+    if (sideHits >= 2) supportedSides++;
+  }
+  if (supportedSides < 2 && totalEdgeHits < 4) return false;
+
+  // Every corner must also lie on lower-story structure, an existing upper surface, or an indoor lower-floor slab
+  return corners.every(
+    ([px, py]) =>
+      hasUpperLevelStructureAt(map, px, py, level, 34) ||
+      hasUpperLevelSurfaceAt(map, px, py, level, 20) ||
+      isInsideLowerBuildingFloor(map, px, py, level, 28),
+  );
+}
+
+/**
+ * Checks whether a full 4-wall room drawn on `level >= 1` is supported on all 4 perimeter walls
+ * (either over existing lower-story walls/pillars or on top of an existing upper-story floor slab).
+ */
+export function isUpperLevelRoomSupported(
+  map: Pick<MapDefinition, 'floors' | 'walls' | 'furniture'>,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  level: StoryLevel,
+): boolean {
+  if (level === 0) return true;
+  return (
+    isUpperLevelWallSupported(map, x, y, x + w, y, level, 26) &&
+    isUpperLevelWallSupported(map, x + w, y, x + w, y + h, level, 26) &&
+    isUpperLevelWallSupported(map, x + w, y + h, x, y + h, level, 26) &&
+    isUpperLevelWallSupported(map, x, y + h, x, y, level, 26)
+  );
+}
+
+/** Checks whether a single furniture item can be placed/dropped on `level >= 1` without floating in air. */
+export function isUpperLevelItemSupported(
+  map: Pick<MapDefinition, 'floors' | 'walls' | 'furniture'>,
+  item: Pick<FurnitureItem, 'kind' | 'x' | 'y' | 'w' | 'h' | 'rotation' | 'level'>,
+  levelOverride?: StoryLevel,
+): boolean {
+  const lvl: StoryLevel =
+    levelOverride !== undefined ? levelOverride : item.level === 2 ? 2 : item.level === 1 ? 1 : 0;
+  if (lvl === 0) return true;
+
+  const isCirc = isCircularFurniture(item as FurnitureItem);
+  const cx = isCirc ? item.x : item.x + item.w / 2;
+  const cy = isCirc ? item.y : item.y + item.h / 2;
+
+  if (item.kind === 'roof_slab' || item.kind === 'rooftop_deck') {
+    return isUpperLevelFloorSupported(map, item.x, item.y, item.w, item.h, lvl);
+  }
+
+  // Wall-mounted openings & fixtures must attach to an actual wall on the same upper level
+  if (
+    isDoorKind(item.kind) ||
+    item.kind === 'window_frame' ||
+    item.kind === 'wall_window' ||
+    item.kind === 'chalkboard' ||
+    item.kind === 'noticeboard' ||
+    isRadiatorKind(item.kind)
+  ) {
+    const wallReach = Math.max(30, Math.min(item.w, item.h) * 0.5 + 18);
+    return hasSameLevelWallNear(map, cx, cy, lvl, wallReach);
+  }
+
+  // Pillars may stack directly on lower pillars/walls OR sit on an upper deck
+  if (item.kind === 'pillar') {
+    return (
+      hasUpperLevelSurfaceAt(map, cx, cy, lvl, 10) ||
+      hasUpperLevelStructureAt(map, cx, cy, lvl, 24)
+    );
+  }
+
+  // Railings / parapets may sit along upper slab edges OR directly atop lower-story walls
+  if (item.kind === 'railing') {
+    const rot = item.rotation ?? 0;
+    const halfL = item.w * 0.45;
+    const dx = Math.cos(rot) * halfL;
+    const dy = Math.sin(rot) * halfL;
+    return isUpperLevelWallSupported(map, cx - dx, cy - dy, cx + dx, cy + dy, lvl, 24);
+  }
+
+  // Circular items (trees, plants, round tables, lamps, bins, coolers)
+  if (isCirc) {
+    const r = Math.max(item.w, item.h) * 0.25;
+    return (
+      hasUpperLevelSurfaceAt(map, cx, cy, lvl, 8) &&
+      hasUpperLevelSurfaceAt(map, cx + r, cy, lvl, 10) &&
+      hasUpperLevelSurfaceAt(map, cx - r, cy, lvl, 10) &&
+      hasUpperLevelSurfaceAt(map, cx, cy + r, lvl, 10) &&
+      hasUpperLevelSurfaceAt(map, cx, cy - r, lvl, 10)
+    );
+  }
+
+  // General furniture, stages, seats, desks, lockers, coolers, tanks: center + inner 70% corners on surface!
+  const rot = item.rotation ?? 0;
+  const cos = Math.cos(rot);
+  const sin = Math.sin(rot);
+  const hx = item.w * 0.35;
+  const hy = item.h * 0.35;
+  const pts: Array<[number, number]> = [
+    [cx, cy],
+    [cx - hx * cos + hy * sin, cy - hx * sin - hy * cos],
+    [cx + hx * cos + hy * sin, cy + hx * sin - hy * cos],
+    [cx + hx * cos - hy * sin, cy + hx * sin + hy * cos],
+    [cx - hx * cos - hy * sin, cy - hx * sin + hy * cos],
+  ];
+  return pts.every(([px, py]) => hasUpperLevelSurfaceAt(map, px, py, lvl, 10));
+}
+
+/** Checks whether a standalone seat point on `level >= 1` rests on an existing surface. */
+export function isUpperLevelPointSupported(
+  map: Pick<MapDefinition, 'floors' | 'furniture'>,
+  x: number,
+  y: number,
+  level: StoryLevel,
+): boolean {
+  if (level === 0) return true;
+  return hasUpperLevelSurfaceAt(map, x, y, level, 8);
+}
+
+/** Checks whether a zone rectangle on `level >= 1` rests on an existing surface. */
+export function isUpperLevelZoneSupported(
+  map: Pick<MapDefinition, 'floors' | 'furniture'>,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  level: StoryLevel,
+): boolean {
+  if (level === 0) return true;
+  const ix = w * 0.15;
+  const iy = h * 0.15;
+  const pts: Array<[number, number]> = [
+    [x + w / 2, y + h / 2],
+    [x + ix, y + iy],
+    [x + w - ix, y + iy],
+    [x + w - ix, y + h - iy],
+    [x + ix, y + h - iy],
+  ];
+  return pts.every(([px, py]) => hasUpperLevelSurfaceAt(map, px, py, level, 10));
+}
+
 
