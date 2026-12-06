@@ -219,6 +219,7 @@ export interface Translations {
     catSchool: string;
     catTables: string;
     catSeating: string;
+    catPantry: string;
     catNature: string;
     catDecor: string;
     autoSeatsLabel: string;
@@ -545,7 +546,7 @@ export const translations: Record<Locale, Translations> = {
       toolSelect: 'انتخاب',
       toolRoom: 'اتاق کامل',
       toolWall: 'دیوار',
-      toolPlaster: 'گچ‌کاری',
+      toolPlaster: 'گچ و آجر',
       plasterModeApply: 'گچ زدن',
       plasterModeScrape: 'تراشیدن گچ',
       plasterBandLabel: 'محدوده ارتفاع گچ',
@@ -571,6 +572,7 @@ export const translations: Record<Locale, Translations> = {
       catSchool: 'مدرسه',
       catTables: 'میز',
       catSeating: 'نشیمن',
+      catPantry: 'آبدارخانه',
       catNature: 'طبیعت',
       catDecor: 'دکور',
       autoSeatsLabel: 'ساخت خودکار صندلی کنار نیمکت/میز',
@@ -896,7 +898,7 @@ export const translations: Record<Locale, Translations> = {
       toolSelect: 'Select',
       toolRoom: 'Room',
       toolWall: 'Wall',
-      toolPlaster: 'Plaster',
+      toolPlaster: 'Plaster / Brick',
       plasterModeApply: 'Apply Plaster',
       plasterModeScrape: 'Scrape Off',
       plasterBandLabel: 'Vertical coverage',
@@ -922,6 +924,7 @@ export const translations: Record<Locale, Translations> = {
       catSchool: 'School',
       catTables: 'Tables',
       catSeating: 'Seats',
+      catPantry: 'Pantry',
       catNature: 'Nature',
       catDecor: 'Decor',
       autoSeatsLabel: 'Auto-add paired chairs with desks',

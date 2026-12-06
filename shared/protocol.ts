@@ -22,7 +22,7 @@ export interface CustomMapPatch {
     color: string;
     accentColor?: string;
     rounded?: number;
-    level?: 0 | 1;
+    level?: 0 | 1 | 2;
   }>;
   zones: Array<{
     id: string;
@@ -50,7 +50,7 @@ export interface CustomMapPatch {
     attenuation: number;
     color?: string;
     heightM?: number;
-    level?: 0 | 1;
+    level?: 0 | 1 | 2;
     plasters?: Array<{
       side: 'front' | 'back';
       u1: number;
@@ -58,6 +58,7 @@ export interface CustomMapPatch {
       v1?: number;
       v2?: number;
       color: string;
+      finish?: 'plaster' | 'brick';
     }>;
   }>;
   furniture: Array<{
@@ -71,7 +72,8 @@ export interface CustomMapPatch {
     color?: string;
     accent?: string;
     solid: boolean;
-    level?: 0 | 1;
+    level?: 0 | 1 | 2;
+    baseElevM?: number;
   }>;
   seats: Array<{
     id: string;
@@ -80,7 +82,7 @@ export interface CustomMapPatch {
     facing: number;
     color?: string;
     style?: 'office' | 'stool' | 'lounge' | 'cushion' | 'wood';
-    level?: 0 | 1;
+    level?: 0 | 1 | 2;
   }>;
 }
 

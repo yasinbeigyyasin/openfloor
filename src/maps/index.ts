@@ -78,7 +78,10 @@ export function toCustomMapPatch(map: MapDefinition): CustomMapPatch {
       color: it.color,
       accent: it.accent,
       solid: it.solid,
-      ...(it.level === 1 ? { level: 1 as const } : {}),
+      ...(it.level === 1 || it.level === 2 ? { level: it.level } : {}),
+      ...(typeof it.baseElevM === 'number' && it.baseElevM > 0.001
+        ? { baseElevM: Number(it.baseElevM.toFixed(2)) }
+        : {}),
     })),
     seats: map.seats.map((s) => ({ ...s })),
   };
@@ -203,13 +206,15 @@ const VALID_FURNITURE = new Set<FurnitureKind>([
   'podium', 'umbrella_table', 'bench', 'planter', 'lamp',
   'school_desk', 'single_desk',
   'teacher_desk', 'teacher_desk_sm', 'teacher_desk_lg', 'teacher_desk_l', 'teacher_desk_lectern',
-  'single_chair', 'armchair',
+  'single_chair', 'armchair', 'tufted_chair',
   'chalkboard', 'locker',
   'noticeboard', 'lab_table', 'water_cooler', 'trash_bin',
   'doorway', 'single_door', 'double_door', 'iron_door', 'iron_double_door',
   'window_frame', 'stairs', 'tall_stairs', 'step_stairs',
-  'platform', 'roof_slab', 'canopy', 'pillar', 'railing',
+  'platform', 'roof_slab', 'rooftop_deck', 'water_tank', 'ac_unit', 'canopy', 'pillar', 'railing',
   'basketball_hoop', 'soccer_goal', 'volleyball_net',
+  'kitchen_counter', 'kitchen_sink', 'fridge', 'stove', 'samovar',
+  'microwave', 'upper_cabinet', 'coffee_machine', 'dining_table',
 ]);
 const VALID_MOODS = new Set<LightingMood>(['day', 'sunset', 'night']);
 
@@ -235,7 +240,7 @@ export function applyCustomMapPatch(patch: CustomMapPatch): MapDefinition {
     color: typeof f.color === 'string' ? f.color.slice(0, 32) : '#F1E6D6',
     accentColor: typeof f.accentColor === 'string' ? f.accentColor.slice(0, 32) : undefined,
     rounded: typeof f.rounded === 'number' && Number.isFinite(f.rounded) ? clamp(f.rounded, 0, 200) : undefined,
-    level: f.level === 1 ? 1 : undefined,
+    level: f.level === 2 ? 2 : f.level === 1 ? 1 : undefined,
   }));
 
   base.zones = (patch.zones ?? []).slice(0, 100).map((z, i): MapZone => ({
@@ -273,7 +278,7 @@ export function applyCustomMapPatch(patch: CustomMapPatch): MapDefinition {
         ? w.color.trim()
         : undefined,
     heightM: typeof w.heightM === 'number' && Number.isFinite(w.heightM) ? clamp(w.heightM, 0.8, 6.5) : undefined,
-    level: w.level === 1 ? 1 : undefined,
+    level: w.level === 2 ? 2 : w.level === 1 ? 1 : undefined,
     plasters: Array.isArray(w.plasters) && w.plasters.length > 0
       ? w.plasters
           .slice(0, 24)
@@ -291,6 +296,7 @@ export function applyCustomMapPatch(patch: CustomMapPatch): MapDefinition {
                 ? p.color.trim()
                 : '#F4EFE6';
             const side: 'front' | 'back' = p?.side === 'back' ? 'back' : 'front';
+            const finish: 'plaster' | 'brick' | undefined = p?.finish === 'brick' ? 'brick' : undefined;
             return {
               side,
               u1: Number(u1.toFixed(4)),
@@ -299,6 +305,7 @@ export function applyCustomMapPatch(patch: CustomMapPatch): MapDefinition {
                 ? { v1: Number(v1.toFixed(4)), v2: Number(v2.toFixed(4)) }
                 : {}),
               color,
+              ...(finish ? { finish } : {}),
             };
           })
           .filter((p) => p.u2 - p.u1 >= 0.01 && (p.v2 ?? 1) - (p.v1 ?? 0) >= 0.04)
@@ -318,7 +325,10 @@ export function applyCustomMapPatch(patch: CustomMapPatch): MapDefinition {
     color: typeof it.color === 'string' ? it.color.slice(0, 32) : undefined,
     accent: typeof it.accent === 'string' ? it.accent.slice(0, 32) : undefined,
     solid: Boolean(it.solid),
-    level: it.level === 1 ? 1 : undefined,
+    level: it.level === 2 ? 2 : it.level === 1 ? 1 : undefined,
+    ...(typeof it.baseElevM === 'number' && Number.isFinite(it.baseElevM) && it.baseElevM > 0.001
+      ? { baseElevM: Number(clamp(it.baseElevM, 0, 6).toFixed(2)) }
+      : {}),
   }));
 
   base.seats = (patch.seats ?? []).slice(0, 400).map((s, i): SeatPoint => ({
@@ -331,7 +341,7 @@ export function applyCustomMapPatch(patch: CustomMapPatch): MapDefinition {
       s.style === 'stool' || s.style === 'lounge' || s.style === 'cushion' || s.style === 'wood'
         ? s.style
         : 'office',
-    level: s.level === 1 ? 1 : undefined,
+    level: s.level === 2 ? 2 : s.level === 1 ? 1 : undefined,
   }));
 
   // Refresh demo source zoneId assignments against newly drawn zones

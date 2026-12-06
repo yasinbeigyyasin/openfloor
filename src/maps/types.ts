@@ -1,10 +1,14 @@
 export type MapId = 'studio' | 'classroom' | 'garden' | 'blank';
 
+export type StoryLevel = 0 | 1 | 2;
+
 export type LightingMood = 'day' | 'sunset' | 'night';
 
 export type WallMaterial = 'solid' | 'brick' | 'glass' | 'hedge' | 'half';
 
 export type WallPlasterSide = 'front' | 'back';
+
+export type WallFaceFinish = 'plaster' | 'brick';
 
 export interface WallPlasterPatch {
   /** Which face of the wall: 'front' (+local Z, right of x1->x2) or 'back' (-local Z, left) */
@@ -15,8 +19,10 @@ export interface WallPlasterPatch {
   /** Normalized vertical span on the plasterable wall shaft (0..1, v1 < v2; default 0..1 full height) */
   v1?: number;
   v2?: number;
-  /** Plaster coat hex color (e.g. '#F4EFE6') */
+  /** Surface coat hex color (e.g. '#F4EFE6' plaster or '#C9A462' yellow brick) */
   color: string;
+  /** Surface finish material on this face region: 'plaster' (default) or 'brick' */
+  finish?: WallFaceFinish;
 }
 
 export interface WallSegment {
@@ -35,9 +41,9 @@ export interface WallSegment {
   color?: string;
   /** Optional custom wall height in meters (0.8 .. 6.5) */
   heightM?: number;
-  /** Story level: 0 = ground floor (default), 1 = second floor (+3.0m) */
-  level?: 0 | 1;
-  /** Optional partial / one-sided plaster coat regions painted onto this wall */
+  /** Story level: 0 = ground floor (0m), 1 = second floor (+3.0m), 2 = rooftop (+6.0m) */
+  level?: StoryLevel;
+  /** Optional partial / one-sided plaster or brick coat regions painted onto this wall */
   plasters?: WallPlasterPatch[];
 }
 
@@ -79,8 +85,8 @@ export interface FloorRegion {
   color: string;
   accentColor?: string;
   rounded?: number;
-  /** Story level: 0 = ground floor, 1 = walkable second-floor deck slab (+3.0m) */
-  level?: 0 | 1;
+  /** Story level: 0 = ground floor, 1 = second-floor deck slab (+3.0m), 2 = rooftop (+6.0m) */
+  level?: StoryLevel;
 }
 
 export type FurnitureKind =
@@ -112,6 +118,7 @@ export type FurnitureKind =
   | 'teacher_desk_lectern'
   | 'single_chair'
   | 'armchair'
+  | 'tufted_chair'
   | 'chalkboard'
   | 'locker'
   | 'noticeboard'
@@ -129,12 +136,24 @@ export type FurnitureKind =
   | 'step_stairs'
   | 'platform'
   | 'roof_slab'
+  | 'rooftop_deck'
+  | 'water_tank'
+  | 'ac_unit'
   | 'canopy'
   | 'pillar'
   | 'railing'
   | 'basketball_hoop'
   | 'soccer_goal'
-  | 'volleyball_net';
+  | 'volleyball_net'
+  | 'kitchen_counter'
+  | 'kitchen_sink'
+  | 'fridge'
+  | 'stove'
+  | 'samovar'
+  | 'microwave'
+  | 'upper_cabinet'
+  | 'coffee_machine'
+  | 'dining_table';
 
 export interface FurnitureItem {
   id: string;
@@ -147,8 +166,10 @@ export interface FurnitureItem {
   color?: string;
   accent?: string;
   solid: boolean;
-  /** Story level: 0 = ground floor, 1 = second floor (+3.0m) */
-  level?: 0 | 1;
+  /** Story level: 0 = ground floor, 1 = second floor (+3.0m), 2 = rooftop (+6.0m) */
+  level?: StoryLevel;
+  /** Optional starting vertical elevation offset in meters above its story floor (e.g. chained stairs: 0, 1, 2m) */
+  baseElevM?: number;
   labelFa?: string;
   labelEn?: string;
 }
@@ -160,8 +181,8 @@ export interface SeatPoint {
   facing: number; // radians
   color?: string;
   style?: 'office' | 'stool' | 'lounge' | 'cushion' | 'wood';
-  /** Story level: 0 = ground floor, 1 = second floor (+3.0m) */
-  level?: 0 | 1;
+  /** Story level: 0 = ground floor, 1 = second floor (+3.0m), 2 = rooftop (+6.0m) */
+  level?: StoryLevel;
 }
 
 export interface WindowLight {

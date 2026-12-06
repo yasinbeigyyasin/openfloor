@@ -494,7 +494,7 @@ function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
         color: typeof f?.color === 'string' ? f.color.slice(0, 32) : '#F1E6D6',
         accentColor: typeof f?.accentColor === 'string' ? f.accentColor.slice(0, 32) : undefined,
         rounded: typeof f?.rounded === 'number' ? clampFinite(f.rounded, 0, 200, 0) : undefined,
-        level: (f?.level === 1 ? 1 : 0) as 0 | 1,
+        level: (f?.level === 2 ? 2 : f?.level === 1 ? 1 : 0) as 0 | 1 | 2,
       }))
     : [];
 
@@ -542,7 +542,7 @@ function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
             ? w.color.trim()
             : undefined,
         heightM: typeof w?.heightM === 'number' ? clampFinite(w.heightM, 0.8, 6.5, 2.92) : undefined,
-        level: (w?.level === 1 ? 1 : 0) as 0 | 1,
+        level: (w?.level === 2 ? 2 : w?.level === 1 ? 1 : 0) as 0 | 1 | 2,
         ...(Array.isArray(w?.plasters) && w.plasters.length > 0
           ? {
               plasters: w.plasters
@@ -561,12 +561,14 @@ function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
                       ? p.color.trim()
                       : '#F4EFE6';
                   const side = (p?.side === 'back' ? 'back' : 'front') as 'front' | 'back';
+                  const finish = p?.finish === 'brick' ? ('brick' as const) : undefined;
                   return {
                     side,
                     u1,
                     u2,
                     ...(v1 > 0.001 || v2 < 0.999 ? { v1, v2 } : {}),
                     color,
+                    ...(finish ? { finish } : {}),
                   };
                 })
                 .filter(
@@ -590,7 +592,10 @@ function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
         color: typeof it?.color === 'string' ? it.color.slice(0, 32) : undefined,
         accent: typeof it?.accent === 'string' ? it.accent.slice(0, 32) : undefined,
         solid: Boolean(it?.solid),
-        level: (it?.level === 1 ? 1 : 0) as 0 | 1,
+        level: (it?.level === 2 ? 2 : it?.level === 1 ? 1 : 0) as 0 | 1 | 2,
+        ...(typeof it?.baseElevM === 'number' && Number.isFinite(it.baseElevM) && it.baseElevM > 0.001
+          ? { baseElevM: Number(clampFinite(it.baseElevM, 0, 6, 0).toFixed(2)) }
+          : {}),
       }))
     : [];
 
@@ -607,7 +612,7 @@ function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
         s?.style === 'wood'
           ? s.style
           : 'office') as 'office' | 'stool' | 'lounge' | 'cushion' | 'wood',
-        level: (s?.level === 1 ? 1 : 0) as 0 | 1,
+        level: (s?.level === 2 ? 2 : s?.level === 1 ? 1 : 0) as 0 | 1 | 2,
       }))
     : [];
 

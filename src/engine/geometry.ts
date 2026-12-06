@@ -1,59 +1,89 @@
-import type { FurnitureItem, MapDefinition, MapZone, WallMaterial, WallSegment } from '../maps/types';
+import type {
+  FurnitureItem,
+  MapDefinition,
+  MapZone,
+  StoryLevel,
+  WallMaterial,
+  WallSegment,
+} from '../maps/types';
 
 export const AVATAR_RADIUS = 20;
 export const PX_PER_METER = 44;
 export const LEVEL_HEIGHT_M = 3.0;
+/** Exact vertical rise of one modular stone `stairs` flight — 3 chained flights reach 3.0m (Floor 2)! */
+export const STAIR_FLIGHT_RISE_M = 1.0;
+
+/** Converts a continuous avatar elevation (m) to its active discrete story level (0=F1, 1=F2, 2=Roof). */
+export function elevationToStoryLevel(elevM: number): StoryLevel {
+  if (elevM >= LEVEL_HEIGHT_M * 2 - 1.15) return 2;
+  if (elevM >= LEVEL_HEIGHT_M - 1.15) return 1;
+  return 0;
+}
 
 /**
  * Computes exact walkable vertical elevation (in meters) at world pixel `(px, py)`.
- * Supports ground-floor raised teacher step (`stage_wood` +0.22m), `step_stairs` (0->0.22m),
- * `stairs` (0->1.10m), `platform` (+1.10m), full-story `tall_stairs` (0->3.0m), and
- * full walkable second-floor slabs (`FloorRegion.level === 1`, 3.0m).
- *
- * Pass `currentElevM` when simulating a walking avatar so walking UNDER a 2nd-floor slab
- * keeps them on the ground floor instead of teleporting up through the ceiling!
+ * Supports ground-floor stage (`+0.22m`), `step_stairs` (`0→0.42m`), chainable stone `stairs`
+ * (`baseElevM → baseElevM + 1.0m`, so 3 flights back-to-back climb cleanly `0→1→2→3.0m` to Floor 2
+ * or `3→4→5→6.0m` to the Rooftop!), `platform` (`baseElevM + 1.0m`), single-flight `tall_stairs`
+ * (`+3.0m`), walkable `FloorRegion` slabs (`level 1` at `3.0m`, `level 2` rooftop at `6.0m`), and `rooftop_deck`.
  */
 export function getFloorElevation(
   map: MapDefinition,
   px: number,
   py: number,
   currentElevM?: number,
-  forceLevel?: 0 | 1,
+  forceLevel?: StoryLevel,
 ): number {
-  const targetLvl: 0 | 1 | null = forceLevel ?? null;
-  let maxElev = targetLvl === 1 ? LEVEL_HEIGHT_M : 0;
+  const targetLvl: StoryLevel | null = forceLevel ?? null;
+  let maxElev = targetLvl !== null ? targetLvl * LEVEL_HEIGHT_M : 0;
 
-  // Check if avatar is standing inside a walkable second-floor deck slab
-  let onUpperDeck = false;
+  let onFloor2Deck = false;
+  let onRoofDeck = false;
   for (let i = 0; i < map.floors.length; i++) {
     const fl = map.floors[i];
     if (px < fl.x || px > fl.x + fl.w || py < fl.y || py > fl.y + fl.h) continue;
-    const flLvl = fl.level ?? 0;
-    if (flLvl === 1) {
-      onUpperDeck = true;
-      if (targetLvl === 1 || (currentElevM !== undefined && currentElevM >= 1.85)) {
+    const flLvl: StoryLevel = fl.level === 2 ? 2 : fl.level === 1 ? 1 : 0;
+    if (flLvl === 2) {
+      onRoofDeck = true;
+      if (targetLvl === 2 || (currentElevM !== undefined && currentElevM >= 4.85)) {
+        const deckY = fl.surface === 'stage_wood' ? LEVEL_HEIGHT_M * 2 + 0.22 : LEVEL_HEIGHT_M * 2;
+        if (deckY > maxElev) maxElev = deckY;
+      }
+    } else if (flLvl === 1) {
+      onFloor2Deck = true;
+      if (
+        targetLvl === 1 ||
+        (currentElevM !== undefined && currentElevM >= 1.85 && currentElevM < 4.85)
+      ) {
         const deckY = fl.surface === 'stage_wood' ? LEVEL_HEIGHT_M + 0.22 : LEVEL_HEIGHT_M;
         if (deckY > maxElev) maxElev = deckY;
       }
-    } else if (fl.surface === 'stage_wood' && targetLvl !== 1) {
-      if (0.22 > maxElev) maxElev = 0.22;
+    } else if (fl.surface === 'stage_wood' && (targetLvl === null || targetLvl === 0)) {
+      if (currentElevM === undefined || currentElevM < 1.85) {
+        if (0.22 > maxElev) maxElev = 0.22;
+      }
     }
   }
 
-  // Smooth walkable elevation across raised platforms, mid stairs, tall 2nd-floor stairs & entry steps
+  // Smooth walkable elevation across platforms, chained modular stone stairs, tall stairs, entry steps & rooftop decks
+  let bestStairElev: number | null = null;
+  let bestStairDelta = Infinity;
+
   for (let i = 0; i < map.furniture.length; i++) {
     const it = map.furniture[i];
     if (
       it.kind !== 'platform' &&
       it.kind !== 'stairs' &&
       it.kind !== 'tall_stairs' &&
-      it.kind !== 'step_stairs'
+      it.kind !== 'step_stairs' &&
+      it.kind !== 'rooftop_deck'
     ) {
       continue;
     }
-    const itLvl = it.level ?? 0;
-    if (targetLvl !== null && itLvl !== targetLvl && it.kind !== 'tall_stairs') continue;
-    if (currentElevM !== undefined && itLvl === 1 && currentElevM < 1.85) continue;
+    const itLvl: StoryLevel = it.level === 2 ? 2 : it.level === 1 ? 1 : 0;
+    if (targetLvl !== null && itLvl !== targetLvl && it.kind !== 'tall_stairs' && it.kind !== 'stairs') {
+      continue;
+    }
 
     const cx = it.x + it.w / 2;
     const cy = it.y + it.h / 2;
@@ -69,27 +99,70 @@ export function getFloorElevation(
     if (Math.abs(lx) > hw || Math.abs(ly) > hh) continue;
 
     const base = itLvl * LEVEL_HEIGHT_M;
-    if (it.kind === 'platform') {
-      if (base + 1.1 > maxElev) maxElev = base + 1.1;
+    const offset = typeof it.baseElevM === 'number' && Number.isFinite(it.baseElevM) ? it.baseElevM : 0;
+
+    if (it.kind === 'rooftop_deck') {
+      const deckY = base;
+      if (itLvl === 2) onRoofDeck = true;
+      else if (itLvl === 1) onFloor2Deck = true;
+      if (
+        targetLvl === itLvl ||
+        (currentElevM !== undefined && currentElevM >= deckY - 1.15 && currentElevM <= deckY + 0.9)
+      ) {
+        if (deckY > maxElev) maxElev = deckY;
+      }
+    } else if (it.kind === 'platform') {
+      const topY = base + offset + STAIR_FLIGHT_RISE_M;
+      if (currentElevM === undefined || (currentElevM >= base + offset - 0.3 && currentElevM <= topY + 0.65)) {
+        if (topY > maxElev) maxElev = topY;
+      }
     } else if (it.kind === 'tall_stairs') {
       const t = Math.max(0, Math.min(1, (ly + hh) / Math.max(1, it.h)));
-      const elev = t * LEVEL_HEIGHT_M;
-      // When descending from the 2nd floor onto the staircase, follow the stair ramp smoothly
-      if (onUpperDeck && currentElevM !== undefined && currentElevM >= 1.85) {
-        return elev;
+      const elev = base + t * LEVEL_HEIGHT_M;
+      const topY = base + LEVEL_HEIGHT_M;
+      if (currentElevM !== undefined) {
+        if (itLvl === 1 && onRoofDeck && currentElevM >= 4.85) return elev;
+        if (itLvl === 0 && onFloor2Deck && currentElevM >= 1.85 && currentElevM < 4.85) return elev;
+        if (currentElevM >= base - 0.5 && currentElevM <= topY + 0.6) {
+          const delta = Math.abs(elev - currentElevM);
+          if (delta < bestStairDelta) {
+            bestStairDelta = delta;
+            bestStairElev = elev;
+          }
+        }
+      } else if (elev > maxElev) {
+        maxElev = elev;
       }
-      if (elev > maxElev) maxElev = elev;
     } else if (it.kind === 'stairs') {
       const t = Math.max(0, Math.min(1, (ly + hh) / Math.max(1, it.h)));
-      const elev = base + t * 1.1;
-      if (elev > maxElev) maxElev = elev;
+      const botY = base + offset;
+      const topY = botY + STAIR_FLIGHT_RISE_M;
+      const elev = botY + t * STAIR_FLIGHT_RISE_M;
+      if (currentElevM !== undefined) {
+        // Allow stepping smoothly onto this flight when walking up from bottom OR down from top / upper slab
+        const reachable =
+          (currentElevM >= botY - 0.55 && currentElevM <= topY + 0.65) ||
+          (itLvl === 0 && Math.abs(topY - LEVEL_HEIGHT_M) < 0.2 && onFloor2Deck && currentElevM >= 1.85 && currentElevM < 4.85) ||
+          (itLvl === 1 && Math.abs(topY - LEVEL_HEIGHT_M * 2) < 0.2 && onRoofDeck && currentElevM >= 4.85);
+        if (reachable) {
+          const delta = Math.abs(elev - currentElevM);
+          if (delta < bestStairDelta) {
+            bestStairDelta = delta;
+            bestStairElev = elev;
+          }
+        }
+      } else if (targetLvl === null || itLvl === targetLvl) {
+        if (elev > maxElev) maxElev = elev;
+      }
     } else {
+      if (currentElevM !== undefined && Math.abs(currentElevM - base) > 1.2) continue;
       const t = Math.max(0, Math.min(1, (ly + hh) / Math.max(1, it.h)));
       const elev = base + t * 0.42;
       if (elev > maxElev) maxElev = elev;
     }
   }
 
+  if (bestStairElev !== null) return bestStairElev;
   return maxElev;
 }
 
@@ -622,7 +695,7 @@ export function resolveCollisions(
   x: number,
   y: number,
   radius = AVATAR_RADIUS,
-  floorLevel: 0 | 1 = 0,
+  floorLevel: StoryLevel = 0,
 ): { x: number; y: number } {
   let rx = x;
   let ry = y;
@@ -736,7 +809,7 @@ export function isPointWalkable(
   x: number,
   y: number,
   radius = AVATAR_RADIUS * 0.85,
-  floorLevel: 0 | 1 = 0,
+  floorLevel: StoryLevel = 0,
 ): boolean {
   const pad = radius + 8;
   if (

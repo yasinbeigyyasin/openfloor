@@ -3,12 +3,14 @@ import { studioMap } from '../../maps/studioMap';
 import { gardenMap } from '../../maps/gardenMap';
 import {
   computeAcousticLink,
+  elevationToStoryLevel,
   findZoneAt,
   getFloorElevation,
   isPointWalkable,
   LEVEL_HEIGHT_M,
   raycastWalls,
   resolveCollisions,
+  STAIR_FLIGHT_RISE_M,
 } from '../geometry';
 import { NavGrid } from '../pathfinding';
 import { FloorRenderer } from '../canvasRenderer';
@@ -27,6 +29,7 @@ import {
 } from '../../maps';
 import {
   applyWallPlaster,
+  BRICK_FACE_COLORS,
   buildAutoSeatsForFurniture,
   buildRoomElements,
   captureRoomResizeSnapshot,
@@ -48,6 +51,7 @@ import {
   snapCoord,
   snapOpeningToWall,
   snapPointToWallLines,
+  snapStairChain,
   snapToWallAnchor,
   snapToWallEndpoint,
   splitWallsForDoorway,
@@ -2382,5 +2386,209 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     }
     const restored = applyCustomMapPatch(parseMapFile(serializeMapFile(m))!.patch);
     expect(restored.furniture.map((f) => f.kind)).toEqual(m.furniture.map((f) => f.kind));
+  });
+
+  it('supports independent one-sided brick colors, single painted door wall cuts, 3-flight chained stairs to Floor 2, walkable Rooftop (+6m), pantry items & tufted chrome chair', () => {
+    // 1. Independent per-side brick color (`finish: 'brick'`) + non-merging across finishes + door cut preservation
+    expect(BRICK_FACE_COLORS.length).toBeGreaterThanOrEqual(8);
+    let coats = applyWallPlaster(undefined, {
+      side: 'front',
+      u1: 0,
+      u2: 1,
+      color: '#C9A462',
+      finish: 'brick',
+    });
+    coats = applyWallPlaster(coats, {
+      side: 'back',
+      u1: 0,
+      u2: 1,
+      color: '#8F3E32',
+      finish: 'brick',
+    });
+    expect(coats.length).toBe(2);
+    expect(coats.find((c) => c.side === 'front')).toMatchObject({ color: '#C9A462', finish: 'brick' });
+    expect(coats.find((c) => c.side === 'back')).toMatchObject({ color: '#8F3E32', finish: 'brick' });
+
+    // Adjacent same-color plaster next to brick must stay separate finishes
+    let mixed = applyWallPlaster(undefined, {
+      side: 'front',
+      u1: 0,
+      u2: 0.5,
+      color: '#E5DED2',
+      finish: 'brick',
+    });
+    mixed = applyWallPlaster(mixed, {
+      side: 'front',
+      u1: 0.5,
+      u2: 1,
+      color: '#E5DED2',
+      finish: 'plaster',
+    });
+    expect(mixed.length).toBe(2);
+
+    // 2. Cutting a two-tone brick wall with single_door / iron_door / iron_double_door leaves a clean walkable gap & keeps both faces' brick finishes
+    for (const doorKind of ['single_door', 'iron_door', 'iron_double_door'] as const) {
+      expect(isDoorKind(doorKind)).toBe(true);
+      const wall = {
+        id: 'w_two_tone',
+        x1: 100,
+        y1: 400,
+        x2: 600,
+        y2: 400,
+        thickness: 20,
+        material: 'brick' as const,
+        occlusionHz: 280,
+        attenuation: 0.1,
+        plasters: coats,
+      };
+      const wPx = doorKind === 'iron_double_door' ? 168 : 92;
+      const cut = splitWallsForDoorway([wall], {
+        id: `d_${doorKind}`,
+        kind: doorKind,
+        x: 350 - wPx / 2,
+        y: 390,
+        w: wPx,
+        h: 20,
+        rotation: 0,
+        color: '#2E5A88',
+        solid: false,
+      });
+      expect(cut.didCut).toBe(true);
+      expect(cut.walls.length).toBe(2);
+      expect(cut.walls[0].plasters?.find((p) => p.side === 'front')?.finish).toBe('brick');
+      expect(cut.walls[1].plasters?.find((p) => p.side === 'back')?.color).toBe('#8F3E32');
+    }
+
+    // 3. Chainable 3-flight back-to-back stone stairs climb 0 -> 1.0 -> 2.0 -> 3.0m straight to Floor 2!
+    expect(STAIR_FLIGHT_RISE_M).toBe(1.0);
+    const flight1 = {
+      id: 'st_1',
+      kind: 'stairs' as const,
+      x: 400,
+      y: 200,
+      w: 112,
+      h: 96,
+      rotation: 0,
+      solid: false,
+    };
+    // Place flight 2 slightly near flight 1's top edge (+Y = 296 -> center ~344)
+    const snap2 = snapStairChain([flight1], {
+      id: 'st_2',
+      kind: 'stairs',
+      x: 406,
+      y: 282,
+      w: 112,
+      h: 96,
+      rotation: 0,
+      solid: false,
+    });
+    expect(snap2.snapped).toBe(true);
+    expect(snap2.item.y).toBe(296); // flush 0px seam right after flight 1!
+    expect(snap2.item.baseElevM).toBeCloseTo(1.0, 2);
+    expect(snap2.flightNumber).toBe(2);
+
+    const snap3 = snapStairChain([flight1, snap2.item], {
+      id: 'st_3',
+      kind: 'stairs',
+      x: 395,
+      y: 380,
+      w: 112,
+      h: 96,
+      rotation: 0,
+      solid: false,
+    });
+    expect(snap3.snapped).toBe(true);
+    expect(snap3.item.y).toBe(392); // flush 0px seam right after flight 2!
+    expect(snap3.item.baseElevM).toBeCloseTo(2.0, 2);
+    expect(snap3.topElevM).toBeCloseTo(LEVEL_HEIGHT_M, 2);
+    expect(snap3.flightNumber).toBe(3);
+
+    // Smooth walking elevation up all 3 chained flights & stepping onto Floor 2 (+3.0m) + Rooftop (+6.0m)
+    const multi = cloneMap(studioMap);
+    multi.floors = [
+      { x: 0, y: 0, w: 1200, h: 1200, surface: 'stone', color: '#E3DCD0' },
+      { x: 350, y: 488, w: 400, h: 300, surface: 'terrazzo', color: '#F4F0E6', level: 1 },
+      { x: 350, y: 488, w: 400, h: 300, surface: 'stone', color: '#5C646D', level: 2 },
+    ];
+    multi.walls = [
+      {
+        id: 'w_f1',
+        x1: 500,
+        y1: 550,
+        x2: 500,
+        y2: 750,
+        thickness: 16,
+        material: 'solid',
+        occlusionHz: 520,
+        attenuation: 0.3,
+      },
+      {
+        id: 'w_roof',
+        x1: 620,
+        y1: 550,
+        x2: 620,
+        y2: 750,
+        thickness: 16,
+        material: 'brick',
+        occlusionHz: 280,
+        attenuation: 0.1,
+        level: 2,
+        plasters: coats,
+      },
+    ];
+    multi.furniture = [
+      flight1,
+      snap2.item,
+      snap3.item,
+      // Floor 2 -> Rooftop tall stairs (+3m -> +6m)
+      { id: 'st_roof', kind: 'tall_stairs', x: 660, y: 500, w: 120, h: 192, rotation: 0, solid: false, level: 1 },
+      { id: 'rt_deck', kind: 'rooftop_deck', x: 100, y: 800, w: 384, h: 288, solid: false, level: 2 },
+      { id: 'rt_tank', kind: 'water_tank', x: 140, y: 840, w: 72, h: 72, solid: true, level: 2 },
+      { id: 'rt_ac', kind: 'ac_unit', x: 240, y: 840, w: 78, h: 78, solid: true, level: 2 },
+      // Tufted chrome chair (image-2.png) & complete Pantry (آبدارخانه) suite
+      { id: 'ch_tuft', kind: 'tufted_chair', x: 160, y: 160, w: 54, h: 56, color: '#1E2023', solid: false },
+      { id: 'p_cnt', kind: 'kitchen_counter', x: 100, y: 300, w: 128, h: 54, solid: true },
+      { id: 'p_snk', kind: 'kitchen_sink', x: 230, y: 300, w: 120, h: 54, solid: true },
+      { id: 'p_frg', kind: 'fridge', x: 355, y: 300, w: 66, h: 64, solid: true },
+      { id: 'p_stv', kind: 'stove', x: 100, y: 380, w: 68, h: 56, solid: true },
+      { id: 'p_sam', kind: 'samovar', x: 180, y: 380, w: 80, h: 50, solid: true },
+      { id: 'p_mw', kind: 'microwave', x: 270, y: 380, w: 72, h: 48, solid: true },
+      { id: 'p_cof', kind: 'coffee_machine', x: 350, y: 380, w: 76, h: 48, solid: true },
+      { id: 'p_uc', kind: 'upper_cabinet', x: 100, y: 280, w: 128, h: 32, solid: false },
+      { id: 'p_dt', kind: 'dining_table', x: 180, y: 480, w: 112, h: 68, solid: true },
+    ];
+
+    expect(getFloorElevation(multi, 456, 248, 0.2)).toBeCloseTo(0.5, 1);
+    expect(getFloorElevation(multi, 456, 344, 1.2)).toBeCloseTo(1.5, 1);
+    expect(getFloorElevation(multi, 456, 440, 2.2)).toBeCloseTo(2.5, 1);
+    expect(getFloorElevation(multi, 456, 520, 2.95)).toBeCloseTo(3.0, 2);
+    // Floor 2 -> Rooftop climb
+    expect(getFloorElevation(multi, 720, 596, 4.2)).toBeCloseTo(4.5, 1);
+    expect(getFloorElevation(multi, 456, 520, 5.9)).toBeCloseTo(6.0, 2);
+    expect(getFloorElevation(multi, 250, 920, 5.8)).toBeCloseTo(6.0, 2); // rooftop_deck
+    expect(elevationToStoryLevel(0.2)).toBe(0);
+    expect(elevationToStoryLevel(3.0)).toBe(1);
+    expect(elevationToStoryLevel(6.0)).toBe(2);
+
+    // Rooftop collision isolation: Floor-1 wall at x=500 does not block on rooftop (level 2), while roof wall at x=620 does!
+    expect(isPointWalkable(multi, 500, 620, 14, 2)).toBe(true);
+    expect(isPointWalkable(multi, 620, 620, 14, 2)).toBe(false);
+    expect(isPointWalkable(multi, 620, 620, 14, 0)).toBe(true);
+
+    // Auto-seats for tufted_chair (1 centered) & pantry dining_table (2)
+    expect(buildAutoSeatsForFurniture(multi.furniture.find((f) => f.id === 'ch_tuft')!).length).toBe(1);
+    expect(buildAutoSeatsForFurniture(multi.furniture.find((f) => f.id === 'p_dt')!).length).toBe(2);
+    expect(FURNITURE_CATALOG.filter((p) => p.category === 'pantry').length).toBe(9);
+
+    // Full v2 `.openfloor.json` serialization round-trip preserves level: 2, finish: 'brick', baseElevM & all 13 new kinds!
+    const json = serializeMapFile(multi);
+    const parsed = parseMapFile(json);
+    expect(parsed).not.toBeNull();
+    const rt = applyCustomMapPatch(parsed!.patch);
+    expect(rt.floors[2].level).toBe(2);
+    expect(rt.walls.find((w) => w.id === 'w_roof')?.level).toBe(2);
+    expect(rt.walls.find((w) => w.id === 'w_roof')?.plasters?.[0].finish).toBe('brick');
+    expect(rt.furniture.find((f) => f.id === 'st_3')?.baseElevM).toBeCloseTo(2.0, 2);
+    expect(rt.furniture.map((f) => f.kind)).toEqual(multi.furniture.map((f) => f.kind));
   });
 });

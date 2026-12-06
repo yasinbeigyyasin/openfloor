@@ -1336,6 +1336,239 @@ function drawFurniture(ctx: CanvasRenderingContext2D, item: FurnitureItem) {
       break;
     }
 
+    case 'tufted_chair': {
+      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+      ctx.rotate(item.rotation ?? 0);
+      const cw = item.w * 0.7;
+      const ch = item.h * 0.68;
+      // Arched chrome side tubes + exposed rear pegs
+      ctx.strokeStyle = item.accent ?? '#DCE2E8';
+      ctx.lineWidth = 4;
+      for (const sx of [-cw / 2 - 3, cw / 2 + 3]) {
+        ctx.beginPath();
+        ctx.moveTo(sx, -ch / 2 - 6);
+        ctx.lineTo(sx, ch / 2 + 3);
+        ctx.stroke();
+        // Padded black leather armrest sleeve
+        ctx.fillStyle = item.color ?? '#1E2023';
+        roundRectPath(ctx, sx - 3.5, -ch * 0.34, 7, ch * 0.62, 3);
+        ctx.fill();
+      }
+      // Plush black leather seat + 3 vertical seam lines
+      ctx.fillStyle = item.color ?? '#1E2023';
+      roundRectPath(ctx, -cw / 2, -ch / 2, cw, ch, 7);
+      ctx.fill();
+      ctx.strokeStyle = '#4B5057';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.strokeStyle = '#0D0E10';
+      for (const f of [-0.25, 0, 0.25]) {
+        ctx.beginPath();
+        ctx.moveTo(f * cw, -ch / 2 + 2);
+        ctx.lineTo(f * cw, ch / 2 - 2);
+        ctx.stroke();
+      }
+      // Tall tufted backrest ridge with 3 chrome button dots
+      ctx.fillStyle = item.color ?? '#1E2023';
+      roundRectPath(ctx, -cw / 2, -ch / 2 - 6, cw, 9, 3);
+      ctx.fill();
+      ctx.fillStyle = '#E2E8EE';
+      for (const f of [-0.25, 0, 0.25]) {
+        ctx.beginPath();
+        ctx.arc(f * cw, -ch / 2 - 1.5, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
+    }
+
+    case 'rooftop_deck': {
+      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+      ctx.rotate(item.rotation ?? 0);
+      ctx.fillStyle = item.color ?? '#666E76';
+      ctx.fillRect(-item.w / 2, -item.h / 2, item.w, item.h);
+      // Isogam roll stripes
+      ctx.strokeStyle = 'rgba(30, 36, 42, 0.35)';
+      ctx.lineWidth = 1.5;
+      for (let sx = -item.w / 2 + 44; sx < item.w / 2; sx += 44) {
+        ctx.beginPath();
+        ctx.moveTo(sx, -item.h / 2 + 8);
+        ctx.lineTo(sx, item.h / 2 - 8);
+        ctx.stroke();
+      }
+      // Perimeter parapet wall border with bottom stair gap
+      ctx.strokeStyle = item.accent ?? '#D2CCC2';
+      ctx.lineWidth = 9;
+      const gap = Math.min(72, item.w * 0.4);
+      ctx.beginPath();
+      ctx.moveTo(-gap / 2, item.h / 2 - 4);
+      ctx.lineTo(-item.w / 2 + 4, item.h / 2 - 4);
+      ctx.lineTo(-item.w / 2 + 4, -item.h / 2 + 4);
+      ctx.lineTo(item.w / 2 - 4, -item.h / 2 + 4);
+      ctx.lineTo(item.w / 2 - 4, item.h / 2 - 4);
+      ctx.lineTo(gap / 2, item.h / 2 - 4);
+      ctx.stroke();
+      break;
+    }
+
+    case 'water_tank': {
+      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+      const r = Math.min(item.w, item.h) * 0.42;
+      ctx.fillStyle = item.color ?? '#DCE2E8';
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = item.accent ?? '#46525E';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.fillStyle = item.accent ?? '#46525E';
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.34, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+
+    case 'ac_unit': {
+      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+      ctx.rotate(item.rotation ?? 0);
+      const bw = item.w * 0.72;
+      const bh = item.h * 0.72;
+      ctx.fillStyle = item.color ?? '#E2E5E8';
+      roundRectPath(ctx, -bw / 2, -bh / 2, bw, bh, 5);
+      ctx.fill();
+      ctx.strokeStyle = item.accent ?? '#6A7A86';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      // Duct stub on +Y
+      ctx.fillStyle = '#B8C0C8';
+      ctx.fillRect(-bw * 0.25, bh / 2 - 1, bw * 0.5, 11);
+      ctx.strokeRect(-bw * 0.25, bh / 2 - 1, bw * 0.5, 11);
+      // Center top cap
+      ctx.fillStyle = item.accent ?? '#6A7A86';
+      ctx.beginPath();
+      ctx.arc(0, 0, 5, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+
+    case 'kitchen_counter':
+    case 'kitchen_sink':
+    case 'upper_cabinet': {
+      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+      ctx.rotate(item.rotation ?? 0);
+      ctx.fillStyle = item.kind === 'upper_cabinet' ? 'rgba(242, 237, 228, 0.78)' : (item.accent ?? '#524B44');
+      roundRectPath(ctx, -item.w / 2, -item.h / 2, item.w, item.h, 4);
+      ctx.fill();
+      ctx.strokeStyle = item.kind === 'upper_cabinet' ? '#8C7A68' : '#2C2824';
+      ctx.lineWidth = 2;
+      if (item.kind === 'upper_cabinet') ctx.setLineDash([5, 4]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (item.kind === 'kitchen_sink') {
+        ctx.fillStyle = '#C8D0D8';
+        roundRectPath(ctx, -item.w * 0.4, -item.h * 0.36, item.w * 0.8, item.h * 0.72, 4);
+        ctx.fill();
+        ctx.fillStyle = '#6E7780';
+        roundRectPath(ctx, -item.w * 0.34, -item.h * 0.28, item.w * 0.36, item.h * 0.56, 3);
+        ctx.fill();
+      } else if (item.kind === 'kitchen_counter') {
+        ctx.fillStyle = '#C89B6A';
+        ctx.fillRect(-item.w * 0.34, -item.h * 0.25, item.w * 0.24, item.h * 0.5);
+        ctx.fillStyle = '#FAF9F5';
+        ctx.beginPath();
+        ctx.arc(item.w * 0.25, 0, Math.min(item.w, item.h) * 0.22, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
+    }
+
+    case 'fridge': {
+      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+      ctx.rotate(item.rotation ?? 0);
+      ctx.fillStyle = item.color ?? '#D6DCE2';
+      roundRectPath(ctx, -item.w * 0.44, -item.h * 0.44, item.w * 0.88, item.h * 0.88, 6);
+      ctx.fill();
+      ctx.strokeStyle = '#4A525A';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.fillStyle = '#7DD3FC';
+      ctx.fillRect(-8, item.h * 0.36, 16, 4);
+      break;
+    }
+
+    case 'stove': {
+      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+      ctx.rotate(item.rotation ?? 0);
+      ctx.fillStyle = item.color ?? '#F0EEE9';
+      roundRectPath(ctx, -item.w * 0.44, -item.h * 0.44, item.w * 0.88, item.h * 0.88, 4);
+      ctx.fill();
+      ctx.strokeStyle = '#2A2E33';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fillStyle = '#24282D';
+      for (const bx of [-item.w * 0.2, item.w * 0.2]) {
+        for (const by of [-item.h * 0.18, item.h * 0.18]) {
+          ctx.beginPath();
+          ctx.arc(bx, by, 7, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      break;
+    }
+
+    case 'samovar':
+    case 'microwave':
+    case 'coffee_machine': {
+      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+      ctx.rotate(item.rotation ?? 0);
+      ctx.fillStyle = item.color ?? '#B8956A';
+      roundRectPath(ctx, -item.w * 0.46, -item.h * 0.44, item.w * 0.92, item.h * 0.88, 4);
+      ctx.fill();
+      ctx.strokeStyle = '#3B342C';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      if (item.kind === 'samovar') {
+        ctx.fillStyle = item.accent ?? '#D8B25C';
+        ctx.beginPath();
+        ctx.arc(-item.w * 0.18, 0, 11, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#FBF9F4';
+        ctx.beginPath();
+        ctx.arc(-item.w * 0.18, 0, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#CFD5DC';
+        ctx.fillRect(item.w * 0.04, -10, item.w * 0.32, 20);
+      } else if (item.kind === 'microwave') {
+        ctx.fillStyle = '#2B3036';
+        ctx.fillRect(-item.w * 0.36, -item.h * 0.28, item.w * 0.48, item.h * 0.56);
+        ctx.fillStyle = '#D4DBE2';
+        ctx.beginPath();
+        ctx.arc(item.w * 0.25, 0, 7.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = '#262B31';
+        ctx.fillRect(-item.w * 0.34, -item.h * 0.3, item.w * 0.46, item.h * 0.6);
+        ctx.fillStyle = '#FAF8F2';
+        ctx.beginPath();
+        ctx.arc(item.w * 0.26, 0, 6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
+    }
+
+    case 'dining_table': {
+      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+      ctx.rotate(item.rotation ?? 0);
+      ctx.fillStyle = item.color ?? '#C9A47A';
+      roundRectPath(ctx, -item.w / 2, -item.h / 2, item.w, item.h, 8);
+      ctx.fill();
+      ctx.strokeStyle = '#52402C';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fillStyle = '#EAE2D3';
+      ctx.fillRect(-item.w * 0.16, -item.h / 2 + 2, item.w * 0.32, item.h - 4);
+      break;
+    }
+
     case 'teacher_desk': {
       ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
       ctx.rotate(item.rotation ?? 0);
@@ -1505,6 +1738,14 @@ function drawFurniture(ctx: CanvasRenderingContext2D, item: FurnitureItem) {
       ctx.beginPath();
       ctx.moveTo(0, -item.h * 0.34);
       ctx.lineTo(0, item.h * 0.32);
+      if (item.kind === 'stairs' && typeof item.baseElevM === 'number' && item.baseElevM > 0.05) {
+        ctx.stroke();
+        ctx.fillStyle = '#0F766E';
+        ctx.font = 'bold 11px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(`+${item.baseElevM.toFixed(0)}→${(item.baseElevM + 1).toFixed(0)}m`, 0, 4);
+        ctx.beginPath();
+      }
       ctx.lineTo(-8, item.h * 0.2);
       ctx.moveTo(0, item.h * 0.32);
       ctx.lineTo(8, item.h * 0.2);
@@ -1827,6 +2068,18 @@ function drawWall(ctx: CanvasRenderingContext2D, rawW: WallSegment, join?: WallE
         ctx.moveTo(px1, py1);
         ctx.lineTo(px2, py2);
         ctx.stroke();
+        if (p.finish === 'brick') {
+          // Crisp dashed mortar joints so one-sided brick coats read immediately in 2D blueprint view
+          ctx.save();
+          ctx.strokeStyle = 'rgba(232, 224, 210, 0.62)';
+          ctx.lineWidth = Math.max(1.2, bandW * 0.48);
+          ctx.setLineDash([2, 8]);
+          ctx.beginPath();
+          ctx.moveTo(px1, py1);
+          ctx.lineTo(px2, py2);
+          ctx.stroke();
+          ctx.restore();
+        }
       }
     }
   }

@@ -35,8 +35,15 @@ import {
 import type { LightingMood, MapId } from '../../shared/protocol';
 import type { Locale, Translations } from '../i18n/translations';
 import type { SavedLocalWorld } from '../maps';
-import type { FurnitureKind, SeatPoint, WallMaterial } from '../maps/types';
+import type {
+  FurnitureKind,
+  SeatPoint,
+  StoryLevel,
+  WallFaceFinish,
+  WallMaterial,
+} from '../maps/types';
 import {
+  BRICK_FACE_COLORS,
   BUILDER_COLORS,
   DOOR_COLORS,
   FLOOR_PRESETS,
@@ -58,7 +65,7 @@ import {
 
 export interface BuilderConfig {
   tool: BuildTool;
-  buildLevel: 0 | 1;
+  buildLevel: StoryLevel;
   showUpperFloor: boolean;
   wallMaterial: WallMaterial;
   wallColor: string; // '' = auto preset color, or #rrggbb
@@ -67,6 +74,7 @@ export interface BuilderConfig {
   wallAngleSnap: boolean;
   wallChain: boolean;
   plasterMode: 'apply' | 'scrape';
+  plasterFinish: WallFaceFinish;
   plasterColor: string;
   plasterBand: PlasterBand;
   furnitureKind: FurnitureKind;
@@ -103,6 +111,7 @@ interface WorldBuilderPanelProps {
   selectedWallColor?: string;
   selectedWallHeightM?: number;
   selectedWallPlasterCount?: number;
+  selectedStairElevM?: number | null;
   canUndo: boolean;
   canRedo: boolean;
   savedWorlds: SavedLocalWorld[];
@@ -114,6 +123,7 @@ interface WorldBuilderPanelProps {
   onDeleteSelected: () => void;
   onDuplicateSelected: () => void;
   onResizeSelected: (dw: number, dh: number) => void;
+  onAdjustSelectedStairElev?: (deltaM: number) => void;
   onRecolorSelected: (color: string) => void;
   onChangeSelectedWallMaterial: (material: WallMaterial, framedWindow?: boolean) => void;
   onChangeSelectedWallHeight: (heightM: number) => void;
@@ -145,6 +155,7 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
   selectedWallColor,
   selectedWallHeightM,
   selectedWallPlasterCount = 0,
+  selectedStairElevM = null,
   canUndo,
   canRedo,
   savedWorlds,
@@ -156,6 +167,7 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
   onDeleteSelected,
   onDuplicateSelected,
   onResizeSelected,
+  onAdjustSelectedStairElev,
   onRecolorSelected,
   onChangeSelectedWallMaterial,
   onChangeSelectedWallHeight,
@@ -302,12 +314,12 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
         </div>
       </div>
 
-      {/* Active Floor Switcher (Floor 1 / Floor 2 +3m + Cutaway View Toggle) */}
+      {/* Active Floor Switcher (Floor 1 / Floor 2 +3m / Rooftop +6m + Cutaway View Toggle) */}
       <div className="flex items-center gap-1 border-b border-[var(--color-border)] bg-[#f4ede2]/75 px-2.5 py-1.5">
         <button
           type="button"
           onClick={() => onChangeConfig({ buildLevel: 0 })}
-          className={`flex-1 rounded-lg py-1 text-[10.5px] font-bold transition cursor-pointer ${
+          className={`flex-1 rounded-lg py-1 text-[10px] font-bold transition cursor-pointer ${
             config.buildLevel === 0
               ? 'bg-[var(--color-ink)] text-white shadow-xs'
               : 'bg-white/75 text-[var(--color-ink-muted)] hover:bg-white hover:text-[var(--color-ink)]'
@@ -318,7 +330,7 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
         <button
           type="button"
           onClick={() => onChangeConfig({ buildLevel: 1, showUpperFloor: true })}
-          className={`flex-1 rounded-lg py-1 text-[10.5px] font-bold transition cursor-pointer ${
+          className={`flex-1 rounded-lg py-1 text-[10px] font-bold transition cursor-pointer ${
             config.buildLevel === 1
               ? 'bg-[var(--color-accent)] text-white shadow-xs'
               : 'bg-white/75 text-[var(--color-ink-muted)] hover:bg-white hover:text-[var(--color-ink)]'
@@ -326,7 +338,18 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
         >
           {t.builder.floor2Btn}
         </button>
-        {config.buildLevel === 0 && (
+        <button
+          type="button"
+          onClick={() => onChangeConfig({ buildLevel: 2, showUpperFloor: true })}
+          className={`flex-1 rounded-lg py-1 text-[10px] font-bold transition cursor-pointer ${
+            config.buildLevel === 2
+              ? 'bg-sky-700 text-white shadow-xs'
+              : 'bg-white/75 text-[var(--color-ink-muted)] hover:bg-white hover:text-[var(--color-ink)]'
+          }`}
+        >
+          {locale === 'fa' ? 'پشت‌بام' : 'Rooftop'}
+        </button>
+        {config.buildLevel < 2 && (
           <button
             type="button"
             onClick={() => onChangeConfig({ showUpperFloor: !config.showUpperFloor })}
@@ -484,6 +507,31 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                     </button>
                   </div>
                 </div>
+                {selectedStairElevM !== null && onAdjustSelectedStairElev && (
+                  <div className="col-span-2 flex items-center justify-between rounded-lg border border-teal-200 bg-teal-50/85 px-2 py-1">
+                    <span className="text-[10.5px] font-bold text-teal-900">
+                      {locale === 'fa'
+                        ? `ارتفاع شروع پله: +${selectedStairElevM.toFixed(1)}→${(selectedStairElevM + 1).toFixed(1)}m`
+                        : `Stair height: +${selectedStairElevM.toFixed(1)}→${(selectedStairElevM + 1).toFixed(1)}m`}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onAdjustSelectedStairElev(-1)}
+                        className="rounded border border-teal-300 bg-white px-1.5 py-0.5 text-[10px] font-bold text-teal-900 hover:bg-teal-100 cursor-pointer"
+                      >
+                        -1m
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onAdjustSelectedStairElev(1)}
+                        className="rounded border border-teal-300 bg-white px-1.5 py-0.5 text-[10px] font-bold text-teal-900 hover:bg-teal-100 cursor-pointer"
+                      >
+                        +1m
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -611,6 +659,40 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                       />
                     ))}
                   </div>
+                </div>
+
+                {/* One-click jump to independent one-sided brick/plaster wall painting */}
+                <div className="grid grid-cols-2 gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeConfig({
+                        tool: 'plaster',
+                        plasterMode: 'apply',
+                        plasterFinish: 'brick',
+                        plasterColor: BRICK_FACE_COLORS[2].hex,
+                        plasterBand: 'full',
+                      })
+                    }
+                    className="rounded-lg border border-orange-300/80 bg-orange-50/90 px-2 py-1 text-[10px] font-bold text-orange-950 hover:bg-orange-100 cursor-pointer"
+                  >
+                    🧱 {locale === 'fa' ? 'رنگ آجر یک‌سمت' : '1-Side Brick'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeConfig({
+                        tool: 'plaster',
+                        plasterMode: 'apply',
+                        plasterFinish: 'plaster',
+                        plasterColor: PLASTER_COLORS[0].hex,
+                        plasterBand: 'full',
+                      })
+                    }
+                    className="rounded-lg border border-stone-300 bg-stone-50 px-2 py-1 text-[10px] font-bold text-stone-800 hover:bg-stone-100 cursor-pointer"
+                  >
+                    🖌️ {locale === 'fa' ? 'گچ‌کاری یک‌سمت' : '1-Side Plaster'}
+                  </button>
                 </div>
 
                 {selectedWallPlasterCount > 0 && onClearSelectedWallPlaster && (
@@ -1076,50 +1158,111 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
               </div>
             </div>
 
-            {/* Plaster color swatches + custom picker */}
+            {/* Surface finish toggle (Plaster vs One-Sided Independent Brick Color!) + color swatches */}
             {config.plasterMode === 'apply' && (
-              <div>
-                <div className="mb-1.5 flex items-center justify-between text-[10.5px] font-semibold text-[var(--color-ink-muted)]">
-                  <span>{t.builder.plasterColorLabel}</span>
-                  <span className="font-mono text-[10px] text-[var(--color-ink)]">
-                    {(
-                      PLASTER_COLORS.find(
-                        (c) => c.hex.toUpperCase() === config.plasterColor.toUpperCase(),
-                      )?.[locale === 'fa' ? 'nameFa' : 'nameEn'] ?? config.plasterColor
-                    )}
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {PLASTER_COLORS.map((preset) => {
-                    const active =
-                      preset.hex.toUpperCase() === config.plasterColor.toUpperCase();
-                    return (
-                      <button
-                        key={preset.hex}
-                        type="button"
-                        title={locale === 'fa' ? preset.nameFa : preset.nameEn}
-                        onClick={() => onChangeConfig({ plasterColor: preset.hex })}
-                        style={{ backgroundColor: preset.hex }}
-                        className={`h-6 w-6 rounded-full border shadow-xs transition cursor-pointer ${
-                          active
-                            ? 'scale-110 border-[var(--color-ink)] ring-2 ring-[var(--color-accent)]'
-                            : 'border-black/20 hover:scale-105'
-                        }`}
-                      />
-                    );
-                  })}
-                  <label
-                    title={t.builder.plasterColorLabel}
-                    className="relative flex h-6 w-6 items-center justify-center overflow-hidden rounded-full border border-dashed border-stone-400 bg-white text-[10px] font-bold text-stone-600 hover:border-stone-700 cursor-pointer"
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-1 rounded-xl bg-black/5 p-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeConfig({
+                        plasterFinish: 'plaster',
+                        ...(BRICK_FACE_COLORS.some(
+                          (c) => c.hex.toUpperCase() === config.plasterColor.toUpperCase(),
+                        )
+                          ? { plasterColor: PLASTER_COLORS[0].hex }
+                          : {}),
+                      })
+                    }
+                    className={`rounded-lg py-1.5 text-[10.5px] font-bold transition cursor-pointer ${
+                      config.plasterFinish !== 'brick'
+                        ? 'bg-white text-[var(--color-ink)] shadow-xs'
+                        : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
+                    }`}
                   >
-                    +
-                    <input
-                      type="color"
-                      value={config.plasterColor}
-                      onChange={(e) => onChangeConfig({ plasterColor: e.target.value })}
-                      className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                    />
-                  </label>
+                    🖌️ {locale === 'fa' ? 'گچ‌کاری' : 'Plaster'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeConfig({
+                        plasterFinish: 'brick',
+                        ...(PLASTER_COLORS.some(
+                          (c) => c.hex.toUpperCase() === config.plasterColor.toUpperCase(),
+                        )
+                          ? { plasterColor: BRICK_FACE_COLORS[2].hex }
+                          : {}),
+                      })
+                    }
+                    className={`rounded-lg py-1.5 text-[10.5px] font-bold transition cursor-pointer ${
+                      config.plasterFinish === 'brick'
+                        ? 'bg-amber-700 text-white shadow-xs'
+                        : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
+                    }`}
+                  >
+                    🧱 {locale === 'fa' ? 'آجر یک‌سمت' : 'Brick Face'}
+                  </button>
+                </div>
+
+                {config.plasterFinish === 'brick' && (
+                  <p className="rounded-lg bg-orange-50 px-2 py-1 text-[10px] leading-relaxed text-orange-950">
+                    {locale === 'fa'
+                      ? 'روی هر سمت دیوار که بکشید یا کلیک کنید فقط همان سمت دیوار با این رنگ آجر می‌شود! سمت دیگر رنگ خودش را نگه می‌دارد.'
+                      : 'Drag or click either wall face to color only that side with brick! The opposite face stays independent.'}
+                  </p>
+                )}
+
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between text-[10.5px] font-semibold text-[var(--color-ink-muted)]">
+                    <span>
+                      {config.plasterFinish === 'brick'
+                        ? locale === 'fa'
+                          ? 'رنگ آجر این سمت دیوار'
+                          : 'Wall-face brick color'
+                        : t.builder.plasterColorLabel}
+                    </span>
+                    <span className="font-mono text-[10px] text-[var(--color-ink)]">
+                      {(
+                        (config.plasterFinish === 'brick' ? BRICK_FACE_COLORS : PLASTER_COLORS).find(
+                          (c) => c.hex.toUpperCase() === config.plasterColor.toUpperCase(),
+                        )?.[locale === 'fa' ? 'nameFa' : 'nameEn'] ?? config.plasterColor
+                      )}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(config.plasterFinish === 'brick' ? BRICK_FACE_COLORS : PLASTER_COLORS).map(
+                      (preset) => {
+                        const active =
+                          preset.hex.toUpperCase() === config.plasterColor.toUpperCase();
+                        return (
+                          <button
+                            key={preset.hex}
+                            type="button"
+                            title={locale === 'fa' ? preset.nameFa : preset.nameEn}
+                            onClick={() => onChangeConfig({ plasterColor: preset.hex })}
+                            style={{ backgroundColor: preset.hex }}
+                            className={`h-6 w-6 rounded-full border shadow-xs transition cursor-pointer ${
+                              active
+                                ? 'scale-110 border-[var(--color-ink)] ring-2 ring-[var(--color-accent)]'
+                                : 'border-black/20 hover:scale-105'
+                            }`}
+                          />
+                        );
+                      },
+                    )}
+                    <label
+                      title={t.builder.plasterColorLabel}
+                      className="relative flex h-6 w-6 items-center justify-center overflow-hidden rounded-full border border-dashed border-stone-400 bg-white text-[10px] font-bold text-stone-600 hover:border-stone-700 cursor-pointer"
+                    >
+                      +
+                      <input
+                        type="color"
+                        value={config.plasterColor}
+                        onChange={(e) => onChangeConfig({ plasterColor: e.target.value })}
+                        className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                      />
+                    </label>
+                  </div>
                 </div>
               </div>
             )}
@@ -1170,13 +1313,14 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
         {/* FURNITURE tool */}
         {config.tool === 'furniture' && (
           <div className="space-y-2.5">
-            <div className="grid grid-cols-3 gap-1 rounded-xl bg-black/5 p-1">
+            <div className="grid grid-cols-4 gap-1 rounded-xl bg-black/5 p-1">
               {(
                 [
                   ['arch', t.builder.catArch],
                   ['school', t.builder.catSchool],
-                  ['tables', t.builder.catTables],
+                  ['pantry', t.builder.catPantry],
                   ['seating', t.builder.catSeating],
+                  ['tables', t.builder.catTables],
                   ['nature', t.builder.catNature],
                   ['decor', t.builder.catDecor],
                 ] as const

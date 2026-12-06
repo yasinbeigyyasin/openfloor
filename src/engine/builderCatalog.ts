@@ -5,13 +5,15 @@ import type {
   FurnitureKind,
   MapDefinition,
   MapZone,
+  StoryLevel,
+  WallFaceFinish,
   WallMaterial,
   WallPlasterPatch,
   WallPlasterSide,
   WallSegment,
   ZoneKind,
 } from '../maps/types';
-import { isCircularFurniture } from './geometry';
+import { isCircularFurniture, STAIR_FLIGHT_RISE_M } from './geometry';
 
 export type BuildTool =
   | 'select'
@@ -34,7 +36,7 @@ export type HitTarget =
   | { kind: 'zone'; id: string }
   | { kind: 'floor'; index: number };
 
-export type FurnitureCategory = 'arch' | 'school' | 'tables' | 'seating' | 'nature' | 'decor';
+export type FurnitureCategory = 'arch' | 'school' | 'tables' | 'seating' | 'pantry' | 'nature' | 'decor';
 
 export interface FurniturePreset {
   kind: FurnitureKind;
@@ -61,11 +63,14 @@ export const FURNITURE_CATALOG: FurniturePreset[] = [
   { kind: 'iron_double_door', nameFa: 'درِ آهنی دولنگه ورودی', nameEn: 'Double Iron Gate Door', category: 'arch', w: 168, h: 24, solid: false, defaultColor: '#2E5A88', defaultAccent: '#1E242B', icon: '🔩', autoCutWall: 'door' },
   { kind: 'double_door', nameFa: 'درِ دوتکه چوبی ورودی', nameEn: 'Double Wood Entrance', category: 'arch', w: 156, h: 22, solid: false, defaultColor: '#7A5434', defaultAccent: '#B8D4DF', icon: '🏛️', autoCutWall: 'door' },
   { kind: 'window_frame', nameFa: 'پنجره قاب‌دار (برش دیوار)', nameEn: 'Framed Window (Auto-Cut)', category: 'arch', w: 168, h: 16, solid: false, defaultColor: '#F3EFE7', defaultAccent: '#8BBAC7', icon: '🪟', autoCutWall: 'window' },
-  { kind: 'stairs', nameFa: 'پله سنگی نیم‌طبقه تند (1.1m)', nameEn: 'Steep Stone Half Stairs (1.1m)', category: 'arch', w: 112, h: 104, solid: false, defaultColor: '#C2BCB2', defaultAccent: '#343A40', icon: '🪜' },
-  { kind: 'tall_stairs', nameFa: 'پله سنگی طبقه دوم تند (3.0m)', nameEn: 'Steep Stone 2nd-Floor Stairs (3m)', category: 'arch', w: 120, h: 192, solid: false, defaultColor: '#BEB8AE', defaultAccent: '#2F353B', icon: '🏗️' },
+  { kind: 'stairs', nameFa: 'پله سنگی اتصالی (۳تایی→طبقه۲)', nameEn: 'Chainable Stone Stairs (1.0m · 3→F2)', category: 'arch', w: 112, h: 96, solid: false, defaultColor: '#C2BCB2', defaultAccent: '#343A40', icon: '🪜' },
+  { kind: 'tall_stairs', nameFa: 'پله سنگی یکسره (3.0m)', nameEn: 'Full-Story Stone Stairs (3.0m)', category: 'arch', w: 120, h: 192, solid: false, defaultColor: '#BEB8AE', defaultAccent: '#2F353B', icon: '🏗️' },
   { kind: 'step_stairs', nameFa: 'پله سنگی کوتاه ورودی', nameEn: 'Steep Stone Entry Steps', category: 'arch', w: 144, h: 48, solid: false, defaultColor: '#C5BFB5', defaultAccent: '#68635B', icon: '📶' },
-  { kind: 'platform', nameFa: 'سکوی بلند / پاگرد (1.1m)', nameEn: 'Raised Deck / Landing', category: 'arch', w: 224, h: 192, solid: false, defaultColor: '#E5DAC8', defaultAccent: '#8F7A62', icon: '🧱' },
+  { kind: 'platform', nameFa: 'پاگرد / سکوی اتصالی (1.0m)', nameEn: 'Landing / Raised Deck (1.0m)', category: 'arch', w: 160, h: 128, solid: false, defaultColor: '#CEC8BE', defaultAccent: '#7C7468', icon: '🧱' },
   { kind: 'roof_slab', nameFa: 'سقف و نورگیر کلاس', nameEn: 'Roof & Skylight Slab', category: 'arch', w: 320, h: 256, solid: false, defaultColor: '#E7E2D8', defaultAccent: '#474F58', icon: '🏠' },
+  { kind: 'rooftop_deck', nameFa: 'پشت‌بام آماده با جان‌پناه', nameEn: 'Walkable Rooftop Deck + Parapet', category: 'arch', w: 384, h: 288, solid: false, defaultColor: '#666E76', defaultAccent: '#C5BFB5', icon: '🌤️' },
+  { kind: 'water_tank', nameFa: 'منبع آب پشت‌بام', nameEn: 'Rooftop Water Tank', category: 'arch', w: 72, h: 72, solid: true, defaultColor: '#DCE2E8', defaultAccent: '#46525E', icon: '🛢️' },
+  { kind: 'ac_unit', nameFa: 'کولر آبی پشت‌بام', nameEn: 'Rooftop Evaporative Cooler', category: 'arch', w: 78, h: 78, solid: true, defaultColor: '#E2E5E8', defaultAccent: '#6A7A86', icon: '❄️' },
   { kind: 'canopy', nameFa: 'سایه‌بان حیاط / ورودی', nameEn: 'Yard Canopy / Pergola', category: 'arch', w: 256, h: 192, solid: false, defaultColor: '#D97757', defaultAccent: '#3C424A', icon: '🏕️' },
   { kind: 'pillar', nameFa: 'ستون معماری مدرسه', nameEn: 'School Column / Pillar', category: 'arch', w: 34, h: 34, solid: true, defaultColor: '#EAE4D8', defaultAccent: '#8C6C4D', icon: '🗿' },
   { kind: 'railing', nameFa: 'نرده و حفاظ / فنس حیاط', nameEn: 'Railing / Yard Fence', category: 'arch', w: 128, h: 14, solid: true, defaultColor: '#4E565F', defaultAccent: '#B68A5C', icon: '🚧' },
@@ -99,6 +104,18 @@ export const FURNITURE_CATALOG: FurniturePreset[] = [
   // Seating
   { kind: 'single_chair', nameFa: 'صندلی تک‌نفره کلاسی', nameEn: 'Single Class Chair', category: 'seating', w: 44, h: 44, solid: false, defaultColor: '#A97F56', defaultAccent: '#383E45', icon: '🪑', autoSeats: 1 },
   { kind: 'armchair', nameFa: 'صندلی تک‌نفره معلم / اداری', nameEn: 'Single Executive Chair', category: 'seating', w: 52, h: 52, solid: false, defaultColor: '#3B424A', defaultAccent: '#252A30', icon: '💺', autoSeats: 1 },
+  { kind: 'tufted_chair', nameFa: 'صندلی چرم لمسه پایه استیل', nameEn: 'Tufted Chrome Visitor Chair', category: 'seating', w: 54, h: 56, solid: false, defaultColor: '#1E2023', defaultAccent: '#DCE2E8', icon: '🪑', autoSeats: 1 },
+
+  // Pantry & Kitchenette (آبدارخانه)
+  { kind: 'kitchen_counter', nameFa: 'کابینت و کانتر آبدارخانه', nameEn: 'Pantry Counter & Cabinet', category: 'pantry', w: 128, h: 54, solid: true, defaultColor: '#ECE7DE', defaultAccent: '#524B44', icon: '🗄️' },
+  { kind: 'kitchen_sink', nameFa: 'کابینت سینک ظرفشویی استیل', nameEn: 'Stainless Kitchen Sink', category: 'pantry', w: 120, h: 54, solid: true, defaultColor: '#ECE7DE', defaultAccent: '#C8D0D8', icon: '🚰' },
+  { kind: 'fridge', nameFa: 'یخچال و فریزر آبدارخانه', nameEn: 'Refrigerator / Freezer', category: 'pantry', w: 66, h: 64, solid: true, defaultColor: '#D6DCE2', defaultAccent: '#4A525A', icon: '🧊' },
+  { kind: 'stove', nameFa: 'اجاق گاز ۴ شعله', nameEn: '4-Burner Gas Stove', category: 'pantry', w: 68, h: 56, solid: true, defaultColor: '#F0EEE9', defaultAccent: '#2A2E33', icon: '🔥' },
+  { kind: 'samovar', nameFa: 'میز سماور و قوری چای', nameEn: 'Samovar & Tea Station', category: 'pantry', w: 80, h: 50, solid: true, defaultColor: '#B8956A', defaultAccent: '#D8B25C', icon: '🫖' },
+  { kind: 'microwave', nameFa: 'میز مایکروویو و کتری برقی', nameEn: 'Microwave & Kettle Cart', category: 'pantry', w: 72, h: 48, solid: true, defaultColor: '#E5DFD3', defaultAccent: '#2F343A', icon: '📻' },
+  { kind: 'coffee_machine', nameFa: 'دستگاه اسپرسوساز و فنجان', nameEn: 'Coffee & Espresso Station', category: 'pantry', w: 76, h: 48, solid: true, defaultColor: '#7C5A3C', defaultAccent: '#2B3036', icon: '☕' },
+  { kind: 'upper_cabinet', nameFa: 'کابینت دیواری بالا', nameEn: 'Wall Upper Cabinet', category: 'pantry', w: 128, h: 32, solid: false, defaultColor: '#F2EDE4', defaultAccent: '#8C7A68', icon: '📦' },
+  { kind: 'dining_table', nameFa: 'میز غذاخوری آبدارخانه + ۲ صندلی', nameEn: 'Pantry Dining Table + 2 Seats', category: 'pantry', w: 112, h: 68, solid: true, defaultColor: '#C9A47A', defaultAccent: '#3B424A', icon: '🍽️', autoSeats: 2 },
   { kind: 'sofa', nameFa: 'مبل دو نفره', nameEn: 'Lounge Sofa', category: 'seating', w: 136, h: 54, solid: true, defaultColor: '#D97757', defaultAccent: '#B35B3E', icon: '🛋️' },
   { kind: 'bench', nameFa: 'نیمکت چوبی', nameEn: 'Wood Bench', category: 'seating', w: 118, h: 34, solid: true, defaultColor: '#A67C52', icon: '🪑' },
   { kind: 'pouf', nameFa: 'پاف نشیمن', nameEn: 'Floor Pouf', category: 'seating', w: 42, h: 42, solid: false, defaultColor: '#C48B3F', icon: '🟠' },
@@ -207,6 +224,8 @@ export const FLOOR_PRESETS: FloorPreset[] = [
   { surface: 'grass', nameFa: 'چمن حیاط', nameEn: 'School Lawn', color: '#DCE5CC', accentColor: '#C9D6B2' },
   { surface: 'water', nameFa: 'حوض آب', nameEn: 'Pool Water', color: '#6FB4B9', accentColor: '#98D2D6' },
   { surface: 'stage_wood', nameFa: 'سکوی پای تخته', nameEn: 'Stage Deck', color: '#D5A97E', accentColor: '#BA8B5D' },
+  { surface: 'stone', nameFa: 'ایزوگام پشت‌بام', nameEn: 'Rooftop Isogam', color: '#5C646D', accentColor: '#485058' },
+  { surface: 'terrazzo', nameFa: 'موزاییک پشت‌بام', nameEn: 'Rooftop Mosaic', color: '#CCC6BC', accentColor: '#B5AEA2' },
 ];
 
 export const ZONE_STYLE_PRESETS: Record<
@@ -292,7 +311,7 @@ export function buildAutoSeatsForFurniture(
     facing: localFacing + rot,
     color,
     style,
-    ...(item.level === 1 ? { level: 1 as const } : {}),
+    ...(item.level === 1 || item.level === 2 ? { level: item.level } : {}),
   });
 
   if (item.kind === 'school_desk') {
@@ -322,6 +341,16 @@ export function buildAutoSeatsForFurniture(
   }
   if (item.kind === 'armchair') {
     return [place(0, 0, Math.PI / 2, 'office', item.color ?? '#3B424A')];
+  }
+  if (item.kind === 'tufted_chair') {
+    return [place(0, 0, Math.PI / 2, 'office', item.color ?? '#1E2023')];
+  }
+  if (item.kind === 'dining_table') {
+    const sx = item.w / 2 + 24;
+    return [
+      place(-sx, 0, 0, 'wood', '#3B424A'),
+      place(sx, 0, Math.PI, 'wood', '#3B424A'),
+    ];
   }
   if (item.kind === 'lab_table') {
     const sy = item.h / 2 + 24;
@@ -375,7 +404,13 @@ function isPointInFurniture(f: FurnitureItem, wx: number, wy: number): boolean {
   return Math.abs(lx) <= f.w / 2 + 8 && Math.abs(ly) <= f.h / 2 + 8;
 }
 
-const LOW_PRIORITY_FURNITURE = new Set<FurnitureKind>(['rug', 'platform', 'roof_slab', 'canopy']);
+const LOW_PRIORITY_FURNITURE = new Set<FurnitureKind>([
+  'rug',
+  'platform',
+  'roof_slab',
+  'rooftop_deck',
+  'canopy',
+]);
 
 /** Curated architectural wall colors for classrooms, corridors & exterior facades */
 export const WALL_COLORS: string[] = [
@@ -415,13 +450,20 @@ export function hitTestMapElement(
   wx: number,
   wy: number,
   filter: EraseFilter = 'all',
-  preferredLevel?: 0 | 1,
+  preferredLevel?: StoryLevel,
 ): HitTarget | null {
-  const passLevels: Array<0 | 1 | undefined> =
-    preferredLevel === undefined ? [undefined] : [preferredLevel, preferredLevel === 1 ? 0 : 1];
+  const passLevels: Array<StoryLevel | undefined> =
+    preferredLevel === undefined
+      ? [undefined]
+      : preferredLevel === 2
+        ? [2, 1, 0]
+        : preferredLevel === 1
+          ? [1, 2, 0]
+          : [0, 1, 2];
 
   for (const lvl of passLevels) {
-    const matchLvl = (v?: 0 | 1) => lvl === undefined || (v === 1 ? 1 : 0) === lvl;
+    const matchLvl = (v?: StoryLevel) =>
+      lvl === undefined || (v === 2 ? 2 : v === 1 ? 1 : 0) === lvl;
 
     // 1. Non-rug, non-platform, non-roof furniture (reverse order = newest on top)
     if (filter === 'all' || filter === 'furniture') {
@@ -536,7 +578,7 @@ export function snapToWallEndpoint(
   x: number,
   y: number,
   radius = 22,
-  level: 0 | 1 = 0,
+  level: StoryLevel = 0,
 ): { x: number; y: number; snapped: boolean } {
   let bestX = x;
   let bestY = y;
@@ -573,7 +615,7 @@ export function snapToWallAnchor(
   y: number,
   endpointRadius = 28,
   segmentRadius = 20,
-  level: 0 | 1 = 0,
+  level: StoryLevel = 0,
 ): { x: number; y: number; snapped: boolean; kind: 'none' | 'endpoint' | 'segment' } {
   const ep = snapToWallEndpoint(walls, x, y, endpointRadius, level);
   if (ep.snapped) return { x: ep.x, y: ep.y, snapped: true, kind: 'endpoint' };
@@ -626,7 +668,7 @@ export interface WallEndJoin {
 export interface AngledCornerPost {
   x: number;
   y: number;
-  level: 0 | 1;
+  level: StoryLevel;
   thicknessPx: number;
   heightM: number;
   material: WallMaterial;
@@ -737,7 +779,7 @@ export function computeWallCornerJoins(walls: WallSegment[]): {
   for (let i = 0; i < n; i++) {
     if (lens[i] < 4) continue;
     const wi = walls[i];
-    const lvlI = wi.level === 1 ? 1 : 0;
+    const lvlI = wi.level === 2 ? 2 : wi.level === 1 ? 1 : 0;
     for (let eI = 0; eI < 2; eI++) {
       const px = eI === 0 ? wi.x1 : wi.x2;
       const py = eI === 0 ? wi.y1 : wi.y2;
@@ -746,7 +788,7 @@ export function computeWallCornerJoins(walls: WallSegment[]): {
       for (let j = 0; j < n; j++) {
         if (j === i || lens[j] < 4) continue;
         const wj = walls[j];
-        if ((wj.level === 1 ? 1 : 0) !== lvlI) continue;
+        if ((wj.level === 2 ? 2 : wj.level === 1 ? 1 : 0) !== lvlI) continue;
         const cross = Math.abs(uxs[i] * uys[j] - uys[i] * uxs[j]);
         if (cross >= 0.14) continue;
         for (let eJ = 0; eJ < 2; eJ++) {
@@ -773,7 +815,7 @@ export function computeWallCornerJoins(walls: WallSegment[]): {
 
   const angledPosts: AngledCornerPost[] = [];
   const registerAngledPost = (x: number, y: number, w: WallSegment) => {
-    const lvl: 0 | 1 = w.level === 1 ? 1 : 0;
+    const lvl: StoryLevel = w.level === 2 ? 2 : w.level === 1 ? 1 : 0;
     const h = defaultWallHeightM(w);
     const existing = angledPosts.find(
       (p) => p.level === lvl && Math.hypot(p.x - x, p.y - y) <= END_TOL + 2,
@@ -810,7 +852,7 @@ export function computeWallCornerJoins(walls: WallSegment[]): {
     const li = lens[i];
     if (li < 4) continue;
     const wi = walls[i];
-    const lvlI = wi.level === 1 ? 1 : 0;
+    const lvlI = wi.level === 2 ? 2 : wi.level === 1 ? 1 : 0;
     const jRec = joins[i];
 
     for (let eI = 0; eI < 2; eI++) {
@@ -839,7 +881,7 @@ export function computeWallCornerJoins(walls: WallSegment[]): {
       for (let j = 0; j < n; j++) {
         if (j === i || lens[j] < 4) continue;
         const wj = walls[j];
-        if ((wj.level === 1 ? 1 : 0) !== lvlI) continue;
+        if ((wj.level === 2 ? 2 : wj.level === 1 ? 1 : 0) !== lvlI) continue;
         const dot = Math.abs(uxs[i] * uxs[j] + uys[i] * uys[j]);
         const cross = Math.abs(uxs[i] * uys[j] - uys[i] * uxs[j]);
         if (cross < 0.14) continue; // parallel / collinear already handled
@@ -1036,6 +1078,213 @@ export function snapOpeningToWall(
   };
 }
 
+export interface StairChainSnapResult {
+  item: FurnitureItem;
+  snapped: boolean;
+  /** 1-based flight index when chained (e.g. 2 for 1→2m, 3 for 2→3m reaching Floor 2) */
+  flightNumber?: number;
+  /** Resulting top elevation (meters above this item's story base) */
+  topElevM?: number;
+}
+
+function normAngleDiff(a: number, b: number): number {
+  let d = ((a - b) % (Math.PI * 2) + Math.PI * 3) % (Math.PI * 2) - Math.PI;
+  return Math.abs(d);
+}
+
+/**
+ * Auto-snaps modular stone `stairs` (1.0m rise each) and landing `platform`s into seamless
+ * back-to-back or L-turn vertical staircases so 3 chained stone flights climb `0 → 1 → 2 → 3.0m`
+ * right onto Floor 2 (or `3 → 4 → 5 → 6.0m` onto the Rooftop!).
+ */
+export function snapStairChain(
+  furniture: FurnitureItem[],
+  item: FurnitureItem,
+  maxDistPx = 92,
+): StairChainSnapResult {
+  if (item.kind !== 'stairs' && item.kind !== 'platform') {
+    return { item, snapped: false };
+  }
+  const itLvl: StoryLevel = item.level === 2 ? 2 : item.level === 1 ? 1 : 0;
+  const cx = item.x + item.w / 2;
+  const cy = item.y + item.h / 2;
+  const candRot = item.rotation ?? 0;
+
+  let bestScore = maxDistPx;
+  let best: { x: number; y: number; rotation: number; baseElevM: number } | null = null;
+
+  if (item.kind === 'stairs') {
+    for (let i = 0; i < furniture.length; i++) {
+      const prev = furniture[i];
+      if (prev.id === item.id) continue;
+      const pLvl: StoryLevel = prev.level === 2 ? 2 : prev.level === 1 ? 1 : 0;
+      if (pLvl !== itLvl) continue;
+
+      if (prev.kind === 'stairs') {
+        const pRot = prev.rotation ?? 0;
+        const pfx = -Math.sin(pRot);
+        const pfy = Math.cos(pRot);
+        const pcx = prev.x + prev.w / 2;
+        const pcy = prev.y + prev.h / 2;
+        const topX = pcx + pfx * (prev.h / 2);
+        const topY = pcy + pfy * (prev.h / 2);
+        const botX = pcx - pfx * (prev.h / 2);
+        const botY = pcy - pfy * (prev.h / 2);
+        const prevBase = typeof prev.baseElevM === 'number' ? prev.baseElevM : 0;
+        const nextBase = Math.min(5, Number((prevBase + STAIR_FLIGHT_RISE_M).toFixed(2)));
+        const angDiff = normAngleDiff(candRot, pRot);
+
+        // 1. Continue UP straight back-to-back off `prev` top step
+        const straightCx = topX + pfx * (item.h / 2);
+        const straightCy = topY + pfy * (item.h / 2);
+        const dStraight = Math.hypot(cx - straightCx, cy - straightCy);
+        const dTop = Math.hypot(cx - topX, cy - topY);
+        const isLTurn = angDiff > 0.95 && angDiff < 2.2;
+
+        if (!isLTurn && Math.min(dStraight, dTop + 14) < bestScore) {
+          // Ensure candidate isn't hovering behind the bottom entry step
+          const alongPrev = (cx - pcx) * pfx + (cy - pcy) * pfy;
+          if (alongPrev > prev.h * 0.15) {
+            bestScore = Math.min(dStraight, dTop + 14);
+            best = {
+              x: Math.round(straightCx - item.w / 2),
+              y: Math.round(straightCy - item.h / 2),
+              rotation: pRot,
+              baseElevM: nextBase,
+            };
+          }
+        } else if (isLTurn) {
+          // 2. Continue UP with 90° L-turn right off `prev` top landing edge
+          const cfx = -Math.sin(candRot);
+          const cfy = Math.cos(candRot);
+          const turnCx = topX + pfx * (item.w / 2) + cfx * (item.h / 2);
+          const turnCy = topY + pfy * (item.w / 2) + cfy * (item.h / 2);
+          const dTurn = Math.hypot(cx - turnCx, cy - turnCy);
+          if (dTurn < bestScore) {
+            bestScore = dTurn;
+            best = {
+              x: Math.round(turnCx - item.w / 2),
+              y: Math.round(turnCy - item.h / 2),
+              rotation: candRot,
+              baseElevM: nextBase,
+            };
+          }
+        }
+
+        // 3. Prepend DOWN before an already-elevated flight's bottom step
+        if (prevBase >= STAIR_FLIGHT_RISE_M - 0.01 && !isLTurn) {
+          const belowCx = botX - pfx * (item.h / 2);
+          const belowCy = botY - pfy * (item.h / 2);
+          const dBelow = Math.hypot(cx - belowCx, cy - belowCy);
+          if (dBelow < bestScore) {
+            bestScore = dBelow;
+            best = {
+              x: Math.round(belowCx - item.w / 2),
+              y: Math.round(belowCy - item.h / 2),
+              rotation: pRot,
+              baseElevM: Math.max(0, Number((prevBase - STAIR_FLIGHT_RISE_M).toFixed(2))),
+            };
+          }
+        }
+      } else if (prev.kind === 'platform') {
+        // 4. Continue UP departing outward from any edge of a landing platform
+        const pRot = prev.rotation ?? 0;
+        const pCos = Math.cos(pRot);
+        const pSin = Math.sin(pRot);
+        const pcx = prev.x + prev.w / 2;
+        const pcy = prev.y + prev.h / 2;
+        const platTop = Math.min(
+          5,
+          Number(((typeof prev.baseElevM === 'number' ? prev.baseElevM : 0) + STAIR_FLIGHT_RISE_M).toFixed(2)),
+        );
+        const cfx = -Math.sin(candRot);
+        const cfy = Math.cos(candRot);
+        const botX = cx - cfx * (item.h / 2);
+        const botY = cy - cfy * (item.h / 2);
+        // Transform candidate's bottom entry point into platform local coords
+        const dx = botX - pcx;
+        const dy = botY - pcy;
+        const lx = dx * pCos + dy * pSin;
+        const ly = -dx * pSin + dy * pCos;
+        const hw = prev.w / 2;
+        const hh = prev.h / 2;
+        // Local climbing forward direction
+        const lfx = cfx * pCos + cfy * pSin;
+        const lfy = -cfx * pSin + cfy * pCos;
+        const edges = [
+          { nx: 0, ny: 1, dist: Math.abs(ly - hh), along: Math.abs(lx) <= hw + 18, snapLx: Math.max(-hw + item.w / 2, Math.min(hw - item.w / 2, lx)), snapLy: hh },
+          { nx: 0, ny: -1, dist: Math.abs(ly + hh), along: Math.abs(lx) <= hw + 18, snapLx: Math.max(-hw + item.w / 2, Math.min(hw - item.w / 2, lx)), snapLy: -hh },
+          { nx: 1, ny: 0, dist: Math.abs(lx - hw), along: Math.abs(ly) <= hh + 18, snapLx: hw, snapLy: Math.max(-hh + item.w / 2, Math.min(hh - item.w / 2, ly)) },
+          { nx: -1, ny: 0, dist: Math.abs(lx + hw), along: Math.abs(ly) <= hh + 18, snapLx: -hw, snapLy: Math.max(-hh + item.w / 2, Math.min(hh - item.w / 2, ly)) },
+        ];
+        for (const e of edges) {
+          if (!e.along || e.dist > 44) continue;
+          // Must climb OUTWARD away from platform edge (dot > 0.7)
+          if (lfx * e.nx + lfy * e.ny < 0.7) continue;
+          const worldEdgeX = pcx + e.snapLx * pCos - e.snapLy * pSin;
+          const worldEdgeY = pcy + e.snapLx * pSin + e.snapLy * pCos;
+          const sCx = worldEdgeX + cfx * (item.h / 2);
+          const sCy = worldEdgeY + cfy * (item.h / 2);
+          const score = e.dist + 18;
+          if (score < bestScore) {
+            bestScore = score;
+            best = {
+              x: Math.round(sCx - item.w / 2),
+              y: Math.round(sCy - item.h / 2),
+              rotation: candRot,
+              baseElevM: platTop,
+            };
+          }
+        }
+      }
+    }
+  } else {
+    // `platform` landing snapping flush onto the top edge of an existing `stairs` flight
+    for (let i = 0; i < furniture.length; i++) {
+      const prev = furniture[i];
+      if (prev.id === item.id || prev.kind !== 'stairs') continue;
+      const pLvl: StoryLevel = prev.level === 2 ? 2 : prev.level === 1 ? 1 : 0;
+      if (pLvl !== itLvl) continue;
+      const pRot = prev.rotation ?? 0;
+      const pfx = -Math.sin(pRot);
+      const pfy = Math.cos(pRot);
+      const pcx = prev.x + prev.w / 2;
+      const pcy = prev.y + prev.h / 2;
+      const topX = pcx + pfx * (prev.h / 2);
+      const topY = pcy + pfy * (prev.h / 2);
+      const prevBase = typeof prev.baseElevM === 'number' ? prev.baseElevM : 0;
+      const idealCx = topX + pfx * (item.h / 2);
+      const idealCy = topY + pfy * (item.h / 2);
+      const d = Math.hypot(cx - idealCx, cy - idealCy);
+      if (d < bestScore) {
+        bestScore = d;
+        best = {
+          x: Math.round(idealCx - item.w / 2),
+          y: Math.round(idealCy - item.h / 2),
+          rotation: pRot,
+          baseElevM: prevBase,
+        };
+      }
+    }
+  }
+
+  if (!best) return { item, snapped: false };
+  const topElevM = Number((best.baseElevM + STAIR_FLIGHT_RISE_M).toFixed(2));
+  const flightNumber = Math.round(topElevM / STAIR_FLIGHT_RISE_M);
+  return {
+    item: {
+      ...item,
+      x: best.x,
+      y: best.y,
+      rotation: best.rotation,
+      ...(best.baseElevM > 0.001 ? { baseElevM: best.baseElevM } : { baseElevM: undefined }),
+    },
+    snapped: true,
+    flightNumber,
+    topElevM,
+  };
+}
+
 export interface BuildRoomParams {
   x: number;
   y: number;
@@ -1044,7 +1293,7 @@ export interface BuildRoomParams {
   wallMaterial: WallMaterial;
   wallColor?: string;
   wallHeightM?: number;
-  level?: 0 | 1;
+  level?: StoryLevel;
   floorPresetIdx: number;
   doorSide: DoorSide;
   withDoorFrame: boolean;
@@ -1066,7 +1315,8 @@ export function buildRoomElements(params: BuildRoomParams): {
   const { x, y, w, h, wallMaterial, doorSide, withDoorFrame, withWindows, withPrivateZone } = params;
   const wp = WALL_PRESETS.find((p) => p.material === wallMaterial) ?? WALL_PRESETS[0];
   const fp = FLOOR_PRESETS[params.floorPresetIdx] ?? FLOOR_PRESETS[0];
-  const lvl = params.level === 1 ? (1 as const) : undefined;
+  const lvl: StoryLevel | undefined =
+    params.level === 2 ? 2 : params.level === 1 ? 1 : undefined;
   const customColor = params.wallColor;
   const customHeight = params.wallHeightM;
 
@@ -1216,6 +1466,19 @@ export interface WallPlasterColorPreset {
   nameEn: string;
 }
 
+export const BRICK_FACE_COLORS: WallPlasterColorPreset[] = [
+  { hex: '#B46248', nameFa: 'آجر قرمز کلاسیک', nameEn: 'Classic Terracotta' },
+  { hex: '#8F3E32', nameFa: 'آجر قهوه‌ای سرخ', nameEn: 'Deep Rust Brick' },
+  { hex: '#C9A462', nameFa: 'آجر زرد اصفهانی', nameEn: 'Yellow Ochre Brick' },
+  { hex: '#D8C398', nameFa: 'آجر بهمنی کرم', nameEn: 'Cream Sand Brick' },
+  { hex: '#E5DED2', nameFa: 'آجر سفید نما', nameEn: 'Whitewashed Brick' },
+  { hex: '#C87B5A', nameFa: 'آجر گلبهی گرم', nameEn: 'Warm Salmon Brick' },
+  { hex: '#6E4E3D', nameFa: 'آجر شکلاتی تیره', nameEn: 'Dark Espresso Brick' },
+  { hex: '#8A867E', nameFa: 'آجر طوسی سنگی', nameEn: 'Stone Gray Brick' },
+  { hex: '#44484E', nameFa: 'آجر دودی / لافت', nameEn: 'Charcoal Loft Brick' },
+  { hex: '#6F3138', nameFa: 'آجر زرشکی سنتی', nameEn: 'Aged Burgundy Brick' },
+];
+
 export const PLASTER_COLORS: WallPlasterColorPreset[] = [
   { hex: '#F4EFE6', nameFa: 'گچ سفید گرم', nameEn: 'Warm White' },
   { hex: '#FAF8F4', nameFa: 'سفید صدفی', nameEn: 'Pure Gypsum' },
@@ -1289,12 +1552,14 @@ function normalizePlasterRect(p: WallPlasterPatch): WallPlasterPatch {
   const v1 = Number(Math.max(0, Math.min(1, Math.min(rv1, rv2))).toFixed(4));
   const v2 = Number(Math.max(0, Math.min(1, Math.max(rv1, rv2))).toFixed(4));
   const color = /^#[0-9a-fA-F]{6}$/.test(p.color.trim()) ? p.color.trim().toUpperCase() : '#F4EFE6';
+  const finish: WallFaceFinish | undefined = p.finish === 'brick' ? 'brick' : undefined;
   return {
     side: p.side === 'back' ? 'back' : 'front',
     u1,
     u2,
     ...(v1 > 0.001 || v2 < 0.999 ? { v1, v2 } : {}),
     color,
+    ...(finish ? { finish } : {}),
   };
 }
 
@@ -1318,7 +1583,17 @@ function subtractPlasterRect(
   const out: WallPlasterPatch[] = [];
   const push = (u1: number, u2: number, v1: number, v2: number) => {
     if (u2 - u1 >= MIN_PLASTER_DU && v2 - v1 >= MIN_PLASTER_DV) {
-      out.push(normalizePlasterRect({ side: a.side, u1, u2, v1, v2, color: a.color }));
+      out.push(
+        normalizePlasterRect({
+          side: a.side,
+          u1,
+          u2,
+          v1,
+          v2,
+          color: a.color,
+          finish: a.finish,
+        }),
+      );
     }
   };
   // Left & right full-height strips
@@ -1330,7 +1605,7 @@ function subtractPlasterRect(
   return out;
 }
 
-/** Greedily merges touching/adjacent same-side, same-color plaster rectangles sharing an exact edge. */
+/** Greedily merges touching/adjacent same-side, same-color, same-finish coat rectangles sharing an exact edge. */
 function mergeAdjacentPlasters(list: WallPlasterPatch[]): WallPlasterPatch[] {
   const arr = list.map(normalizePlasterRect);
   let changed = true;
@@ -1340,9 +1615,17 @@ function mergeAdjacentPlasters(list: WallPlasterPatch[]): WallPlasterPatch[] {
       const a = arr[i];
       const av1 = a.v1 ?? 0;
       const av2 = a.v2 ?? 1;
+      const aFin = a.finish === 'brick' ? 'brick' : 'plaster';
       for (let j = i + 1; j < arr.length; j++) {
         const b = arr[j];
-        if (a.side !== b.side || a.color.toUpperCase() !== b.color.toUpperCase()) continue;
+        const bFin = b.finish === 'brick' ? 'brick' : 'plaster';
+        if (
+          a.side !== b.side ||
+          aFin !== bFin ||
+          a.color.toUpperCase() !== b.color.toUpperCase()
+        ) {
+          continue;
+        }
         const bv1 = b.v1 ?? 0;
         const bv2 = b.v2 ?? 1;
         // Horizontal merge (matching vertical span)
@@ -1359,6 +1642,7 @@ function mergeAdjacentPlasters(list: WallPlasterPatch[]): WallPlasterPatch[] {
             v1: Math.min(av1, bv1),
             v2: Math.max(av2, bv2),
             color: a.color,
+            finish: a.finish,
           });
           arr.splice(j, 1);
           changed = true;
@@ -1378,6 +1662,7 @@ function mergeAdjacentPlasters(list: WallPlasterPatch[]): WallPlasterPatch[] {
             v1: Math.min(av1, bv1),
             v2: Math.max(av2, bv2),
             color: a.color,
+            finish: a.finish,
           });
           arr.splice(j, 1);
           changed = true;
@@ -1466,6 +1751,7 @@ export function remapPlastersForSubSegment(
         v1: p.v1,
         v2: p.v2,
         color: p.color,
+        finish: p.finish,
       }),
     );
   }
@@ -1509,7 +1795,7 @@ export function pickWallFace2D(
   joins: WallEndJoin[],
   mx: number,
   my: number,
-  level: 0 | 1,
+  level: StoryLevel,
   maxDistPx = 38,
   lockWallId?: string,
   lockSide?: WallPlasterSide,
@@ -1538,7 +1824,7 @@ export function pickWallFace2D(
   for (let i = 0; i < walls.length; i++) {
     const wl = walls[i];
     if (!isWallPlasterable(wl)) continue;
-    if ((wl.level === 1 ? 1 : 0) !== level) continue;
+    if ((wl.level === 2 ? 2 : wl.level === 1 ? 1 : 0) !== level) continue;
     const f = getEffectiveWallFrame(wl, joins[i]);
     const proj = (mx - f.effX1) * f.ux + (my - f.effY1) * f.uy;
     const clampedProj = Math.max(0, Math.min(f.effLenPx, proj));
@@ -1700,7 +1986,7 @@ export function splitWallsForWindow(
       material: 'glass',
       occlusionHz: 1150,
       attenuation: 0.52,
-      ...(winItem.level === 1 ? { level: 1 as const } : {}),
+      ...(winItem.level === 1 || winItem.level === 2 ? { level: winItem.level } : {}),
     };
     return { walls: [...walls, standalone], windowWall: standalone, didCut: false };
   }
@@ -1733,7 +2019,7 @@ export function splitWallsForWindow(
     attenuation: 0.52,
     ...(wl.color ? { color: wl.color } : {}),
     ...(wl.heightM ? { heightM: wl.heightM } : {}),
-    ...(wl.level === 1 ? { level: 1 as const } : {}),
+    ...(wl.level === 1 || wl.level === 2 ? { level: wl.level } : {}),
   };
 
   const replacement: WallSegment[] = [];
@@ -1762,7 +2048,7 @@ export interface RoomRect {
   y: number;
   w: number;
   h: number;
-  level: 0 | 1;
+  level: StoryLevel;
 }
 
 export interface ResizableRoomInfo {
@@ -1778,7 +2064,7 @@ export interface OpenedWallHighlight {
   y1: number;
   x2: number;
   y2: number;
-  level: 0 | 1;
+  level: StoryLevel;
 }
 
 interface MountedPropRecord {
@@ -2023,7 +2309,7 @@ export function snapPointToWallLines(
   x: number,
   y: number,
   radius = 18,
-  level: 0 | 1 = 0,
+  level: StoryLevel = 0,
   excludeWallIds?: Set<string>,
 ): { x: number; y: number; snappedX: boolean; snappedY: boolean } {
   let bestX = x;
@@ -2135,7 +2421,7 @@ export function resolveResizableBounds(
       y: fl.y,
       w: fl.w,
       h: fl.h,
-      level: fl.level === 1 ? 1 : 0,
+      level: fl.level === 2 ? 2 : fl.level === 1 ? 1 : 0,
     };
     let wallCount = 0;
     for (let i = 0; i < map.walls.length; i++) {
@@ -2183,7 +2469,7 @@ export function resolveResizableBounds(
   if (target.kind === 'wall') {
     const w = map.walls.find((it) => it.id === target.id);
     if (!w) return null;
-    const wLvl: 0 | 1 = w.level === 1 ? 1 : 0;
+    const wLvl: StoryLevel = w.level === 2 ? 2 : w.level === 1 ? 1 : 0;
     let best: ResizableRoomInfo | null = null;
     let bestArea = Infinity;
     for (let i = map.floors.length - 1; i >= 1; i--) {
