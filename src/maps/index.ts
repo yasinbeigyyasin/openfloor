@@ -217,7 +217,7 @@ const VALID_FURNITURE = new Set<FurnitureKind>([
   'noticeboard', 'lab_table', 'water_cooler', 'trash_bin',
   'doorway', 'single_door', 'double_door', 'iron_door', 'iron_double_door',
   'window_frame', 'wall_window', 'radiator_sm', 'radiator_md', 'radiator_lg',
-  'stairs', 'tall_stairs', 'step_stairs', 'stone_dais',
+  'stairs', 'tall_stairs', 'step_stairs', 'stone_dais', 'free_stage',
   'platform', 'roof_slab', 'rooftop_deck', 'water_tank', 'ac_unit', 'canopy', 'pillar', 'railing',
   'basketball_hoop', 'soccer_goal', 'volleyball_net',
   'kitchen_counter', 'kitchen_sink', 'fridge', 'stove', 'samovar',
@@ -355,7 +355,7 @@ export function applyCustomMapPatch(patch: CustomMapPatch): MapDefinition {
       ? { baseElevM: Number(clamp(it.baseElevM, 0, 6).toFixed(2)) }
       : {}),
     ...(typeof it.heightM === 'number' && Number.isFinite(it.heightM) && it.heightM > 0.05
-      ? { heightM: Number(clamp(it.heightM, 0.25, 4.5).toFixed(2)) }
+      ? { heightM: Number(clamp(it.heightM, 0.08, 4.5).toFixed(2)) }
       : {}),
     ...(typeof it.mountY === 'number' && Number.isFinite(it.mountY) && it.mountY >= 0
       ? { mountY: Number(clamp(it.mountY, 0, 5.0).toFixed(2)) }

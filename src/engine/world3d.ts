@@ -18,6 +18,7 @@ import type {
   ZoneKind,
 } from '../maps/types';
 import {
+  getDaisHeightM,
   getFloorElevation,
   getFloorSlabBaseElevation,
   getMapPxPerMeter,
@@ -35,6 +36,7 @@ import {
   findDoorFlankingWallLintel,
   getRoomCornerPos,
   getWallPlasterVerticalBounds,
+  isDaisOrStageKind,
   isDoorKind,
   isRadiatorKind,
   isWallPlasterable,
@@ -1700,7 +1702,7 @@ export class World3DEngine {
         obj.position.y = levelBaseY + lowerBase + elevOff;
       } else if (
         item.kind === 'tall_stairs' ||
-        item.kind === 'stone_dais' ||
+        isDaisOrStageKind(item.kind) ||
         item.kind === 'roof_slab' ||
         item.kind === 'rooftop_deck' ||
         item.kind === 'canopy'
@@ -1858,7 +1860,7 @@ export class World3DEngine {
         isRadiatorKind(item.kind);
       const isLowSurface =
         item.kind === 'rug' ||
-        item.kind === 'stone_dais' ||
+        isDaisOrStageKind(item.kind) ||
         item.kind === 'platform' ||
         item.kind === 'roof_slab' ||
         item.kind === 'rooftop_deck' ||
@@ -7527,34 +7529,41 @@ export class World3DEngine {
         break;
       }
 
-      case 'stone_dais': {
-        // Classic Iranian classroom low single-step stone teacher dais (نیم‌سن سنگی یک‌پله پای تخته · 22cm tall!)
+      case 'stone_dais':
+      case 'free_stage': {
+        // Free-size adjustable-height school stage / stone teacher dais (default 0.22m dais, 0.45m = 3-step free_stage!)
+        const isFreeStage = item.kind === 'free_stage';
         const dw = Math.max(0.35, w);
         const dd = Math.max(0.35, h);
-        const dh = 0.22;
-        const capT = 0.058;
-        const riserH = dh - capT;
-        const stoneHex = item.color ?? '#C9C3B8';
-        const baseCol = new THREE.Color(stoneHex);
+        const dh = getDaisHeightM(item);
+        const capT = Math.min(0.064, Math.max(0.032, dh * 0.26));
+        const riserH = Math.max(0.03, dh - capT);
+        const topHex = item.color ?? '#C9C3B8';
+        const upHex = topHex.toUpperCase();
+        const isWoodStage = upHex === '#B68A5C' || upHex === '#8E623D';
+        const baseCol = new THREE.Color(isWoodStage ? '#B3ACA0' : topHex);
         const riserHex = '#' + baseCol.clone().lerp(new THREE.Color('#57524A'), 0.26).getHexString();
         const groutHex = '#' + baseCol.clone().lerp(new THREE.Color('#3B3732'), 0.44).getHexString();
-        const topMat = this.makeStoneMaterial(stoneHex, ghost, 0.56);
-        const riserMat = this.makeStoneMaterial(riserHex, ghost, 0.82);
-        const plinthMat = std('#4A4640', 0.9, 0.04);
+        const topMat = isWoodStage
+          ? this.makeWoodMaterial(topHex, ghost, 0.48)
+          : this.makeStoneMaterial(topHex, ghost, 0.56);
+        const riserMat = this.makeStoneMaterial(riserHex, ghost, 0.84);
+        const plinthMat = std('#4A4640', 0.92, 0.04);
         const nosingMat = std(item.accent ?? '#5C574F', 0.48, 0.22);
-        const brassTrimMat = std('#B8A88A', 0.34, 0.62);
+        const brassTrimMat = std(isWoodStage ? '#C9A86A' : '#B8A88A', 0.34, 0.62);
 
-        // 1. Subtle recessed mortar plinth groove meeting the classroom floor cleanly
+        // 1. Subtle recessed mortar plinth groove meeting yard / floor cleanly
+        const plinthH = Math.min(0.042, Math.max(0.02, dh * 0.1));
         const plinth = new THREE.Mesh(
-          new THREE.BoxGeometry(dw - 0.09, 0.024, dd - 0.09),
+          new THREE.BoxGeometry(dw - 0.06, plinthH, dd - 0.06),
           plinthMat,
         );
-        plinth.position.set(0, 0.012, 0);
+        plinth.position.set(0, plinthH / 2, 0);
         group.add(plinth);
 
-        // 2. Solid single-step vertical stone riser core (slightly inset under bullnose overhang!)
+        // 2. Solid vertical stone/concrete foundation core (inset slightly under bullnose coping overhang!)
         const riser = new THREE.Mesh(
-          new THREE.BoxGeometry(dw - 0.055, riserH, dd - 0.055),
+          new THREE.BoxGeometry(dw - 0.048, riserH, dd - 0.048),
           riserMat,
         );
         riser.position.set(0, riserH / 2 + 0.004, 0);
@@ -7562,9 +7571,24 @@ export class World3DEngine {
         riser.receiveShadow = !ghost;
         group.add(riser);
 
-        // 3. Thick overhanging chiseled bullnose stone top slab (top flush at exact +0.22m!)
+        // Architectural horizontal stone course reveal band on multi-step stages (>= 34cm, e.g. 3-step 45cm!)
+        if (!ghost && dh >= 0.34) {
+          const courseCount = Math.min(4, Math.max(1, Math.floor(dh / 0.28)));
+          const bandMat = std(groutHex, 0.9);
+          for (let ci = 1; ci <= courseCount; ci++) {
+            const by = (ci / (courseCount + 1)) * riserH;
+            const band = new THREE.Mesh(
+              new THREE.BoxGeometry(dw - 0.04, 0.012, dd - 0.04),
+              bandMat,
+            );
+            band.position.set(0, by, 0);
+            group.add(band);
+          }
+        }
+
+        // 3. Thick overhanging chiseled bullnose stone or varnished hardwood stage top slab (flush at exact +dh!)
         const topSlab = new THREE.Mesh(
-          new RoundedBoxGeometry(dw + 0.015, capT, dd + 0.015, 3, 0.012),
+          new RoundedBoxGeometry(dw + 0.03, capT, dd + 0.03, 3, 0.012),
           topMat,
         );
         topSlab.position.set(0, dh - capT / 2, 0);
@@ -7573,33 +7597,34 @@ export class World3DEngine {
         group.add(topSlab);
 
         if (!ghost) {
-          // 4. Crisp tiled stone slab grout lines across the dais surface
-          const groutMat = std(groutHex, 0.88);
-          const cols = Math.max(2, Math.round(dw / 0.85));
-          for (let c = 1; c < cols; c++) {
-            const gx = -dw / 2 + (c / cols) * dw;
-            const seam = new THREE.Mesh(new THREE.BoxGeometry(0.009, 0.004, dd - 0.04), groutMat);
-            seam.position.set(gx, dh + 0.001, 0);
-            group.add(seam);
-          }
-          const rows = Math.max(1, Math.round(dd / 0.85));
-          for (let r = 1; r < rows; r++) {
-            const gz = -dd / 2 + (r / rows) * dd;
-            const seam = new THREE.Mesh(new THREE.BoxGeometry(dw - 0.04, 0.004, 0.009), groutMat);
-            seam.position.set(0, dh + 0.001, gz);
-            group.add(seam);
+          // 4. Crisp tiled stone slab grout lines (or subtle wood plank seams) across top surface
+          if (!isWoodStage) {
+            const groutMat = std(groutHex, 0.88);
+            const cols = Math.max(2, Math.round(dw / 0.85));
+            for (let c = 1; c < cols; c++) {
+              const gx = -dw / 2 + (c / cols) * dw;
+              const seam = new THREE.Mesh(new THREE.BoxGeometry(0.009, 0.004, dd - 0.04), groutMat);
+              seam.position.set(gx, dh + 0.001, 0);
+              group.add(seam);
+            }
+            const rows = Math.max(1, Math.round(dd / 0.85));
+            for (let r = 1; r < rows; r++) {
+              const gz = -dd / 2 + (r / rows) * dd;
+              const seam = new THREE.Mesh(new THREE.BoxGeometry(dw - 0.04, 0.004, 0.009), groutMat);
+              seam.position.set(0, dh + 0.001, gz);
+              group.add(seam);
+            }
           }
 
-          // 5. Perimeter bullnose anti-slip step nosing grooves (prominent double groove on front +Z facing students!)
-          const frontLip = new THREE.Mesh(new THREE.BoxGeometry(dw - 0.02, 0.012, 0.022), brassTrimMat);
-          frontLip.position.set(0, dh - 0.002, dd / 2 - 0.002);
+          // 5. Perimeter bullnose anti-slip edge nosing + brass lip on front (+Z)
+          const frontLip = new THREE.Mesh(new THREE.BoxGeometry(dw - 0.01, 0.014, 0.024), brassTrimMat);
+          frontLip.position.set(0, dh - 0.002, dd / 2 + 0.004);
           const frontGroove1 = new THREE.Mesh(new THREE.BoxGeometry(dw - 0.08, 0.005, 0.022), nosingMat);
           frontGroove1.position.set(0, dh + 0.0015, dd / 2 - 0.042);
           const frontGroove2 = new THREE.Mesh(new THREE.BoxGeometry(dw - 0.08, 0.004, 0.012), nosingMat);
           frontGroove2.position.set(0, dh + 0.0015, dd / 2 - 0.074);
           group.add(frontLip, frontGroove1, frontGroove2);
 
-          // Subtle side step anti-slip strips so stepping up from left/right reads crisply too
           for (const side of [-1, 1] as const) {
             const sideGroove = new THREE.Mesh(
               new THREE.BoxGeometry(0.016, 0.004, dd - 0.12),
@@ -7607,6 +7632,22 @@ export class World3DEngine {
             );
             sideGroove.position.set(side * (dw / 2 - 0.04), dh + 0.0015, 0);
             group.add(sideGroove);
+          }
+
+          // Subtle ground contact AO shadow frame around tall stages (>= 30cm)
+          if (isFreeStage || dh >= 0.3) {
+            const aoPad = new THREE.Mesh(
+              new THREE.PlaneGeometry(dw + 0.34, dd + 0.34),
+              new THREE.MeshBasicMaterial({
+                color: '#26211B',
+                transparent: true,
+                opacity: 0.14,
+                depthWrite: false,
+              }),
+            );
+            aoPad.rotation.x = -Math.PI / 2;
+            aoPad.position.set(0, 0.003, 0);
+            group.add(aoPad);
           }
         }
         break;
@@ -9290,7 +9331,7 @@ export class World3DEngine {
           itLvl * LEVEL_HEIGHT_M + getFloorSlabBaseElevation(map, botX, botY, itLvl, 0) + elevOff;
       } else if (
         preview.item.kind === 'tall_stairs' ||
-        preview.item.kind === 'stone_dais' ||
+        isDaisOrStageKind(preview.item.kind) ||
         preview.item.kind === 'roof_slab' ||
         preview.item.kind === 'rooftop_deck' ||
         preview.item.kind === 'canopy'
@@ -9335,18 +9376,33 @@ export class World3DEngine {
         tag.position.set(prevCx * this.s, ghost.position.y + riseH + 0.52, prevCy * this.s);
         this.previewGroup.add(tag);
       }
-      if (preview.item.kind === 'stone_dais') {
+      if (isDaisOrStageKind(preview.item.kind)) {
         const wM = (preview.item.w / this.ppm).toFixed(1);
         const hM = (preview.item.h / this.ppm).toFixed(1);
-        const tag = this.makePillSprite(`${wM}×${hM}m · +22cm`, locale, {
-          bg: 'rgba(15, 118, 110, 0.92)',
-          fg: '#FFFFFF',
-          border: '#5EEAD4',
-          scale: 0.4,
-        });
+        const dh = getDaisHeightM(preview.item);
+        const stCount = Math.max(1, Math.round(dh / 0.15));
+        const stSuffix =
+          preview.item.kind === 'free_stage' || dh >= 0.28
+            ? locale === 'fa'
+              ? ` (${stCount} پله)`
+              : ` (${stCount} st)`
+            : '';
+        const tag = this.makePillSprite(
+          `${wM}×${hM}m · +${Math.round(dh * 100)}cm${stSuffix}`,
+          locale,
+          {
+            bg:
+              preview.item.kind === 'free_stage'
+                ? 'rgba(146, 64, 14, 0.94)'
+                : 'rgba(15, 118, 110, 0.92)',
+            fg: '#FFFFFF',
+            border: preview.item.kind === 'free_stage' ? '#FCD34D' : '#5EEAD4',
+            scale: 0.4,
+          },
+        );
         tag.position.set(
           (preview.item.x + preview.item.w / 2) * this.s,
-          itLvl * LEVEL_HEIGHT_M + prevSlabY + 0.72,
+          itLvl * LEVEL_HEIGHT_M + prevSlabY + dh + 0.5,
           (preview.item.y + preview.item.h / 2) * this.s,
         );
         this.previewGroup.add(tag);
@@ -9721,13 +9777,18 @@ export class World3DEngine {
     const openKey = openHighlights && openHighlights.length > 0
       ? openHighlights.map((s) => `${s.x1},${s.y1},${s.x2},${s.y2}`).join('|')
       : '';
-    const slabElevM = getFloorSlabBaseElevation(
-      map,
-      r.x + r.w / 2,
-      r.y + r.h / 2,
-      (r.level === 2 ? 2 : r.level === 1 ? 1 : 0) as StoryLevel,
-      0,
-    );
+    const rLvl = (r.level === 2 ? 2 : r.level === 1 ? 1 : 0) as StoryLevel;
+    let slabElevM = getFloorSlabBaseElevation(map, r.x + r.w / 2, r.y + r.h / 2, rLvl, 0);
+    // If the resizable rectangle matches a placed `free_stage` or `stone_dais`, lift corner spheres to its top!
+    for (let fi = 0; fi < map.furniture.length; fi++) {
+      const f = map.furniture[fi];
+      if (!isDaisOrStageKind(f.kind)) continue;
+      if ((f.level ?? 0) !== rLvl) continue;
+      if (Math.abs(f.x - r.x) < 2 && Math.abs(f.y - r.y) < 2 && Math.abs(f.w - r.w) < 2 && Math.abs(f.h - r.h) < 2) {
+        slabElevM += getDaisHeightM(f);
+        break;
+      }
+    }
     const key = `${bounds.kind}:${r.x},${r.y},${r.w},${r.h},${r.level},${slabElevM.toFixed(2)}:${hoveredCorner ?? ''}:${activeCorner ?? ''}:${scaleBucket}:${openKey}:${locale}`;
 
     this.cornerHandleRect = r;

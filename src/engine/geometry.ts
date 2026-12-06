@@ -14,6 +14,16 @@ export const LEVEL_HEIGHT_M = 3.0;
 export const STAIR_FLIGHT_RISE_M = 1.0;
 /** Single-step low stone classroom teacher dais height (نیم‌سن سنگی جای معلم — 1 comfortable step = 22cm). */
 export const STONE_DAIS_HEIGHT_M = 0.22;
+/** Default 3-step free-size school stage / platform height (سن آزاد ۳ پله = 45cm, matching raised building plinth). */
+export const DEFAULT_FREE_STAGE_HEIGHT_M = 0.45;
+
+/** Resolves effective vertical height (meters) for `stone_dais` or `free_stage` (honoring custom `heightM`). */
+export function getDaisHeightM(item: Pick<FurnitureItem, 'kind' | 'heightM'>): number {
+  if (typeof item.heightM === 'number' && Number.isFinite(item.heightM) && item.heightM > 0.05) {
+    return Math.max(0.08, Math.min(2.0, item.heightM));
+  }
+  return item.kind === 'free_stage' ? DEFAULT_FREE_STAGE_HEIGHT_M : STONE_DAIS_HEIGHT_M;
+}
 
 /** Converts a continuous avatar elevation (m) to its active discrete story level (0=F1, 1=F2, 2=Roof). */
 export function elevationToStoryLevel(elevM: number): StoryLevel {
@@ -176,6 +186,7 @@ export function getFloorElevation(
       it.kind !== 'tall_stairs' &&
       it.kind !== 'step_stairs' &&
       it.kind !== 'stone_dais' &&
+      it.kind !== 'free_stage' &&
       it.kind !== 'rooftop_deck'
     ) {
       continue;
@@ -212,11 +223,15 @@ export function getFloorElevation(
       ) {
         if (deckY > maxElev) maxElev = deckY;
       }
-    } else if (it.kind === 'stone_dais') {
-      // Stacks cleanly ON TOP of any raised classroom floor plinth (`elevM`)!
+    } else if (it.kind === 'stone_dais' || it.kind === 'free_stage') {
+      // Stacks cleanly ON TOP of yard (0m) or any raised floor plinth (`elevM`) using custom `heightM`!
       const slabBase = getFloorSlabBaseElevation(map, px, py, itLvl);
-      const topY = base + slabBase + STONE_DAIS_HEIGHT_M;
-      if (currentElevM === undefined || Math.abs(currentElevM - (base + slabBase)) <= 1.2) {
+      const daisH = getDaisHeightM(it);
+      const topY = base + slabBase + daisH;
+      if (
+        currentElevM === undefined ||
+        (currentElevM >= base + slabBase - 0.35 && currentElevM <= topY + 0.95)
+      ) {
         if (topY > maxElev) maxElev = topY;
       }
     } else if (it.kind === 'platform') {

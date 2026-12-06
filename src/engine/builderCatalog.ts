@@ -84,7 +84,8 @@ export const FURNITURE_CATALOG: FurniturePreset[] = [
   { kind: 'single_desk', nameFa: 'میز تک‌نفره + صندلی', nameEn: 'Single Desk + Seat', category: 'school', w: 68, h: 46, solid: true, defaultColor: '#D8B68A', defaultAccent: '#5C646D', icon: '📝', autoSeats: 1 },
   { kind: 'tablet_chair', nameFa: 'صندلی دسته‌دار دانشجویی', nameEn: 'Student Tablet-Arm Chair', category: 'school', w: 50, h: 54, solid: false, defaultColor: '#1648A0', defaultAccent: '#BE7F4C', icon: '🪑', autoSeats: 1 },
   { kind: 'teacher_desk_sm', nameFa: 'میز معلم کوچک (جمع‌وجور)', nameEn: "Teacher Desk · Small", category: 'school', w: 108, h: 52, solid: true, defaultColor: '#C49A6C', defaultAccent: '#3E464E', icon: '📘', autoSeats: 1 },
-  { kind: 'stone_dais', nameFa: 'نیم‌سن سنگی معلم (یک‌پله)', nameEn: 'Low Stone Teacher Dais (1-Step)', category: 'school', w: 224, h: 112, solid: false, defaultColor: '#C9C3B8', defaultAccent: '#5C574F', icon: '🪨' },
+  { kind: 'stone_dais', nameFa: 'نیم‌سن سنگی معلم (ابعاد آزاد)', nameEn: 'Low Stone Teacher Dais', category: 'school', w: 224, h: 112, solid: false, defaultColor: '#C9C3B8', defaultAccent: '#5C574F', icon: '🪨' },
+  { kind: 'free_stage', nameFa: 'سن آزاد (۳ پله · ارتفاع دلخواه)', nameEn: 'Free-Size Stage (Adjustable)', category: 'arch', w: 176, h: 112, solid: false, defaultColor: '#C9C3B8', defaultAccent: '#5C574F', icon: '🎭' },
   { kind: 'teacher_desk', nameFa: 'میز معلم نیم‌گرد سنگی', nameEn: 'Stone Semi-Round Teacher Desk', category: 'school', w: 76, h: 38, solid: true, defaultColor: '#CEC8BD', defaultAccent: '#56524B', icon: '🪨', autoSeats: 1 },
   { kind: 'teacher_desk_lg', nameFa: 'میز معلم بزرگ (اساتید)', nameEn: "Teacher Desk · Large", category: 'school', w: 196, h: 72, solid: true, defaultColor: '#7A5434', defaultAccent: '#2E5A88', icon: '💼', autoSeats: 1 },
   { kind: 'teacher_desk_l', nameFa: 'میز معلم Lشکل مدیریتی', nameEn: "Teacher Desk · L-Shape", category: 'school', w: 212, h: 132, solid: true, defaultColor: '#6B4E34', defaultAccent: '#38414B', icon: '🖥️', autoSeats: 1 },
@@ -264,6 +265,24 @@ export function isDoorKind(kind: FurnitureKind | string): boolean {
 export function isRadiatorKind(kind: FurnitureKind | string): boolean {
   return kind === 'radiator_sm' || kind === 'radiator_md' || kind === 'radiator_lg';
 }
+
+export function isDaisOrStageKind(kind: FurnitureKind | string): boolean {
+  return kind === 'stone_dais' || kind === 'free_stage';
+}
+
+export const STAGE_HEIGHT_PRESETS: Array<{ value: number; labelFa: string; labelEn: string }> = [
+  { value: 0.15, labelFa: '۱ پله (15cm)', labelEn: '1 st · 15cm' },
+  { value: 0.22, labelFa: 'نیم‌سن (22cm)', labelEn: 'Dais · 22cm' },
+  { value: 0.3, labelFa: '۲ پله (30cm)', labelEn: '2 st · 30cm' },
+  { value: 0.45, labelFa: '۳ پله (45cm)', labelEn: '3 st · 45cm' },
+  { value: 0.6, labelFa: '۴ پله (60cm)', labelEn: '4 st · 60cm' },
+  { value: 0.75, labelFa: '۵ پله (75cm)', labelEn: '5 st · 75cm' },
+];
+
+export const STAGE_WOOD_COLORS: Array<{ hex: string; nameFa: string; nameEn: string }> = [
+  { hex: '#B68A5C', nameFa: 'چوب بلوط سن', nameEn: 'Warm Oak Stage' },
+  { hex: '#8E623D', nameFa: 'چوب گردویی سن', nameEn: 'Walnut Stage' },
+];
 
 export const RADIATOR_COLORS: Array<{ hex: string; nameFa: string; nameEn: string }> = [
   { hex: '#F1F2F4', nameFa: 'سفید براق', nameEn: 'Gloss White' },
@@ -447,6 +466,7 @@ function isPointInFurniture(f: FurnitureItem, wx: number, wy: number): boolean {
 const LOW_PRIORITY_FURNITURE = new Set<FurnitureKind>([
   'rug',
   'stone_dais',
+  'free_stage',
   'platform',
   'roof_slab',
   'rooftop_deck',
@@ -1766,13 +1786,15 @@ export function findDoorFlankingWallLintel(
 }
 
 /**
- * Finds the nearest raised `FloorRegion` (`elevM > 0.05`) adjacent to a `step_stairs` entry
- * staircase so dropping steps next to a raised school plinth auto-matches the exact rise height.
+ * Finds the nearest raised `FloorRegion` (`elevM > 0.05`) OR raised `free_stage` / `stone_dais`
+ * adjacent to a `step_stairs` entry staircase so dropping steps next to a raised school plinth
+ * OR a custom yard stage auto-matches the exact rise height!
  */
 export function findAdjacentRaisedFloorElev(
   floors: FloorRegion[],
   item: Pick<FurnitureItem, 'x' | 'y' | 'w' | 'h' | 'level'>,
   searchMarginPx = 56,
+  furniture?: FurnitureItem[],
 ): number | null {
   const lvl: StoryLevel = item.level === 2 ? 2 : item.level === 1 ? 1 : 0;
   const cx = item.x + item.w / 2;
@@ -1796,6 +1818,30 @@ export function findAdjacentRaisedFloorElev(
     if (dist < bestDist) {
       bestDist = dist;
       bestElev = Number(Math.min(1.8, ev).toFixed(2));
+    }
+  }
+  if (furniture) {
+    for (let i = 0; i < furniture.length; i++) {
+      const f = furniture[i];
+      if (!isDaisOrStageKind(f.kind)) continue;
+      const fLvl: StoryLevel = f.level === 2 ? 2 : f.level === 1 ? 1 : 0;
+      if (fLvl !== lvl) continue;
+      const ev =
+        typeof f.heightM === 'number' && Number.isFinite(f.heightM) && f.heightM > 0.05
+          ? f.heightM
+          : f.kind === 'free_stage'
+            ? 0.45
+            : 0.22;
+      if (cx + rx < f.x || cx - rx > f.x + f.w || cy + ry < f.y || cy - ry > f.y + f.h) {
+        continue;
+      }
+      const nearX = Math.max(f.x, Math.min(f.x + f.w, cx));
+      const nearY = Math.max(f.y, Math.min(f.y + f.h, cy));
+      const dist = Math.hypot(cx - nearX, cy - nearY);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestElev = Number(Math.min(1.8, ev).toFixed(2));
+      }
     }
   }
   return bestElev;
@@ -3278,7 +3324,7 @@ export function resolveResizableBounds(
 
   if (target.kind === 'furniture') {
     const f = map.furniture.find((it) => it.id === target.id);
-    if (!f || f.kind !== 'stone_dais') return null;
+    if (!f || !isDaisOrStageKind(f.kind)) return null;
     const rot = Math.abs((((f.rotation ?? 0) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2));
     const axisAligned = rot < 0.05 || Math.abs(rot - Math.PI) < 0.05 || Math.abs(rot - Math.PI * 2) < 0.05;
     if (!axisAligned) return null;

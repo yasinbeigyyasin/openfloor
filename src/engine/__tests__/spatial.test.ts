@@ -3,8 +3,10 @@ import { studioMap } from '../../maps/studioMap';
 import { gardenMap } from '../../maps/gardenMap';
 import {
   computeAcousticLink,
+  DEFAULT_FREE_STAGE_HEIGHT_M,
   elevationToStoryLevel,
   findZoneAt,
+  getDaisHeightM,
   getFloorElevation,
   getFloorSlabBaseElevation,
   getWallBaseElevation,
@@ -51,6 +53,7 @@ import {
   hitTestMapElement,
   hitTestRoomCorner2D,
   insertFreeWallWindow,
+  isDaisOrStageKind,
   isDoorKind,
   isRadiatorKind,
   isWallWindowTarget,
@@ -3115,5 +3118,61 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     const rt = applyCustomMapPatch(parseMapFile(serializeMapFile(m))!.patch);
     expect(rt.walls.find((w) => w.material === 'brick')?.baseElevM).toBe(0.45);
     expect(setAllWallsBaseElevation(rt.walls, 0).walls.every((w) => w.baseElevM === undefined)).toBe(true);
+  });
+
+  it('provides free-size adjustable-height stage (free_stage, default 3 steps = 0.45m) & adjustable stone_dais with 4-corner resize & step_stairs auto-match', () => {
+    const preset = FURNITURE_CATALOG.find((p) => p.kind === 'free_stage');
+    expect(preset).toBeDefined();
+    expect(preset!.solid).toBe(false);
+    expect(DEFAULT_FREE_STAGE_HEIGHT_M).toBeCloseTo(0.45, 3);
+    expect(isDaisOrStageKind('free_stage')).toBe(true);
+    expect(isDaisOrStageKind('stone_dais')).toBe(true);
+    expect(isDaisOrStageKind('table')).toBe(false);
+
+    // Defaults & custom heights (including 1-step 0.15m!)
+    expect(getDaisHeightM({ kind: 'free_stage' })).toBeCloseTo(0.45, 3);
+    expect(getDaisHeightM({ kind: 'stone_dais' })).toBeCloseTo(0.22, 3);
+    expect(getDaisHeightM({ kind: 'free_stage', heightM: 0.6 })).toBeCloseTo(0.6, 3);
+    expect(getDaisHeightM({ kind: 'stone_dais', heightM: 0.15 })).toBeCloseTo(0.15, 3);
+
+    const m = cloneMap(studioMap);
+    m.floors = [
+      m.floors[0],
+      { id: 'fl_hall', x: 600, y: 200, w: 300, h: 300, surface: 'terrazzo', color: '#E2DDD4', elevM: 0.45 },
+    ];
+    m.furniture = [
+      { id: 'st_yard', kind: 'free_stage', x: 180, y: 200, w: 140, h: 90, color: '#C9C3B8', solid: false, heightM: 0.45 },
+      { id: 'st_low', kind: 'free_stage', x: 180, y: 360, w: 96, h: 72, color: '#B68A5C', solid: false, heightM: 0.15 },
+      { id: 'st_inside', kind: 'free_stage', x: 650, y: 260, w: 120, h: 80, color: '#C9C3B8', solid: false, heightM: 0.3 },
+      { id: 'lect_on_stage', kind: 'teacher_desk_lectern', x: 220, y: 220, w: 60, h: 40, solid: true },
+    ];
+
+    // Walkable elevations match yard 0.45m (3 steps), 0.15m (1 step), and stacked 0.45 + 0.30 = 0.75m
+    expect(getFloorElevation(m, 250, 245, 0)).toBeCloseTo(0.45, 3);
+    expect(getFloorElevation(m, 228, 396, 0)).toBeCloseTo(0.15, 3);
+    expect(getFloorElevation(m, 710, 300, 0.45)).toBeCloseTo(0.75, 3);
+
+    // 4-corner resize support works on free_stage; furniture sitting on top wins hit-testing
+    const bounds = resolveResizableBounds(m, { kind: 'furniture', id: 'st_yard' });
+    expect(bounds).not.toBeNull();
+    expect(bounds!.furnitureId).toBe('st_yard');
+    expect(hitTestMapElement(m, 250, 240, 'all', 0)).toEqual({ kind: 'furniture', id: 'lect_on_stage' });
+    expect(hitTestMapElement(m, 190, 210, 'all', 0)).toEqual({ kind: 'furniture', id: 'st_yard' });
+
+    // step_stairs placed next to a yard free_stage auto-matches its exact 0.45m (3-step) height
+    expect(
+      findAdjacentRaisedFloorElev(
+        m.floors,
+        { x: 200, y: 298, w: 100, h: 44, level: 0 },
+        56,
+        m.furniture,
+      ),
+    ).toBeCloseTo(0.45, 2);
+
+    // `.openfloor.json` round-trip preserves free_stage & 1-step 0.15m height without clamping to 0.25!
+    const rt = applyCustomMapPatch(parseMapFile(serializeMapFile(m))!.patch);
+    expect(rt.furniture.find((f) => f.id === 'st_yard')?.kind).toBe('free_stage');
+    expect(rt.furniture.find((f) => f.id === 'st_yard')?.heightM).toBe(0.45);
+    expect(rt.furniture.find((f) => f.id === 'st_low')?.heightM).toBe(0.15);
   });
 });

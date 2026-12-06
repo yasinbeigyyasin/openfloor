@@ -55,6 +55,7 @@ import {
   elevationToStoryLevel,
   getMapPxPerMeter,
   getZoneById,
+  getDaisHeightM,
   getWallBaseElevation,
   isCircularFurniture,
   lerpAngle,
@@ -98,6 +99,7 @@ import {
   hitTestMapElement,
   hitTestRoomCorner2D,
   insertFreeWallWindow,
+  isDaisOrStageKind,
   isDoorKind,
   isRadiatorKind,
   isWallWindowTarget,
@@ -250,6 +252,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     floorPresetIdx: 0,
     floorElevM: 0,
     stepStairsHeightM: 0.45,
+    stageHeightM: 0.45,
+    daisHeightM: 0.22,
     roomDoorSide: 'south',
     roomWithDoorFrame: true,
     roomWithWindows: true,
@@ -3014,11 +3018,23 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         if (chained.snapped) return chained.item;
       }
       if (preset.kind === 'step_stairs') {
-        const adjElev = findAdjacentRaisedFloorElev(mapRef.current.floors, temp, 56);
+        const adjElev = findAdjacentRaisedFloorElev(
+          mapRef.current.floors,
+          temp,
+          56,
+          mapRef.current.furniture,
+        );
         const riseH = adjElev ?? cfg.stepStairsHeightM;
         return {
           ...temp,
           heightM: Number(Math.max(0.12, Math.min(2.0, riseH)).toFixed(2)),
+        };
+      }
+      if (isDaisOrStageKind(preset.kind)) {
+        const hVal = preset.kind === 'free_stage' ? cfg.stageHeightM : cfg.daisHeightM;
+        return {
+          ...temp,
+          heightM: Number(Math.max(0.08, Math.min(2.0, hVal)).toFixed(2)),
         };
       }
       return temp;
@@ -3552,8 +3568,9 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         return;
       }
 
-      if (cfg.tool === 'furniture' && cfg.furnitureKind === 'stone_dais') {
-        // Drag-to-draw custom-sized 1-step stone teacher dais (just like drawing a wall/room/floor!)
+      if (cfg.tool === 'furniture' && isDaisOrStageKind(cfg.furnitureKind)) {
+        // Drag-to-draw free-size adjustable-height stage (`free_stage` default 0.45m = 3 steps) or `stone_dais`!
+        const kind = cfg.furnitureKind === 'free_stage' ? 'free_stage' : 'stone_dais';
         const lineSnap = snapPointToWallLines(
           mapRef.current.walls,
           wClamped.x,
@@ -3564,10 +3581,13 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         const startX = lineSnap.snappedX ? lineSnap.x : sx;
         const startY = lineSnap.snappedY ? lineSnap.y : sy;
         const preset =
-          FURNITURE_CATALOG.find((p) => p.kind === 'stone_dais') ?? FURNITURE_CATALOG[0];
+          FURNITURE_CATALOG.find((p) => p.kind === kind) ?? FURNITURE_CATALOG[0];
+        const stageH = Number(
+          Math.max(0.08, Math.min(2.0, kind === 'free_stage' ? cfg.stageHeightM : cfg.daisHeightM)).toFixed(2),
+        );
         const ghostDais: FurnitureItem = {
           id: '__ghost__',
-          kind: 'stone_dais',
+          kind,
           x: startX,
           y: startY,
           w: 32,
@@ -3575,6 +3595,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           rotation: 0,
           color: cfg.color || preset.defaultColor,
           accent: preset.defaultAccent,
+          heightM: stageH,
           solid: false,
           ...(cfg.buildLevel === 1 || cfg.buildLevel === 2 ? { level: cfg.buildLevel } : {}),
         };
@@ -3619,7 +3640,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             windowWasCut = res.didCut;
           } else if (
             placed.kind === 'rug' ||
-            placed.kind === 'stone_dais' ||
+            isDaisOrStageKind(placed.kind) ||
             placed.kind === 'platform' ||
             placed.kind === 'rooftop_deck'
           ) {
@@ -4120,6 +4141,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         const pt = screenToWorld(e.clientX, e.clientY);
         const w = clampToFloor(pt.x, pt.y);
         const cfg = builderCfgRef.current;
+        const kind = cfg.furnitureKind === 'free_stage' ? 'free_stage' : 'stone_dais';
         const lineSnap = snapPointToWallLines(mapRef.current.walls, w.x, w.y, 18, cfg.buildLevel);
         const ex = lineSnap.snappedX ? lineSnap.x : snapWithCfg(w.x, cfg);
         const ey = lineSnap.snappedY ? lineSnap.y : snapWithCfg(w.y, cfg);
@@ -4128,12 +4150,16 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         const rw = Math.max(28, Math.min(2400, Math.abs(ex - d.worldStartX)));
         const rh = Math.max(28, Math.min(2400, Math.abs(ey - d.worldStartY)));
         const preset =
-          FURNITURE_CATALOG.find((p) => p.kind === 'stone_dais') ?? FURNITURE_CATALOG[0];
+          FURNITURE_CATALOG.find((p) => p.kind === kind) ?? FURNITURE_CATALOG[0];
+        const stageH = Number(
+          Math.max(0.08, Math.min(2.0, kind === 'free_stage' ? cfg.stageHeightM : cfg.daisHeightM)).toFixed(2),
+        );
+        const stCount = Math.max(1, Math.round(stageH / 0.15));
         builderPreviewRef.current = {
           kind: 'furniture',
           item: {
             id: '__ghost__',
-            kind: 'stone_dais',
+            kind,
             x: rx,
             y: ry,
             w: rw,
@@ -4141,6 +4167,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             rotation: 0,
             color: cfg.color || preset.defaultColor,
             accent: preset.defaultAccent,
+            heightM: stageH,
             solid: false,
             ...(cfg.buildLevel === 1 || cfg.buildLevel === 2 ? { level: cfg.buildLevel } : {}),
           },
@@ -4149,9 +4176,9 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         setRoomActionHint({
           label:
             locale === 'fa'
-              ? `🪨 نیم‌سن سنگی: ${(rw / ppm).toFixed(1)} × ${(rh / ppm).toFixed(1)} متر (+22cm)`
-              : `🪨 Stone Dais: ${(rw / ppm).toFixed(1)} × ${(rh / ppm).toFixed(1)} m (+22cm)`,
-          tone: 'emerald',
+              ? `${kind === 'free_stage' ? '🎭 سن آزاد' : '🪨 نیم‌سن سنگی'}: ${(rw / ppm).toFixed(1)} × ${(rh / ppm).toFixed(1)} متر (+${Math.round(stageH * 100)}cm · ${stCount} پله)`
+              : `${kind === 'free_stage' ? '🎭 Free Stage' : '🪨 Stone Dais'}: ${(rw / ppm).toFixed(1)} × ${(rh / ppm).toFixed(1)} m (+${Math.round(stageH * 100)}cm · ${stCount} st)`,
+          tone: kind === 'free_stage' ? 'orange' : 'emerald',
         });
         return;
       }
@@ -4925,11 +4952,15 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       builderPreviewRef.current = { kind: 'none' };
       setRoomActionHint(null);
       const cfg = builderCfgRef.current;
+      const kind = cfg.furnitureKind === 'free_stage' ? 'free_stage' : 'stone_dais';
       const preset =
-        FURNITURE_CATALOG.find((p) => p.kind === 'stone_dais') ?? FURNITURE_CATALOG[0];
+        FURNITURE_CATALOG.find((p) => p.kind === kind) ?? FURNITURE_CATALOG[0];
+      const stageH = Number(
+        Math.max(0.08, Math.min(2.0, kind === 'free_stage' ? cfg.stageHeightM : cfg.daisHeightM)).toFixed(2),
+      );
       const useDragged =
         pv.kind === 'furniture' &&
-        pv.item.kind === 'stone_dais' &&
+        isDaisOrStageKind(pv.item.kind) &&
         wasMoved &&
         (pv.item.w >= 36 || pv.item.h >= 36);
       const placed: FurnitureItem = useDragged
@@ -4938,10 +4969,11 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             id: makeId('item'),
             w: Math.max(28, pv.item.w),
             h: Math.max(28, pv.item.h),
+            heightM: stageH,
           }
         : {
             id: makeId('item'),
-            kind: 'stone_dais',
+            kind,
             x: Math.round(dragRef.current.worldStartX - preset.w / 2),
             y: Math.round(dragRef.current.worldStartY - preset.h / 2),
             w: preset.w,
@@ -4949,6 +4981,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             rotation: cfg.rotationRad,
             color: cfg.color || preset.defaultColor,
             accent: preset.defaultAccent,
+            heightM: stageH,
             solid: false,
             ...(cfg.buildLevel === 1 || cfg.buildLevel === 2 ? { level: cfg.buildLevel } : {}),
           };
@@ -4957,10 +4990,11 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       });
       setSelectedTarget({ kind: 'furniture', id: placed.id });
       const ppm = getMapPxPerMeter(mapRef.current);
+      const stCount = Math.max(1, Math.round(stageH / 0.15));
       pushToast(
         locale === 'fa'
-          ? `🪨 نیم‌سن سنگی اضافه شد (${(placed.w / ppm).toFixed(1)} × ${(placed.h / ppm).toFixed(1)}m)`
-          : `🪨 Stone dais added (${(placed.w / ppm).toFixed(1)} × ${(placed.h / ppm).toFixed(1)}m)`,
+          ? `${kind === 'free_stage' ? '🎭 سن آزاد' : '🪨 نیم‌سن سنگی'} اضافه شد (${(placed.w / ppm).toFixed(1)} × ${(placed.h / ppm).toFixed(1)}m · +${Math.round(stageH * 100)}cm · ${stCount} پله)`
+          : `${kind === 'free_stage' ? '🎭 Free stage' : '🪨 Stone dais'} added (${(placed.w / ppm).toFixed(1)} × ${(placed.h / ppm).toFixed(1)}m · +${Math.round(stageH * 100)}cm)`,
       );
       return;
     }
@@ -5402,6 +5436,15 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 depthM: Number((selFurn.h / ppm).toFixed(2)),
               }
             : null;
+        const selectedStageInfo =
+          selFurn && (selFurn.kind === 'free_stage' || selFurn.kind === 'stone_dais')
+            ? {
+                kind: selFurn.kind,
+                heightM: Number(getDaisHeightM(selFurn).toFixed(2)),
+                widthM: Number((selFurn.w / ppm).toFixed(2)),
+                depthM: Number((selFurn.h / ppm).toFixed(2)),
+              }
+            : null;
         const buildingFloors = map.floors.filter(
           (fl, idx) => idx >= 1 && fl.surface !== 'grass' && fl.surface !== 'water',
         );
@@ -5450,6 +5493,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             }
             selectedFloorElevM={selectedFloorElevM}
             selectedStepStairsInfo={selectedStepStairsInfo}
+            selectedStageInfo={selectedStageInfo}
             buildingFloorCount={buildingFloorCount}
             buildingCurrentElevM={buildingCurrentElevM}
             selectedFurnitureKind={selFurn?.kind ?? null}
@@ -5528,6 +5572,35 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                   it.y = Math.round(curCy - nextH / 2);
                 }
               });
+            }}
+            onUpdateSelectedStage={(patch) => {
+              if (selectedTarget?.kind !== 'furniture') return;
+              const targetId = selectedTarget.id;
+              mutateMap((draft) => {
+                const it = draft.furniture.find((f) => f.id === targetId);
+                if (!it || !isDaisOrStageKind(it.kind)) return;
+                if (typeof patch.heightM === 'number' && Number.isFinite(patch.heightM)) {
+                  it.heightM = Number(Math.max(0.08, Math.min(2.0, patch.heightM)).toFixed(2));
+                }
+                if (typeof patch.widthM === 'number' && Number.isFinite(patch.widthM)) {
+                  const curCx = it.x + it.w / 2;
+                  const nextW = Math.max(28, Math.min(2400, Math.round(patch.widthM * ppm)));
+                  it.w = nextW;
+                  it.x = Math.round(curCx - nextW / 2);
+                }
+                if (typeof patch.depthM === 'number' && Number.isFinite(patch.depthM)) {
+                  const curCy = it.y + it.h / 2;
+                  const nextH = Math.max(28, Math.min(2400, Math.round(patch.depthM * ppm)));
+                  it.h = nextH;
+                  it.y = Math.round(curCy - nextH / 2);
+                }
+              });
+              if (typeof patch.heightM === 'number' && Number.isFinite(patch.heightM) && patch.heightM >= 0.15) {
+                setBuilderCfg((prev) => ({
+                  ...prev,
+                  stepStairsHeightM: Number(patch.heightM!.toFixed(2)),
+                }));
+              }
             }}
             onRaiseAllBuildingFloors={(elevM) => {
               const clamped = Number(Math.max(0, Math.min(1.8, elevM)).toFixed(2));
