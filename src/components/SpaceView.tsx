@@ -3318,6 +3318,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             windowWasCut = res.didCut;
           } else if (
             placed.kind === 'rug' ||
+            placed.kind === 'stone_dais' ||
             placed.kind === 'platform' ||
             placed.kind === 'rooftop_deck'
           ) {

@@ -12,6 +12,8 @@ export const PX_PER_METER = 44;
 export const LEVEL_HEIGHT_M = 3.0;
 /** Exact vertical rise of one modular stone `stairs` flight — 3 chained flights reach 3.0m (Floor 2)! */
 export const STAIR_FLIGHT_RISE_M = 1.0;
+/** Single-step low stone classroom teacher dais height (نیم‌سن سنگی جای معلم — 1 comfortable step = 22cm). */
+export const STONE_DAIS_HEIGHT_M = 0.22;
 
 /** Converts a continuous avatar elevation (m) to its active discrete story level (0=F1, 1=F2, 2=Roof). */
 export function elevationToStoryLevel(elevM: number): StoryLevel {
@@ -76,6 +78,7 @@ export function getFloorElevation(
       it.kind !== 'stairs' &&
       it.kind !== 'tall_stairs' &&
       it.kind !== 'step_stairs' &&
+      it.kind !== 'stone_dais' &&
       it.kind !== 'rooftop_deck'
     ) {
       continue;
@@ -110,6 +113,11 @@ export function getFloorElevation(
         (currentElevM !== undefined && currentElevM >= deckY - 1.15 && currentElevM <= deckY + 0.9)
       ) {
         if (deckY > maxElev) maxElev = deckY;
+      }
+    } else if (it.kind === 'stone_dais') {
+      const topY = base + STONE_DAIS_HEIGHT_M;
+      if (currentElevM === undefined || Math.abs(currentElevM - base) <= 1.2) {
+        if (topY > maxElev) maxElev = topY;
       }
     } else if (it.kind === 'platform') {
       const topY = base + offset + STAIR_FLIGHT_RISE_M;

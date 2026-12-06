@@ -1416,10 +1416,19 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
 
             {(config.furnitureKind === 'stairs' ||
               config.furnitureKind === 'tall_stairs' ||
-              config.furnitureKind === 'step_stairs') && (
+              config.furnitureKind === 'step_stairs' ||
+              config.furnitureKind === 'stone_dais') && (
               <div className="rounded-xl border border-stone-300/80 bg-stone-100/80 p-2">
                 <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold text-stone-700">
-                  <span>{locale === 'fa' ? 'نوع سنگ پله' : 'Stone stair finish'}</span>
+                  <span>
+                    {config.furnitureKind === 'stone_dais'
+                      ? locale === 'fa'
+                        ? 'نوع سنگ نیم‌سن'
+                        : 'Stone dais finish'
+                      : locale === 'fa'
+                        ? 'نوع سنگ پله'
+                        : 'Stone stair finish'}
+                  </span>
                   <span className="text-stone-900">
                     {STONE_COLORS.find((c) => c.hex.toUpperCase() === config.color.toUpperCase())?.[
                       locale === 'fa' ? 'nameFa' : 'nameEn'

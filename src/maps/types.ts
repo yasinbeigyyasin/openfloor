@@ -134,6 +134,7 @@ export type FurnitureKind =
   | 'stairs'
   | 'tall_stairs'
   | 'step_stairs'
+  | 'stone_dais'
   | 'platform'
   | 'roof_slab'
   | 'rooftop_deck'

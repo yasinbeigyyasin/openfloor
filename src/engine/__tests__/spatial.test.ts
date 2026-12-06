@@ -11,6 +11,7 @@ import {
   raycastWalls,
   resolveCollisions,
   STAIR_FLIGHT_RISE_M,
+  STONE_DAIS_HEIGHT_M,
 } from '../geometry';
 import { NavGrid } from '../pathfinding';
 import { FloorRenderer } from '../canvasRenderer';
@@ -2590,5 +2591,45 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(rt.walls.find((w) => w.id === 'w_roof')?.plasters?.[0].finish).toBe('brick');
     expect(rt.furniture.find((f) => f.id === 'st_3')?.baseElevM).toBeCloseTo(2.0, 2);
     expect(rt.furniture.map((f) => f.kind)).toEqual(multi.furniture.map((f) => f.kind));
+  });
+
+  it('provides a walkable 1-step stone teacher dais (stone_dais) at +0.22m across all story levels with desk-on-top priority', () => {
+    const preset = FURNITURE_CATALOG.find((p) => p.kind === 'stone_dais');
+    expect(preset).toBeDefined();
+    expect(preset!.category).toBe('school');
+    expect(preset!.solid).toBe(false);
+    expect(STONE_DAIS_HEIGHT_M).toBeCloseTo(0.22, 3);
+
+    const m = cloneMap(studioMap);
+    m.floors = [
+      { x: 0, y: 0, w: 1200, h: 1200, surface: 'terrazzo', color: '#F4F0E6' },
+      { x: 100, y: 100, w: 600, h: 600, surface: 'terrazzo', color: '#F4F0E6', level: 1 },
+      { x: 100, y: 100, w: 600, h: 600, surface: 'stone', color: '#5C646D', level: 2 },
+    ];
+    m.furniture = [
+      { id: 'dais_f1', kind: 'stone_dais', x: 200, y: 200, w: 224, h: 112, color: '#C9C3B8', solid: false },
+      { id: 'desk_on_dais', kind: 'teacher_desk', x: 238, y: 226, w: 148, h: 60, solid: true },
+      { id: 'dais_f2', kind: 'stone_dais', x: 200, y: 400, w: 224, h: 112, color: '#9E9A93', solid: false, level: 1 },
+      { id: 'dais_rf', kind: 'stone_dais', x: 460, y: 400, w: 224, h: 112, color: '#C9C3B8', solid: false, level: 2 },
+    ];
+    m.seats = [];
+
+    // Ground floor single-step rise (0 -> 0.22m), outside stays 0m
+    expect(getFloorElevation(m, 312, 256, 0)).toBeCloseTo(0.22, 3);
+    expect(getFloorElevation(m, 312, 256, undefined, 0)).toBeCloseTo(0.22, 3);
+    expect(getFloorElevation(m, 150, 150, 0)).toBe(0);
+    // Floor 2 & Rooftop single-step rise without teleporting ground-floor avatar
+    expect(getFloorElevation(m, 312, 456, 0)).toBe(0);
+    expect(getFloorElevation(m, 312, 456, 3.0)).toBeCloseTo(3.22, 3);
+    expect(getFloorElevation(m, 572, 456, 6.0)).toBeCloseTo(6.22, 3);
+    // Teacher desk sitting on top of the stone dais gets hit-test priority over the low dais surface
+    expect(hitTestMapElement(m, 312, 256, 'all', 0)).toEqual({ kind: 'furniture', id: 'desk_on_dais' });
+    expect(hitTestMapElement(m, 210, 210, 'all', 0)).toEqual({ kind: 'furniture', id: 'dais_f1' });
+
+    // Round-trip through v2 `.openfloor.json`
+    const rt = applyCustomMapPatch(parseMapFile(serializeMapFile(m))!.patch);
+    expect(rt.furniture.find((f) => f.id === 'dais_f1')?.kind).toBe('stone_dais');
+    expect(rt.furniture.find((f) => f.id === 'dais_f2')?.level).toBe(1);
+    expect(rt.furniture.find((f) => f.id === 'dais_rf')?.level).toBe(2);
   });
 });

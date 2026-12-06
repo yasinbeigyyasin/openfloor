@@ -1676,6 +1676,7 @@ export class World3DEngine {
       } else if (
         item.kind === 'tall_stairs' ||
         item.kind === 'step_stairs' ||
+        item.kind === 'stone_dais' ||
         item.kind === 'roof_slab' ||
         item.kind === 'rooftop_deck' ||
         item.kind === 'canopy'
@@ -1701,6 +1702,7 @@ export class World3DEngine {
         item.kind === 'upper_cabinet';
       const isLowSurface =
         item.kind === 'rug' ||
+        item.kind === 'stone_dais' ||
         item.kind === 'platform' ||
         item.kind === 'roof_slab' ||
         item.kind === 'rooftop_deck' ||
@@ -6518,6 +6520,91 @@ export class World3DEngine {
         break;
       }
 
+      case 'stone_dais': {
+        // Classic Iranian classroom low single-step stone teacher dais (نیم‌سن سنگی یک‌پله پای تخته · 22cm tall!)
+        const dw = Math.max(1.4, w);
+        const dd = Math.max(0.95, h);
+        const dh = 0.22;
+        const capT = 0.058;
+        const riserH = dh - capT;
+        const stoneHex = item.color ?? '#C9C3B8';
+        const baseCol = new THREE.Color(stoneHex);
+        const riserHex = '#' + baseCol.clone().lerp(new THREE.Color('#57524A'), 0.26).getHexString();
+        const groutHex = '#' + baseCol.clone().lerp(new THREE.Color('#3B3732'), 0.44).getHexString();
+        const topMat = this.makeStoneMaterial(stoneHex, ghost, 0.56);
+        const riserMat = this.makeStoneMaterial(riserHex, ghost, 0.82);
+        const plinthMat = std('#4A4640', 0.9, 0.04);
+        const nosingMat = std(item.accent ?? '#5C574F', 0.48, 0.22);
+        const brassTrimMat = std('#B8A88A', 0.34, 0.62);
+
+        // 1. Subtle recessed mortar plinth groove meeting the classroom floor cleanly
+        const plinth = new THREE.Mesh(
+          new THREE.BoxGeometry(dw - 0.09, 0.024, dd - 0.09),
+          plinthMat,
+        );
+        plinth.position.set(0, 0.012, 0);
+        group.add(plinth);
+
+        // 2. Solid single-step vertical stone riser core (slightly inset under bullnose overhang!)
+        const riser = new THREE.Mesh(
+          new THREE.BoxGeometry(dw - 0.055, riserH, dd - 0.055),
+          riserMat,
+        );
+        riser.position.set(0, riserH / 2 + 0.004, 0);
+        riser.castShadow = !ghost;
+        riser.receiveShadow = !ghost;
+        group.add(riser);
+
+        // 3. Thick overhanging chiseled bullnose stone top slab (top flush at exact +0.22m!)
+        const topSlab = new THREE.Mesh(
+          new RoundedBoxGeometry(dw + 0.015, capT, dd + 0.015, 3, 0.012),
+          topMat,
+        );
+        topSlab.position.set(0, dh - capT / 2, 0);
+        topSlab.castShadow = !ghost;
+        topSlab.receiveShadow = !ghost;
+        group.add(topSlab);
+
+        if (!ghost) {
+          // 4. Crisp tiled stone slab grout lines across the dais surface
+          const groutMat = std(groutHex, 0.88);
+          const cols = Math.max(2, Math.round(dw / 0.85));
+          for (let c = 1; c < cols; c++) {
+            const gx = -dw / 2 + (c / cols) * dw;
+            const seam = new THREE.Mesh(new THREE.BoxGeometry(0.009, 0.004, dd - 0.04), groutMat);
+            seam.position.set(gx, dh + 0.001, 0);
+            group.add(seam);
+          }
+          const rows = Math.max(1, Math.round(dd / 0.85));
+          for (let r = 1; r < rows; r++) {
+            const gz = -dd / 2 + (r / rows) * dd;
+            const seam = new THREE.Mesh(new THREE.BoxGeometry(dw - 0.04, 0.004, 0.009), groutMat);
+            seam.position.set(0, dh + 0.001, gz);
+            group.add(seam);
+          }
+
+          // 5. Perimeter bullnose anti-slip step nosing grooves (prominent double groove on front +Z facing students!)
+          const frontLip = new THREE.Mesh(new THREE.BoxGeometry(dw - 0.02, 0.012, 0.022), brassTrimMat);
+          frontLip.position.set(0, dh - 0.002, dd / 2 - 0.002);
+          const frontGroove1 = new THREE.Mesh(new THREE.BoxGeometry(dw - 0.08, 0.005, 0.022), nosingMat);
+          frontGroove1.position.set(0, dh + 0.0015, dd / 2 - 0.042);
+          const frontGroove2 = new THREE.Mesh(new THREE.BoxGeometry(dw - 0.08, 0.004, 0.012), nosingMat);
+          frontGroove2.position.set(0, dh + 0.0015, dd / 2 - 0.074);
+          group.add(frontLip, frontGroove1, frontGroove2);
+
+          // Subtle side step anti-slip strips so stepping up from left/right reads crisply too
+          for (const side of [-1, 1] as const) {
+            const sideGroove = new THREE.Mesh(
+              new THREE.BoxGeometry(0.016, 0.004, dd - 0.12),
+              nosingMat,
+            );
+            sideGroove.position.set(side * (dw / 2 - 0.04), dh + 0.0015, 0);
+            group.add(sideGroove);
+          }
+        }
+        break;
+      }
+
       case 'step_stairs': {
         // Steep carved stone entrance steps with dark granite anti-slip treads & solid stone cheeks
         const sw = Math.max(1.2, w);
@@ -8174,6 +8261,7 @@ export class World3DEngine {
       } else if (
         preview.item.kind === 'tall_stairs' ||
         preview.item.kind === 'step_stairs' ||
+        preview.item.kind === 'stone_dais' ||
         preview.item.kind === 'roof_slab' ||
         preview.item.kind === 'rooftop_deck' ||
         preview.item.kind === 'canopy'

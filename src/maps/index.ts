@@ -210,7 +210,7 @@ const VALID_FURNITURE = new Set<FurnitureKind>([
   'chalkboard', 'locker',
   'noticeboard', 'lab_table', 'water_cooler', 'trash_bin',
   'doorway', 'single_door', 'double_door', 'iron_door', 'iron_double_door',
-  'window_frame', 'stairs', 'tall_stairs', 'step_stairs',
+  'window_frame', 'stairs', 'tall_stairs', 'step_stairs', 'stone_dais',
   'platform', 'roof_slab', 'rooftop_deck', 'water_tank', 'ac_unit', 'canopy', 'pillar', 'railing',
   'basketball_hoop', 'soccer_goal', 'volleyball_net',
   'kitchen_counter', 'kitchen_sink', 'fridge', 'stove', 'samovar',

@@ -1808,6 +1808,43 @@ function drawFurniture(ctx: CanvasRenderingContext2D, item: FurnitureItem) {
       break;
     }
 
+    case 'stone_dais': {
+      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+      ctx.rotate(item.rotation ?? 0);
+      // Soft single-step drop shadow
+      ctx.fillStyle = 'rgba(28, 25, 23, 0.18)';
+      ctx.fillRect(-item.w / 2 + 4, -item.h / 2 + 5, item.w, item.h);
+      // Stone slab surface
+      ctx.fillStyle = item.color ?? '#C9C3B8';
+      roundRectPath(ctx, -item.w / 2, -item.h / 2, item.w, item.h, 4);
+      ctx.fill();
+      // Stone tile grid joints
+      ctx.strokeStyle = 'rgba(72, 66, 58, 0.24)';
+      ctx.lineWidth = 1;
+      const tileCols = Math.max(2, Math.round(item.w / 40));
+      for (let i = 1; i < tileCols; i++) {
+        const tx = -item.w / 2 + (i / tileCols) * item.w;
+        ctx.beginPath();
+        ctx.moveTo(tx, -item.h / 2 + 2);
+        ctx.lineTo(tx, item.h / 2 - 2);
+        ctx.stroke();
+      }
+      if (item.h >= 72) {
+        ctx.beginPath();
+        ctx.moveTo(-item.w / 2 + 2, 0);
+        ctx.lineTo(item.w / 2 - 2, 0);
+        ctx.stroke();
+      }
+      // Crisp chiseled stone edge frame + front anti-slip step nosing (+Y)
+      ctx.strokeStyle = item.accent ?? '#5C574F';
+      ctx.lineWidth = 2.5;
+      roundRectPath(ctx, -item.w / 2 + 1, -item.h / 2 + 1, item.w - 2, item.h - 2, 4);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(60, 55, 48, 0.45)';
+      ctx.fillRect(-item.w / 2 + 5, item.h / 2 - 8, item.w - 10, 3);
+      break;
+    }
+
     case 'platform': {
       ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
       ctx.rotate(item.rotation ?? 0);
