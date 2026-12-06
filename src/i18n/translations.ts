@@ -193,6 +193,23 @@ export interface Translations {
     toolSelect: string;
     toolRoom: string;
     toolWall: string;
+    toolPlaster: string;
+    plasterModeApply: string;
+    plasterModeScrape: string;
+    plasterBandLabel: string;
+    plasterBandFull: string;
+    plasterBandLower: string;
+    plasterBandUpper: string;
+    plasterBandCustom: string;
+    plasterColorLabel: string;
+    plasterSideFront: string;
+    plasterSideBack: string;
+    plasterFillFullHint: string;
+    plasterClearWall: string;
+    plasterPatchCount: (n: number) => string;
+    plasterAppliedToast: string;
+    plasterScrapedToast: string;
+    hintPlaster: string;
     toolFurniture: string;
     toolSeat: string;
     toolZone: string;
@@ -528,6 +545,23 @@ export const translations: Record<Locale, Translations> = {
       toolSelect: 'انتخاب',
       toolRoom: 'اتاق کامل',
       toolWall: 'دیوار',
+      toolPlaster: 'گچ‌کاری',
+      plasterModeApply: 'گچ زدن',
+      plasterModeScrape: 'تراشیدن گچ',
+      plasterBandLabel: 'محدوده ارتفاع گچ',
+      plasterBandFull: 'کل ارتفاع',
+      plasterBandLower: 'نیمه پایین',
+      plasterBandUpper: 'نیمه بالا',
+      plasterBandCustom: 'آزاد (مستطیل)',
+      plasterColorLabel: 'رنگ ملات / گچ',
+      plasterSideFront: 'سمت جلو',
+      plasterSideBack: 'سمت پشت',
+      plasterFillFullHint: 'روی یک سمت دیوار کلیک و درگ کن تا فقط همان ناحیه گچ‌کاری شود (کلیک کوتاه = کل این سمت)',
+      plasterClearWall: 'حذف همه گچ‌ها',
+      plasterPatchCount: (n: number) => `${n} ناحیه گچ`,
+      plasterAppliedToast: 'لایه گچ روی دیوار کشیده شد',
+      plasterScrapedToast: 'لایه گچ از ناحیه انتخابی تراشیده شد',
+      hintPlaster: 'روی سمت دلخواه دیوار (آجری/ساده/نیم‌دیوار) بکش تا از نقطه شروع تا پایان گچ بخورد',
       toolFurniture: 'وسایل',
       toolSeat: 'صندلی',
       toolZone: 'ناحیه صدا',
@@ -862,6 +896,23 @@ export const translations: Record<Locale, Translations> = {
       toolSelect: 'Select',
       toolRoom: 'Room',
       toolWall: 'Wall',
+      toolPlaster: 'Plaster',
+      plasterModeApply: 'Apply Plaster',
+      plasterModeScrape: 'Scrape Off',
+      plasterBandLabel: 'Vertical coverage',
+      plasterBandFull: 'Full height',
+      plasterBandLower: 'Lower half',
+      plasterBandUpper: 'Upper half',
+      plasterBandCustom: 'Free box',
+      plasterColorLabel: 'Plaster tint',
+      plasterSideFront: 'Front face',
+      plasterSideBack: 'Back face',
+      plasterFillFullHint: 'Click & drag on one wall face to plaster just that region (quick click = full face)',
+      plasterClearWall: 'Clear plaster',
+      plasterPatchCount: (n: number) => `${n} plaster coat${n === 1 ? '' : 's'}`,
+      plasterAppliedToast: 'Plaster coat applied to wall face',
+      plasterScrapedToast: 'Plaster scraped from selected area',
+      hintPlaster: 'Drag along one face of a brick, solid, or half wall to plaster from point A to point B',
       toolFurniture: 'Objects',
       toolSeat: 'Seat',
       toolZone: 'Zone',

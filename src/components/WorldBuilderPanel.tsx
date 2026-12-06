@@ -18,6 +18,7 @@ import {
   Minus,
   Moon,
   MousePointer2,
+  PaintRoller,
   Plus,
   Redo2,
   RotateCw,
@@ -39,6 +40,7 @@ import {
   BUILDER_COLORS,
   FLOOR_PRESETS,
   FURNITURE_CATALOG,
+  PLASTER_COLORS,
   WALL_COLORS,
   WALL_HEIGHT_PRESETS,
   WALL_PRESETS,
@@ -48,6 +50,7 @@ import {
   type EraseFilter,
   type FurniturePreset,
   type HitTarget,
+  type PlasterBand,
 } from '../engine/builderCatalog';
 
 export interface BuilderConfig {
@@ -60,6 +63,9 @@ export interface BuilderConfig {
   wallFramedWindow: boolean;
   wallAngleSnap: boolean;
   wallChain: boolean;
+  plasterMode: 'apply' | 'scrape';
+  plasterColor: string;
+  plasterBand: PlasterBand;
   furnitureKind: FurnitureKind;
   color: string;
   rotationRad: number;
@@ -93,6 +99,7 @@ interface WorldBuilderPanelProps {
   selectedRoomDims?: { wM: string; hM: string; isFullRoom: boolean } | null;
   selectedWallColor?: string;
   selectedWallHeightM?: number;
+  selectedWallPlasterCount?: number;
   canUndo: boolean;
   canRedo: boolean;
   savedWorlds: SavedLocalWorld[];
@@ -107,6 +114,7 @@ interface WorldBuilderPanelProps {
   onRecolorSelected: (color: string) => void;
   onChangeSelectedWallMaterial: (material: WallMaterial, framedWindow?: boolean) => void;
   onChangeSelectedWallHeight: (heightM: number) => void;
+  onClearSelectedWallPlaster?: () => void;
   onChangeLighting: (mood: LightingMood) => void;
   onLoadTemplate: (mapId: MapId) => void;
   onOpenScratchModal: () => void;
@@ -133,6 +141,7 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
   selectedRoomDims,
   selectedWallColor,
   selectedWallHeightM,
+  selectedWallPlasterCount = 0,
   canUndo,
   canRedo,
   savedWorlds,
@@ -147,6 +156,7 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
   onRecolorSelected,
   onChangeSelectedWallMaterial,
   onChangeSelectedWallHeight,
+  onClearSelectedWallPlaster,
   onChangeLighting,
   onLoadTemplate,
   onOpenScratchModal,
@@ -168,6 +178,7 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
     { id: 'select', label: t.builder.toolSelect, icon: <MousePointer2 className="h-3.5 w-3.5" /> },
     { id: 'room', label: t.builder.toolRoom, icon: <LayoutGrid className="h-3.5 w-3.5" /> },
     { id: 'wall', label: t.builder.toolWall, icon: <BrickWall className="h-3.5 w-3.5" /> },
+    { id: 'plaster', label: t.builder.toolPlaster, icon: <PaintRoller className="h-3.5 w-3.5" /> },
     { id: 'furniture', label: t.builder.toolFurniture, icon: <Sofa className="h-3.5 w-3.5" /> },
     { id: 'seat', label: t.builder.toolSeat, icon: <Armchair className="h-3.5 w-3.5" /> },
     { id: 'floor', label: t.builder.toolFloor, icon: <Layers className="h-3.5 w-3.5" /> },
@@ -182,15 +193,17 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
         ? t.builder.hintRoom
         : config.tool === 'wall'
           ? t.builder.hintWall
-          : config.tool === 'furniture'
-            ? t.builder.hintFurniture
-            : config.tool === 'seat'
-              ? t.builder.hintSeat
-              : config.tool === 'zone'
-                ? t.builder.hintZone
-                : config.tool === 'floor'
-                  ? t.builder.hintFloor
-                  : t.builder.hintErase;
+          : config.tool === 'plaster'
+            ? t.builder.hintPlaster
+            : config.tool === 'furniture'
+              ? t.builder.hintFurniture
+              : config.tool === 'seat'
+                ? t.builder.hintSeat
+                : config.tool === 'zone'
+                  ? t.builder.hintZone
+                  : config.tool === 'floor'
+                    ? t.builder.hintFloor
+                    : t.builder.hintErase;
 
   const filteredFurniture = FURNITURE_CATALOG.filter((it) => it.category === furnCat);
   const rotDeg = Math.round((((config.rotationRad * 180) / Math.PI) % 360 + 360) % 360);
@@ -326,8 +339,8 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
         )}
       </div>
 
-      {/* Tool strip (4×2 crisp layout incl. Draw Full Room tool) */}
-      <div className="grid grid-cols-4 gap-1 border-b border-[var(--color-border)] p-2">
+      {/* Tool strip (3×3 balanced layout incl. Wall Plastering tool) */}
+      <div className="grid grid-cols-3 gap-1 border-b border-[var(--color-border)] p-2">
         {tools.map((tool) => {
           const active = config.tool === tool.id;
           const isErase = tool.id === 'erase';
@@ -596,6 +609,21 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                     ))}
                   </div>
                 </div>
+
+                {selectedWallPlasterCount > 0 && onClearSelectedWallPlaster && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-2 py-1.5">
+                    <span className="text-[10.5px] font-semibold text-amber-900">
+                      {t.builder.plasterPatchCount(selectedWallPlasterCount)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onClearSelectedWallPlaster}
+                      className="rounded-md bg-white px-2 py-0.5 text-[10px] font-semibold text-red-700 border border-red-200 hover:bg-red-50 cursor-pointer"
+                    >
+                      {t.builder.plasterClearWall}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -971,6 +999,122 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                 <span>{t.builder.wallChainLabel}</span>
               </label>
             </div>
+          </div>
+        )}
+
+        {/* PLASTER tool — Partial & one-sided wall plastering / scraping */}
+        {config.tool === 'plaster' && (
+          <div className="space-y-2.5 rounded-xl border border-stone-200 bg-white/80 p-2.5">
+            {/* Apply vs Scrape toggle */}
+            <div className="grid grid-cols-2 gap-1 rounded-xl bg-stone-100 p-1">
+              <button
+                type="button"
+                onClick={() => onChangeConfig({ plasterMode: 'apply' })}
+                className={`rounded-lg py-1.5 text-[11px] font-bold transition cursor-pointer ${
+                  config.plasterMode === 'apply'
+                    ? 'bg-[var(--color-ink)] text-white shadow-xs'
+                    : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
+                }`}
+              >
+                {t.builder.plasterModeApply}
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeConfig({ plasterMode: 'scrape' })}
+                className={`rounded-lg py-1.5 text-[11px] font-bold transition cursor-pointer ${
+                  config.plasterMode === 'scrape'
+                    ? 'bg-red-600 text-white shadow-xs'
+                    : 'text-[var(--color-ink-muted)] hover:text-red-700'
+                }`}
+              >
+                {t.builder.plasterModeScrape}
+              </button>
+            </div>
+
+            {/* Vertical coverage band */}
+            <div>
+              <div className="mb-1 text-[10.5px] font-semibold text-[var(--color-ink-muted)]">
+                {t.builder.plasterBandLabel}
+              </div>
+              <div className="grid grid-cols-2 gap-1">
+                {(
+                  [
+                    ['full', t.builder.plasterBandFull],
+                    ['lower', t.builder.plasterBandLower],
+                    ['upper', t.builder.plasterBandUpper],
+                    ['custom', t.builder.plasterBandCustom],
+                  ] as const
+                ).map(([bandId, label]) => {
+                  const active = config.plasterBand === bandId;
+                  return (
+                    <button
+                      key={bandId}
+                      type="button"
+                      onClick={() => onChangeConfig({ plasterBand: bandId })}
+                      className={`rounded-lg border px-2 py-1.5 text-[10.5px] font-semibold transition cursor-pointer ${
+                        active
+                          ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/12 text-[var(--color-ink)]'
+                          : 'border-[var(--color-border)] bg-white text-[var(--color-ink-muted)] hover:bg-black/5'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Plaster color swatches + custom picker */}
+            {config.plasterMode === 'apply' && (
+              <div>
+                <div className="mb-1.5 flex items-center justify-between text-[10.5px] font-semibold text-[var(--color-ink-muted)]">
+                  <span>{t.builder.plasterColorLabel}</span>
+                  <span className="font-mono text-[10px] text-[var(--color-ink)]">
+                    {(
+                      PLASTER_COLORS.find(
+                        (c) => c.hex.toUpperCase() === config.plasterColor.toUpperCase(),
+                      )?.[locale === 'fa' ? 'nameFa' : 'nameEn'] ?? config.plasterColor
+                    )}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {PLASTER_COLORS.map((preset) => {
+                    const active =
+                      preset.hex.toUpperCase() === config.plasterColor.toUpperCase();
+                    return (
+                      <button
+                        key={preset.hex}
+                        type="button"
+                        title={locale === 'fa' ? preset.nameFa : preset.nameEn}
+                        onClick={() => onChangeConfig({ plasterColor: preset.hex })}
+                        style={{ backgroundColor: preset.hex }}
+                        className={`h-6 w-6 rounded-full border shadow-xs transition cursor-pointer ${
+                          active
+                            ? 'scale-110 border-[var(--color-ink)] ring-2 ring-[var(--color-accent)]'
+                            : 'border-black/20 hover:scale-105'
+                        }`}
+                      />
+                    );
+                  })}
+                  <label
+                    title={t.builder.plasterColorLabel}
+                    className="relative flex h-6 w-6 items-center justify-center overflow-hidden rounded-full border border-dashed border-stone-400 bg-white text-[10px] font-bold text-stone-600 hover:border-stone-700 cursor-pointer"
+                  >
+                    +
+                    <input
+                      type="color"
+                      value={config.plasterColor}
+                      onChange={(e) => onChangeConfig({ plasterColor: e.target.value })}
+                      className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
+
+            <p className="rounded-lg bg-stone-100/90 px-2 py-1.5 text-[10px] leading-relaxed text-[var(--color-ink-muted)]">
+              {t.builder.plasterFillFullHint}
+            </p>
           </div>
         )}
 

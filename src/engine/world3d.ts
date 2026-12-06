@@ -11,6 +11,7 @@ import type {
   MapZone,
   SeatPoint,
   WallMaterial,
+  WallPlasterSide,
   WallSegment,
   ZoneKind,
 } from '../maps/types';
@@ -26,6 +27,8 @@ import type { Waypoint } from './pathfinding';
 import {
   computeWallCornerJoins,
   getRoomCornerPos,
+  getWallPlasterVerticalBounds,
+  isWallPlasterable,
   matchesEraseFilter,
   mergeRoomWalls,
   type AngledCornerPost,
@@ -36,6 +39,7 @@ import {
   type RectCorner,
   type RoomRect,
   type WallEndJoin,
+  type WallFacePick,
 } from './builderCatalog';
 import type { RenderDemoSource, RenderPeer } from './canvasRenderer';
 import {
@@ -103,6 +107,20 @@ export type BuilderPreview3D =
       autoMerge?: boolean;
       openedSegments?: OpenedWallHighlight[];
       level?: 0 | 1;
+    }
+  | {
+      kind: 'plaster';
+      wallId: string;
+      side: WallPlasterSide;
+      u1: number;
+      u2: number;
+      v1: number;
+      v2: number;
+      color: string;
+      mode: 'apply' | 'scrape';
+      /** True while merely hovering before drag starts */
+      isHover?: boolean;
+      cursorU?: number;
     };
 
 export interface World3DRenderParams {
@@ -245,6 +263,20 @@ export class World3DEngine {
   private readonly hillMats: THREE.MeshBasicMaterial[] = [];
   private readonly surroundMesh: THREE.Mesh;
   private readonly mapGroup = new THREE.Group();
+  private wallFaceRecords = new Map<
+    string,
+    {
+      wall: WallSegment;
+      join: WallEndJoin;
+      group: THREE.Object3D;
+      lenM: number;
+      thickM: number;
+      effLenPx: number;
+      baseY: number;
+      topY: number;
+      levelY: number;
+    }
+  >();
   private readonly upperFloorGroup = new THREE.Group();
   private readonly roofMaterials: THREE.MeshStandardMaterial[] = [];
   private readonly fpCeilingGroup = new THREE.Group();
@@ -659,6 +691,132 @@ export class World3DEngine {
       }
     }
     return bestTarget;
+  }
+
+  /**
+   * Picks an exact face ('front' | 'back') and normalized (u, v) coordinates on a plasterable 3D wall.
+   * When `lockWallId` is provided (active drag), intersects the infinite vertical face plane so swiping
+   * past wall corners or top/bottom edges tracks seamlessly and clamps flush to 0..1.
+   */
+  public pickWallFaceAtScreen(
+    clientX: number,
+    clientY: number,
+    rect: DOMRect,
+    lockWallId?: string,
+    lockSide?: WallPlasterSide,
+  ): WallFacePick | null {
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+
+    if (lockWallId) {
+      const rec = this.wallFaceRecords.get(lockWallId);
+      if (!rec) return null;
+      rec.group.updateMatrixWorld(true);
+      const side: WallPlasterSide = lockSide ?? 'front';
+      const sideSign = side === 'back' ? -1 : 1;
+      const planePt = new THREE.Vector3(0, rec.baseY, sideSign * (rec.thickM * 0.5));
+      rec.group.localToWorld(planePt);
+      const q = new THREE.Quaternion();
+      rec.group.getWorldQuaternion(q);
+      const planeNormal = new THREE.Vector3(0, 0, sideSign).applyQuaternion(q).normalize();
+      const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(planeNormal, planePt);
+      const hitWorld = new THREE.Vector3();
+      if (!this.raycaster.ray.intersectPlane(plane, hitWorld)) {
+        return null;
+      }
+      const localPt = rec.group.worldToLocal(hitWorld.clone());
+      let u = Math.max(0, Math.min(1, (localPt.x + rec.lenM * 0.5) / Math.max(0.05, rec.lenM)));
+      if (u <= 0.028) u = 0;
+      if (u >= 0.972) u = 1;
+      let v = Math.max(
+        0,
+        Math.min(1, (localPt.y - rec.baseY) / Math.max(0.05, rec.topY - rec.baseY)),
+      );
+      if (v <= 0.03) v = 0;
+      if (v >= 0.97) v = 1;
+      return {
+        wallId: rec.wall.id,
+        side,
+        u: Number(u.toFixed(4)),
+        v: Number(v.toFixed(4)),
+        effLenPx: rec.effLenPx,
+      };
+    }
+
+    const hits = this.raycaster.intersectObjects(this.pickableObjects, true);
+    for (let i = 0; i < hits.length; i++) {
+      const h = hits[i];
+      let hidden = false;
+      let visCheck: THREE.Object3D | null = h.object;
+      while (visCheck) {
+        if (!visCheck.visible) {
+          hidden = true;
+          break;
+        }
+        visCheck = visCheck.parent;
+      }
+      if (hidden) continue;
+
+      let cur: THREE.Object3D | null = h.object;
+      let target: HitTarget | undefined;
+      while (cur) {
+        if (cur.userData?.hitTarget) {
+          target = cur.userData.hitTarget as HitTarget;
+          break;
+        }
+        cur = cur.parent;
+      }
+      if (!target || target.kind !== 'wall') continue;
+
+      const rec = this.wallFaceRecords.get(target.id);
+      if (!rec || !isWallPlasterable(rec.wall)) continue;
+
+      rec.group.updateMatrixWorld(true);
+      const localPt = rec.group.worldToLocal(h.point.clone());
+
+      // Determine which face ('front' = +local Z, 'back' = -local Z) was hit or faces the camera
+      let side: WallPlasterSide;
+      if (h.face) {
+        const worldNormal = h.face.normal
+          .clone()
+          .transformDirection(h.object.matrixWorld);
+        const invQ = new THREE.Quaternion();
+        rec.group.getWorldQuaternion(invQ).invert();
+        const localNormal = worldNormal.applyQuaternion(invQ);
+        if (Math.abs(localNormal.z) > 0.45) {
+          side = localNormal.z >= 0 ? 'front' : 'back';
+        } else {
+          // Clicked top coping or narrow edge: pick the face oriented toward the camera
+          const camLocal = rec.group.worldToLocal(this.camera.position.clone());
+          side = camLocal.z >= 0 ? 'front' : 'back';
+        }
+      } else {
+        const camLocal = rec.group.worldToLocal(this.camera.position.clone());
+        side = camLocal.z >= 0 ? 'front' : 'back';
+      }
+
+      let u = Math.max(0, Math.min(1, (localPt.x + rec.lenM * 0.5) / Math.max(0.05, rec.lenM)));
+      if (u <= 0.028) u = 0;
+      if (u >= 0.972) u = 1;
+      let v = Math.max(
+        0,
+        Math.min(1, (localPt.y - rec.baseY) / Math.max(0.05, rec.topY - rec.baseY)),
+      );
+      if (v <= 0.03) v = 0;
+      if (v >= 0.97) v = 1;
+
+      return {
+        wallId: rec.wall.id,
+        side,
+        u: Number(u.toFixed(4)),
+        v: Number(v.toFixed(4)),
+        effLenPx: rec.effLenPx,
+      };
+    }
+
+    return null;
   }
 
   /**
@@ -1367,11 +1525,31 @@ export class World3DEngine {
 
     // Walls (solid acoustic, brick masonry, framed glass, cypress hedge, oak half-wall)
     // Seamless corner joining eliminates exterior corner notches & Z-fighting at L/T/+ & 45° corners!
+    this.wallFaceRecords.clear();
     const { joins: wallJoins, angledPosts } = computeWallCornerJoins(map.walls);
     for (let wi = 0; wi < map.walls.length; wi++) {
       const wall = map.walls[wi];
-      const obj = this.buildWallObject(wall, false, wallJoins[wi]);
+      const join = wallJoins[wi];
+      const obj = this.buildWallObject(wall, false, join);
       this.tagPickable(obj, { kind: 'wall', id: wall.id }, 0.08);
+      if (isWallPlasterable(wall)) {
+        const rLen = Math.hypot(wall.x2 - wall.x1, wall.y2 - wall.y1);
+        const effLenPx = Math.max(4, rLen + join.extStartPx + join.extEndPx);
+        const lenM = Math.max(0.08, effLenPx * this.s);
+        const thickM = Math.max(this.isCompactScale ? 0.08 : 0.14, wall.thickness * this.s);
+        const { baseY, topY } = getWallPlasterVerticalBounds(wall);
+        this.wallFaceRecords.set(wall.id, {
+          wall,
+          join,
+          group: obj,
+          lenM,
+          thickM,
+          effLenPx,
+          baseY,
+          topY,
+          levelY: wall.level === 1 ? LEVEL_HEIGHT_M : 0,
+        });
+      }
       if (wall.level === 1) {
         this.upperFloorGroup.add(obj);
       } else {
@@ -2211,6 +2389,57 @@ export class World3DEngine {
         );
         ledge.position.set(ledgeT.tX, h + (isButted ? 0.029 : 0.03), 0);
         group.add(ledge);
+      }
+    }
+
+    // Physical partial / one-sided lime-plaster relief coats (2.4cm proud with realistic stepped mortar rim!)
+    if (!ghost && isWallPlasterable(wall) && wall.plasters && wall.plasters.length > 0) {
+      const { baseY, topY } = getWallPlasterVerticalBounds(wall);
+      const shaftH = Math.max(0.08, topY - baseY);
+      const coatDepth = 0.024;
+      const embed = 0.003;
+      const proud = coatDepth - embed;
+
+      for (const patch of wall.plasters) {
+        const u1 = Math.max(0, Math.min(1, Math.min(patch.u1, patch.u2)));
+        const u2 = Math.max(0, Math.min(1, Math.max(patch.u1, patch.u2)));
+        if (u2 - u1 < 0.008) continue;
+        const v1 = Math.max(0, Math.min(1, Math.min(patch.v1 ?? 0, patch.v2 ?? 1)));
+        const v2 = Math.max(0, Math.min(1, Math.max(patch.v1 ?? 0, patch.v2 ?? 1)));
+        if (v2 - v1 < 0.03) continue;
+
+        let xStart = -len / 2 + u1 * len;
+        let xEnd = -len / 2 + u2 * len;
+        // Seamlessly wrap exterior plaster across the winner wall's exposed end cap at 90° L-corners
+        if (u1 <= 0.002 && join?.outerWrapStartSide === patch.side && join.outerWrapStartPx) {
+          xStart -= join.outerWrapStartPx * this.s + proud;
+        }
+        if (u2 >= 0.998 && join?.outerWrapEndSide === patch.side && join.outerWrapEndPx) {
+          xEnd += join.outerWrapEndPx * this.s + proud;
+        }
+        const pLen = Math.max(0.04, xEnd - xStart);
+        const pCx = (xStart + xEnd) / 2;
+        const pH = Math.max(0.04, (v2 - v1) * shaftH);
+        const pCy = baseY + ((v1 + v2) / 2) * shaftH;
+        const sideSign = patch.side === 'back' ? -1 : 1;
+        const hex = /^#[0-9a-fA-F]{6}$/.test(patch.color) ? patch.color : '#F4EFE6';
+
+        const faceMat = this.makePlasterMaterial(hex, Math.max(0.45, pLen));
+        const rimColor = new THREE.Color(hex).lerp(new THREE.Color('#7C7266'), 0.16);
+        const rimMat = new THREE.MeshStandardMaterial({
+          color: rimColor,
+          roughness: 0.94,
+          metalness: 0.0,
+        });
+        // BoxGeometry materials: [+X, -X, +Y, -Y, +Z, -Z]
+        const coatMesh = new THREE.Mesh(
+          new THREE.BoxGeometry(pLen, pH, coatDepth),
+          [rimMat, rimMat, rimMat, rimMat, faceMat, faceMat],
+        );
+        coatMesh.position.set(pCx, pCy, sideSign * (thick / 2 + coatDepth / 2 - embed));
+        coatMesh.castShadow = true;
+        coatMesh.receiveShadow = true;
+        group.add(coatMesh);
       }
     }
 
@@ -5943,6 +6172,96 @@ export class World3DEngine {
     this.clearGroup(this.previewGroup);
 
     if (preview.kind === 'none') return;
+
+    if (preview.kind === 'plaster') {
+      const rec = this.wallFaceRecords.get(preview.wallId);
+      if (!rec) return;
+      const shaftH = Math.max(0.08, rec.topY - rec.baseY);
+      const sideSign = preview.side === 'back' ? -1 : 1;
+      const zOff = sideSign * (rec.thickM * 0.5 + 0.032);
+
+      const pGroup = new THREE.Group();
+      pGroup.position.copy(rec.group.position);
+      pGroup.rotation.copy(rec.group.rotation);
+
+      const u1 = Math.max(0, Math.min(1, Math.min(preview.u1, preview.u2)));
+      const u2 = Math.max(0, Math.min(1, Math.max(preview.u1, preview.u2)));
+      const v1 = Math.max(0, Math.min(1, Math.min(preview.v1, preview.v2)));
+      const v2 = Math.max(0, Math.min(1, Math.max(preview.v1, preview.v2)));
+
+      if (preview.isHover) {
+        // Subtle face tint showing which side will be plastered + vertical trowel guide line
+        const isScrape = preview.mode === 'scrape';
+        const tintHex = isScrape ? '#EF4444' : preview.color;
+        const pH = Math.max(0.08, (v2 - v1) * shaftH);
+        const pCy = rec.baseY + ((v1 + v2) / 2) * shaftH;
+        const faceWash = new THREE.Mesh(
+          new THREE.BoxGeometry(rec.lenM, pH, 0.014),
+          new THREE.MeshBasicMaterial({
+            color: tintHex,
+            transparent: true,
+            opacity: isScrape ? 0.2 : 0.28,
+            depthWrite: false,
+          }),
+        );
+        faceWash.position.set(0, pCy, zOff);
+        pGroup.add(faceWash);
+
+        const cu = Math.max(0, Math.min(1, preview.cursorU ?? 0.5));
+        const guide = new THREE.Mesh(
+          new THREE.BoxGeometry(0.055, pH + 0.04, 0.028),
+          new THREE.MeshBasicMaterial({
+            color: isScrape ? '#DC2626' : '#10B981',
+          }),
+        );
+        guide.position.set(-rec.lenM / 2 + cu * rec.lenM, pCy, zOff + sideSign * 0.008);
+        pGroup.add(guide);
+      } else {
+        // Active drag region: crisp translucent coat + glowing start/end edge rails
+        const isScrape = preview.mode === 'scrape';
+        let xStart = -rec.lenM / 2 + u1 * rec.lenM;
+        let xEnd = -rec.lenM / 2 + u2 * rec.lenM;
+        if (u1 <= 0.002 && rec.join.outerWrapStartSide === preview.side && rec.join.outerWrapStartPx) {
+          xStart -= rec.join.outerWrapStartPx * this.s + 0.021;
+        }
+        if (u2 >= 0.998 && rec.join.outerWrapEndSide === preview.side && rec.join.outerWrapEndPx) {
+          xEnd += rec.join.outerWrapEndPx * this.s + 0.021;
+        }
+        const pLen = Math.max(0.06, xEnd - xStart);
+        const pCx = (xStart + xEnd) / 2;
+        const pH = Math.max(0.06, (v2 - v1) * shaftH);
+        const pCy = rec.baseY + ((v1 + v2) / 2) * shaftH;
+
+        const ghostCoat = new THREE.Mesh(
+          new THREE.BoxGeometry(pLen, pH, 0.028),
+          new THREE.MeshStandardMaterial({
+            color: isScrape ? '#EF4444' : preview.color,
+            roughness: 0.85,
+            transparent: true,
+            opacity: isScrape ? 0.5 : 0.78,
+          }),
+        );
+        ghostCoat.position.set(pCx, pCy, zOff);
+        pGroup.add(ghostCoat);
+
+        const railMat = new THREE.MeshBasicMaterial({
+          color: isScrape ? '#DC2626' : '#10B981',
+        });
+        for (const rx of [xStart, xEnd]) {
+          const rail = new THREE.Mesh(new THREE.BoxGeometry(0.045, pH + 0.03, 0.042), railMat);
+          rail.position.set(rx, pCy, zOff + sideSign * 0.006);
+          pGroup.add(rail);
+        }
+        for (const ry of [rec.baseY + v1 * shaftH, rec.baseY + v2 * shaftH]) {
+          const hRail = new THREE.Mesh(new THREE.BoxGeometry(pLen + 0.04, 0.04, 0.042), railMat);
+          hRail.position.set(pCx, ry, zOff + sideSign * 0.006);
+          pGroup.add(hRail);
+        }
+      }
+
+      this.previewGroup.add(pGroup);
+      return;
+    }
 
     if (preview.kind === 'wall') {
       const lenPx = Math.hypot(preview.x2 - preview.x1, preview.y2 - preview.y1);

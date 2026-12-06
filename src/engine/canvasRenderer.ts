@@ -1685,6 +1685,51 @@ function drawWall(ctx: CanvasRenderingContext2D, rawW: WallSegment, join?: WallE
     ctx.stroke();
   }
 
+  // One-sided partial plaster coats drawn cleanly as crisp offset bands along the plastered face
+  if (
+    rawW.plasters &&
+    rawW.plasters.length > 0 &&
+    (w.material === 'brick' || w.material === 'solid' || w.material === 'half')
+  ) {
+    const edx = w.x2 - w.x1;
+    const edy = w.y2 - w.y1;
+    const eLen = Math.hypot(edx, edy);
+    if (eLen > 1e-3) {
+      const ux = edx / eLen;
+      const uy = edy / eLen;
+      const frontNx = -uy;
+      const frontNy = ux;
+      const bandW = Math.max(4, Math.min(7, w.thickness * 0.34));
+      const offset = w.thickness * 0.5 + bandW * 0.35;
+      ctx.shadowColor = 'transparent';
+      ctx.lineCap = 'butt';
+      for (const p of rawW.plasters) {
+        const sSign = p.side === 'back' ? -1 : 1;
+        const ox = frontNx * offset * sSign;
+        const oy = frontNy * offset * sSign;
+        const u1 = Math.max(0, Math.min(1, Math.min(p.u1, p.u2)));
+        const u2 = Math.max(0, Math.min(1, Math.max(p.u1, p.u2)));
+        if (u2 - u1 < 0.008) continue;
+        const px1 = w.x1 + edx * u1 + ox;
+        const py1 = w.y1 + edy * u1 + oy;
+        const px2 = w.x1 + edx * u2 + ox;
+        const py2 = w.y1 + edy * u2 + oy;
+        ctx.strokeStyle = 'rgba(28, 25, 23, 0.45)';
+        ctx.lineWidth = bandW + 2;
+        ctx.beginPath();
+        ctx.moveTo(px1, py1);
+        ctx.lineTo(px2, py2);
+        ctx.stroke();
+        ctx.strokeStyle = /^#[0-9a-fA-F]{6}$/.test(p.color) ? p.color : '#F4EFE6';
+        ctx.lineWidth = bandW;
+        ctx.beginPath();
+        ctx.moveTo(px1, py1);
+        ctx.lineTo(px2, py2);
+        ctx.stroke();
+      }
+    }
+  }
+
   ctx.restore();
 }
 

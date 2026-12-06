@@ -38,7 +38,12 @@ export function cloneMap(map: MapDefinition): MapDefinition {
       ...z,
       labelPos: z.labelPos ? { ...z.labelPos } : undefined,
     })),
-    walls: map.walls.map((w) => ({ ...w })),
+    walls: map.walls.map((w) => ({
+      ...w,
+      ...(w.plasters && w.plasters.length > 0
+        ? { plasters: w.plasters.map((p) => ({ ...p })) }
+        : {}),
+    })),
     furniture: map.furniture.map((it) => ({ ...it })),
     seats: map.seats.map((s) => ({ ...s })),
     windows: map.windows.map((w) => ({ ...w })),
@@ -56,7 +61,12 @@ export function toCustomMapPatch(map: MapDefinition): CustomMapPatch {
     background: map.background,
     floors: map.floors.map((f, i) => ({ ...f, id: f.id ?? `fl_${i}` })),
     zones: map.zones.map((z) => ({ ...z })),
-    walls: map.walls.map((w) => ({ ...w })),
+    walls: map.walls.map((w) => ({
+      ...w,
+      ...(w.plasters && w.plasters.length > 0
+        ? { plasters: w.plasters.map((p) => ({ ...p })) }
+        : {}),
+    })),
     furniture: map.furniture.map((it) => ({
       id: it.id,
       kind: it.kind,
@@ -260,6 +270,35 @@ export function applyCustomMapPatch(patch: CustomMapPatch): MapDefinition {
         : undefined,
     heightM: typeof w.heightM === 'number' && Number.isFinite(w.heightM) ? clamp(w.heightM, 0.8, 6.5) : undefined,
     level: w.level === 1 ? 1 : undefined,
+    plasters: Array.isArray(w.plasters) && w.plasters.length > 0
+      ? w.plasters
+          .slice(0, 24)
+          .map((p) => {
+            const rawU1 = typeof p?.u1 === 'number' && Number.isFinite(p.u1) ? clamp(p.u1, 0, 1) : 0;
+            const rawU2 = typeof p?.u2 === 'number' && Number.isFinite(p.u2) ? clamp(p.u2, 0, 1) : 0;
+            const u1 = Math.min(rawU1, rawU2);
+            const u2 = Math.max(rawU1, rawU2);
+            const rawV1 = typeof p?.v1 === 'number' && Number.isFinite(p.v1) ? clamp(p.v1, 0, 1) : 0;
+            const rawV2 = typeof p?.v2 === 'number' && Number.isFinite(p.v2) ? clamp(p.v2, 0, 1) : 1;
+            const v1 = Math.min(rawV1, rawV2);
+            const v2 = Math.max(rawV1, rawV2);
+            const color =
+              typeof p?.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(p.color.trim())
+                ? p.color.trim()
+                : '#F4EFE6';
+            const side: 'front' | 'back' = p?.side === 'back' ? 'back' : 'front';
+            return {
+              side,
+              u1: Number(u1.toFixed(4)),
+              u2: Number(u2.toFixed(4)),
+              ...(v1 > 0.001 || v2 < 0.999
+                ? { v1: Number(v1.toFixed(4)), v2: Number(v2.toFixed(4)) }
+                : {}),
+              color,
+            };
+          })
+          .filter((p) => p.u2 - p.u1 >= 0.01 && (p.v2 ?? 1) - (p.v1 ?? 0) >= 0.04)
+      : undefined,
   }));
 
   base.furniture = (patch.furniture ?? []).slice(0, 800).map((it, i): FurnitureItem => ({

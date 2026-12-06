@@ -39,7 +39,15 @@ import {
   type SavedLocalWorld,
   type ScratchMapOptions,
 } from '../maps';
-import type { FurnitureItem, MapDefinition, MapZone, SeatPoint, WallMaterial } from '../maps/types';
+import type {
+  FurnitureItem,
+  MapDefinition,
+  MapZone,
+  SeatPoint,
+  WallMaterial,
+  WallPlasterSide,
+  WallSegment,
+} from '../maps/types';
 import {
   computeAcousticLink,
   findZoneAt,
@@ -70,19 +78,26 @@ import {
   type CameraMode,
 } from '../engine/world3d';
 import {
+  applyWallPlaster,
   buildAutoSeatsForFurniture,
   buildRoomElements,
   captureRoomResizeSnapshot,
   computeResizedRect,
   computeResizedRoomFromSnapshot,
+  computeWallCornerJoins,
   describeHitTarget,
   FLOOR_PRESETS,
   FURNITURE_CATALOG,
+  getEffectiveWallFrame,
   getRoomCornerPos,
+  getWallPlasterVerticalBounds,
   hitTestMapElement,
   hitTestRoomCorner2D,
   makeId,
   mergeRoomWalls,
+  pickWallFace2D,
+  removeWallPlaster,
+  resolvePlasterBandV,
   resolveResizableBounds,
   snapCoord,
   snapOpeningToWall,
@@ -94,6 +109,7 @@ import {
   ZONE_STYLE_PRESETS,
   type EraseFilter,
   type HitTarget,
+  type WallFacePick,
   type OpenedWallHighlight,
   type RectCorner,
   type RoomRect,
@@ -202,6 +218,9 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     wallFramedWindow: true,
     wallAngleSnap: true,
     wallChain: false,
+    plasterMode: 'apply',
+    plasterColor: '#F4EFE6',
+    plasterBand: 'full',
     furnitureKind: 'doorway',
     color: '#8A6340',
     rotationRad: 0,
@@ -412,7 +431,15 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
   const dragRef = useRef<{
     active: boolean;
-    mode: 'pan' | 'orbit' | 'build_wall' | 'build_rect' | 'build_move' | 'build_resize_room' | 'build_erase';
+    mode:
+      | 'pan'
+      | 'orbit'
+      | 'build_wall'
+      | 'build_plaster'
+      | 'build_rect'
+      | 'build_move'
+      | 'build_resize_room'
+      | 'build_erase';
     moved: boolean;
     pointerId: number;
     startX: number;
@@ -434,6 +461,11 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     resizeCorner?: RectCorner;
     resizeSnapshot?: RoomResizeSnapshot;
     resizeLastRect?: RoomRect;
+    plasterWallId?: string;
+    plasterSide?: WallPlasterSide;
+    plasterStartU?: number;
+    plasterStartV?: number;
+    plasterEffLenPx?: number;
   }>({
     active: false,
     mode: 'pan',
@@ -2615,6 +2647,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                     : null;
                   draw2DBuilderOverlay(ctx, vw, vh, dpr, cam, builderPreviewRef.current, {
                     ppm: curPpm,
+                    walls: curMap.walls,
                     resizeBounds: rInfo ? { rect: rInfo.rect, kind: rInfo.kind } : null,
                     hoveredCorner: hoveredCornerRef.current,
                     activeCorner: activeResizeCornerRef.current,
@@ -2805,6 +2838,41 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   );
 
   /** Picks exact 3D geometry first via Three.js raycaster, then falls back to 2D floor hit-test */
+  const pickWallFaceAt = useCallback(
+    (
+      clientX: number,
+      clientY: number,
+      worldPt: { x: number; y: number },
+      lockWallId?: string,
+      lockSide?: WallPlasterSide,
+    ): WallFacePick | null => {
+      const canvas = canvasRef.current;
+      if (is3DRef.current && world3dRef.current && canvas) {
+        return world3dRef.current.pickWallFaceAtScreen(
+          clientX,
+          clientY,
+          canvas.getBoundingClientRect(),
+          lockWallId,
+          lockSide,
+        );
+      }
+      const walls = mapRef.current.walls;
+      const { joins } = computeWallCornerJoins(walls);
+      const maxDist = 36 / Math.max(0.4, cameraRef.current.zoom);
+      return pickWallFace2D(
+        walls,
+        joins,
+        worldPt.x,
+        worldPt.y,
+        builderCfgRef.current.buildLevel,
+        maxDist,
+        lockWallId,
+        lockSide,
+      );
+    },
+    [],
+  );
+
   const pickElementAt = useCallback(
     (clientX: number, clientY: number, worldPt: { x: number; y: number }, filter: EraseFilter = 'all'): HitTarget | null => {
       const canvas = canvasRef.current;
@@ -2981,6 +3049,79 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
       const sx = snapWithCfg(wClamped.x, cfg);
       const sy = snapWithCfg(wClamped.y, cfg);
+
+      if (cfg.tool === 'plaster') {
+        const hit = pickWallFaceAt(e.clientX, e.clientY, wClamped);
+        if (hit) {
+          const { v1, v2 } = resolvePlasterBandV(cfg.plasterBand, hit.v, hit.v);
+          builderPreviewRef.current = {
+            kind: 'plaster',
+            wallId: hit.wallId,
+            side: hit.side,
+            u1: hit.u,
+            u2: hit.u,
+            v1,
+            v2,
+            color: cfg.plasterColor,
+            mode: cfg.plasterMode,
+            isHover: false,
+          };
+          const sideLbl =
+            hit.side === 'front' ? tRef.current.builder.plasterSideFront : tRef.current.builder.plasterSideBack;
+          setRoomActionHint({
+            label: `${cfg.plasterMode === 'scrape' ? tRef.current.builder.plasterModeScrape : tRef.current.builder.plasterModeApply} · ${sideLbl}`,
+            tone: cfg.plasterMode === 'scrape' ? 'orange' : 'emerald',
+          });
+          dragRef.current = {
+            active: true,
+            mode: 'build_plaster',
+            moved: false,
+            pointerId: e.pointerId,
+            startX: e.clientX,
+            startY: e.clientY,
+            worldStartX: wClamped.x,
+            worldStartY: wClamped.y,
+            camStartX: cam3d.targetX,
+            camStartY: cam3d.targetY,
+            yawStart: cam3d.yaw,
+            pitchStart: cam3d.pitch,
+            fpPitchStart: cam3d.fpPitch,
+            moveTarget: null,
+            moveOrigX: 0,
+            moveOrigY: 0,
+            moveRecordedUndo: false,
+            plasterWallId: hit.wallId,
+            plasterSide: hit.side,
+            plasterStartU: hit.u,
+            plasterStartV: hit.v,
+            plasterEffLenPx: hit.effLenPx,
+          };
+          return;
+        }
+        // Clicked empty space with Plaster tool -> smoothly orbit/pan so moving to the other side of a wall is effortless!
+        builderPreviewRef.current = { kind: 'none' };
+        setRoomActionHint(null);
+        dragRef.current = {
+          active: true,
+          mode: is3DRef.current ? 'orbit' : 'pan',
+          moved: false,
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          worldStartX: wClamped.x,
+          worldStartY: wClamped.y,
+          camStartX: is3DRef.current ? cam3d.targetX : cameraRef.current.x,
+          camStartY: is3DRef.current ? cam3d.targetY : cameraRef.current.y,
+          yawStart: cam3d.yaw,
+          pitchStart: cam3d.pitch,
+          fpPitchStart: cam3d.fpPitch,
+          moveTarget: null,
+          moveOrigX: 0,
+          moveOrigY: 0,
+          moveRecordedUndo: false,
+        };
+        return;
+      }
 
       if (cfg.tool === 'wall') {
         const wp = WALL_PRESETS.find((p) => p.material === cfg.wallMaterial) ?? WALL_PRESETS[0];
@@ -3404,6 +3545,54 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         return;
       }
 
+      if (d.mode === 'build_plaster' && d.plasterWallId && d.plasterSide) {
+        const pt = screenToWorld(e.clientX, e.clientY);
+        const cfg = builderCfgRef.current;
+        const cur = pickWallFaceAt(e.clientX, e.clientY, pt, d.plasterWallId, d.plasterSide);
+        if (cur) {
+          const su = d.plasterStartU ?? cur.u;
+          const sv = d.plasterStartV ?? cur.v;
+          const u1 = Math.min(su, cur.u);
+          const u2 = Math.max(su, cur.u);
+          const { v1, v2 } = resolvePlasterBandV(cfg.plasterBand, sv, cur.v);
+          builderPreviewRef.current = {
+            kind: 'plaster',
+            wallId: d.plasterWallId,
+            side: d.plasterSide,
+            u1,
+            u2,
+            v1,
+            v2,
+            color: cfg.plasterColor,
+            mode: cfg.plasterMode,
+            isHover: false,
+          };
+          const wl = mapRef.current.walls.find((x) => x.id === d.plasterWallId);
+          const ppm = getMapPxPerMeter(mapRef.current);
+          const widthM = ((u2 - u1) * (d.plasterEffLenPx ?? cur.effLenPx)) / ppm;
+          const vBounds = wl ? getWallPlasterVerticalBounds(wl) : { baseY: 0, topY: 2.7, wallH: 2.92 };
+          const heightM = (v2 - v1) * Math.max(0.1, vBounds.topY - vBounds.baseY);
+          const sideLbl =
+            d.plasterSide === 'front'
+              ? tRef.current.builder.plasterSideFront
+              : tRef.current.builder.plasterSideBack;
+          const actionLbl =
+            cfg.plasterMode === 'scrape'
+              ? tRef.current.builder.plasterModeScrape
+              : tRef.current.builder.plasterModeApply;
+          const label =
+            widthM >= 0.08
+              ? `${actionLbl} · ${widthM.toFixed(2)}m × ${heightM.toFixed(2)}m · ${sideLbl}`
+              : `${actionLbl} · ${sideLbl}`;
+          setRoomActionHint((prev) =>
+            prev?.label === label
+              ? prev
+              : { label, tone: cfg.plasterMode === 'scrape' ? 'orange' : 'emerald' },
+          );
+        }
+        return;
+      }
+
       if (d.mode === 'build_wall') {
         const pt = screenToWorld(e.clientX, e.clientY);
         const w = clampToFloor(pt.x, pt.y);
@@ -3693,6 +3882,46 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         };
         eraseHoverRef.current = null;
         setEraseHoverLabel((prev) => (prev === null ? prev : null));
+      } else if (cfg.tool === 'plaster') {
+        eraseHoverRef.current = null;
+        setEraseHoverLabel((prev) => (prev === null ? prev : null));
+        const hit = pickWallFaceAt(e.clientX, e.clientY, w);
+        if (hit) {
+          const { v1, v2 } =
+            cfg.plasterBand === 'custom'
+              ? { v1: 0, v2: 1 }
+              : resolvePlasterBandV(cfg.plasterBand, hit.v, hit.v);
+          builderPreviewRef.current = {
+            kind: 'plaster',
+            wallId: hit.wallId,
+            side: hit.side,
+            u1: 0,
+            u2: 1,
+            v1,
+            v2,
+            color: cfg.plasterColor,
+            mode: cfg.plasterMode,
+            isHover: true,
+            cursorU: hit.u,
+          };
+          const sideLbl =
+            hit.side === 'front'
+              ? tRef.current.builder.plasterSideFront
+              : tRef.current.builder.plasterSideBack;
+          const actionLbl =
+            cfg.plasterMode === 'scrape'
+              ? tRef.current.builder.plasterModeScrape
+              : tRef.current.builder.plasterModeApply;
+          const label = `${actionLbl} · ${sideLbl}`;
+          setRoomActionHint((prev) =>
+            prev?.label === label
+              ? prev
+              : { label, tone: cfg.plasterMode === 'scrape' ? 'orange' : 'emerald' },
+          );
+        } else {
+          builderPreviewRef.current = { kind: 'none' };
+          setRoomActionHint((prev) => (prev === null ? prev : null));
+        }
       } else if (cfg.tool === 'erase') {
         builderPreviewRef.current = { kind: 'none' };
         const hit = pickElementAt(e.clientX, e.clientY, w, cfg.eraseFilter);
@@ -3847,6 +4076,67 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     if (mode === 'build_erase') {
       if (movedItem) {
         broadcastMapPatch(mapRef.current, true);
+      }
+      return;
+    }
+
+    if (mode === 'build_plaster') {
+      const pv = builderPreviewRef.current;
+      builderPreviewRef.current = { kind: 'none' };
+      setRoomActionHint(null);
+      const wallId = d.plasterWallId;
+      const side = d.plasterSide;
+      const effLenPx = d.plasterEffLenPx ?? 200;
+      d.plasterWallId = undefined;
+      d.plasterSide = undefined;
+      d.plasterStartU = undefined;
+      d.plasterStartV = undefined;
+      d.plasterEffLenPx = undefined;
+      if (wallId && side && pv.kind === 'plaster') {
+        const cfg = builderCfgRef.current;
+        const draggedPx = Math.abs(pv.u2 - pv.u1) * effLenPx;
+        const isQuickClick = !d.moved || draggedPx < 10;
+        const finalU1 = isQuickClick ? 0 : Math.min(pv.u1, pv.u2);
+        const finalU2 = isQuickClick ? 1 : Math.max(pv.u1, pv.u2);
+        const bandV =
+          isQuickClick && cfg.plasterBand === 'custom'
+            ? { v1: 0, v2: 1 }
+            : { v1: Math.min(pv.v1, pv.v2), v2: Math.max(pv.v1, pv.v2) };
+        if (finalU2 - finalU1 >= 0.01) {
+          let changed = false;
+          mutateMap((draft) => {
+            const target = draft.walls.find((x) => x.id === wallId);
+            if (!target) return;
+            const prevJson = JSON.stringify(target.plasters ?? []);
+            if (cfg.plasterMode === 'scrape') {
+              target.plasters = removeWallPlaster(
+                target.plasters,
+                side,
+                finalU1,
+                finalU2,
+                bandV.v1,
+                bandV.v2,
+              );
+            } else {
+              target.plasters = applyWallPlaster(target.plasters, {
+                side,
+                u1: finalU1,
+                u2: finalU2,
+                v1: bandV.v1,
+                v2: bandV.v2,
+                color: cfg.plasterColor,
+              });
+            }
+            changed = JSON.stringify(target.plasters ?? []) !== prevJson;
+          });
+          if (changed) {
+            pushToast(
+              cfg.plasterMode === 'scrape'
+                ? tRef.current.builder.plasterScrapedToast
+                : tRef.current.builder.plasterAppliedToast,
+            );
+          }
+        }
       }
       return;
     }
@@ -4262,6 +4552,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                   ? 1.55
                   : 2.92)
             }
+            selectedWallPlasterCount={selWall?.plasters?.length ?? 0}
             canUndo={undoCount > 0}
             canRedo={redoCount > 0}
             savedWorlds={savedWorlds}
@@ -4290,6 +4581,15 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             onRecolorSelected={handleRecolorSelected}
             onChangeSelectedWallMaterial={handleChangeSelectedWallMaterial}
             onChangeSelectedWallHeight={handleChangeSelectedWallHeight}
+            onClearSelectedWallPlaster={() => {
+              if (!selWall) return;
+              const targetId = selWall.id;
+              mutateMap((draft) => {
+                const wl = draft.walls.find((x) => x.id === targetId);
+                if (wl) wl.plasters = undefined;
+              });
+              pushToast(tRef.current.builder.plasterScrapedToast);
+            }}
             onChangeLighting={handleChangeLighting}
             onLoadTemplate={(nextId) => handleSwitchMap(nextId)}
             onOpenScratchModal={() => setScratchModalOpen(true)}
@@ -4694,6 +4994,7 @@ function draw2DBuilderOverlay(
   preview: BuilderPreview3D,
   opts?: {
     ppm: number;
+    walls?: WallSegment[];
     resizeBounds: { rect: RoomRect; kind: 'room' | 'floor' | 'zone' } | null;
     hoveredCorner: RectCorner | null;
     activeCorner: RectCorner | null;
@@ -4751,6 +5052,53 @@ function draw2DBuilderOverlay(
       ctx.lineWidth = 2.5;
       ctx.setLineDash([6, 4]);
       ctx.strokeRect(preview.x, preview.y, preview.w, preview.h);
+    } else if (preview.kind === 'plaster' && opts?.walls) {
+      const idx = opts.walls.findIndex((x) => x.id === preview.wallId);
+      if (idx >= 0) {
+        const wl = opts.walls[idx];
+        const { joins } = computeWallCornerJoins(opts.walls);
+        const fr = getEffectiveWallFrame(wl, joins[idx]);
+        const sSign = preview.side === 'back' ? -1 : 1;
+        const bandW = Math.max(7, wl.thickness * 0.48);
+        const off = wl.thickness * 0.5 + bandW * 0.5;
+        const ox = fr.frontNx * off * sSign;
+        const oy = fr.frontNy * off * sSign;
+        const u1 = Math.max(0, Math.min(1, Math.min(preview.u1, preview.u2)));
+        const u2 = Math.max(0, Math.min(1, Math.max(preview.u1, preview.u2)));
+        const px1 = fr.effX1 + fr.ux * (fr.effLenPx * u1) + ox;
+        const py1 = fr.effY1 + fr.uy * (fr.effLenPx * u1) + oy;
+        const px2 = fr.effX1 + fr.ux * (fr.effLenPx * u2) + ox;
+        const py2 = fr.effY1 + fr.uy * (fr.effLenPx * u2) + oy;
+        const isScrape = preview.mode === 'scrape';
+
+        ctx.save();
+        ctx.lineCap = 'butt';
+        ctx.globalAlpha = preview.isHover ? 0.5 : 0.92;
+        ctx.strokeStyle = isScrape ? '#DC2626' : '#10B981';
+        ctx.lineWidth = bandW + 4;
+        ctx.beginPath();
+        ctx.moveTo(px1, py1);
+        ctx.lineTo(px2, py2);
+        ctx.stroke();
+
+        ctx.strokeStyle = isScrape ? '#FCA5A5' : preview.color;
+        ctx.lineWidth = bandW;
+        ctx.beginPath();
+        ctx.moveTo(px1, py1);
+        ctx.lineTo(px2, py2);
+        ctx.stroke();
+
+        if (preview.isHover && typeof preview.cursorU === 'number') {
+          const cx = fr.effX1 + fr.ux * (fr.effLenPx * preview.cursorU) + ox;
+          const cy = fr.effY1 + fr.uy * (fr.effLenPx * preview.cursorU) + oy;
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = isScrape ? '#DC2626' : '#10B981';
+          ctx.beginPath();
+          ctx.arc(cx, cy, Math.max(6, 7 / Math.max(0.45, cam.zoom)), 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
     } else if (preview.kind === 'room') {
       ctx.fillStyle = preview.floorColor;
       ctx.fillRect(preview.x, preview.y, preview.w, preview.h);
