@@ -84,6 +84,7 @@ export type FloorSurfaceType =
   | 'football_turf'
   | 'sport_court'
   | 'asphalt'
+  | 'cement_tile'
   | 'brick_paver'
   | 'ceramic'
   | 'marble'

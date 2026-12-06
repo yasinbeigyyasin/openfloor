@@ -92,6 +92,14 @@ function getFloorSwatchStyle(fp: FloorPreset): React.CSSProperties {
       backgroundSize: '12px 12px',
     };
   }
+  if (fp.surface === 'cement_tile') {
+    return {
+      backgroundColor: fp.color,
+      backgroundImage: `linear-gradient(to right, ${fp.accentColor} 1px, transparent 1px), linear-gradient(to bottom, ${fp.accentColor} 1px, transparent 1px)`,
+      backgroundSize: '8px 8px',
+      boxShadow: `inset 0 0 0 1px ${fp.accentColor}`,
+    };
+  }
   if (fp.surface === 'brick_paver') {
     return {
       background: `repeating-linear-gradient(0deg, ${fp.color} 0 4px, rgba(232,222,206,0.8) 4px 5px, ${fp.accentColor} 5px 9px, rgba(232,222,206,0.8) 9px 10px)`,

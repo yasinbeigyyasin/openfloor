@@ -2048,8 +2048,10 @@ export class World3DEngine {
             ? 3.4
             : region.surface === 'asphalt'
               ? 3.6
-              : region.surface === 'brick_paver'
-                ? 2.1
+              : region.surface === 'cement_tile'
+                ? 1.65
+                : region.surface === 'brick_paver'
+                  ? 2.1
                 : region.surface === 'ceramic'
                   ? 2.2
                   : region.surface === 'marble'
@@ -2078,6 +2080,7 @@ export class World3DEngine {
     const isCeramic = region.surface === 'ceramic';
     const isMarble = region.surface === 'marble';
     const isBrickPaver = region.surface === 'brick_paver';
+    const isCementTile = region.surface === 'cement_tile';
     const isAsphalt = region.surface === 'asphalt';
     const isPitch = region.surface === 'football_turf' || region.surface === 'sport_court';
     const usePolyOffset = index >= 1 && !isWater;
@@ -2090,8 +2093,10 @@ export class World3DEngine {
         ? 0.025
         : isBrickPaver
           ? 0.042
-          : isAsphalt
-            ? 0.036
+          : isCementTile
+            ? 0.044
+            : isAsphalt
+              ? 0.036
             : region.surface === 'grass' || region.surface === 'football_turf'
               ? 0.032
               : isStage || isOak
@@ -2120,7 +2125,9 @@ export class World3DEngine {
                       ? 0.96
                       : region.surface === 'grass' || region.surface === 'football_turf' || isAsphalt
                         ? 0.92
-                        : 0.84,
+                        : isCementTile
+                          ? 0.89
+                          : 0.84,
       metalness: isWater ? 0.22 : isCeramic || isMarble ? 0.06 : 0.02,
       envMapIntensity: isWater
         ? 1.4
@@ -2337,8 +2344,10 @@ export class World3DEngine {
         ? '#5F7A4D'
         : isAsphalt
           ? '#2A2E34'
-          : isBrickPaver
-            ? '#7E4D3B'
+          : isCementTile
+            ? '#747A80'
+            : isBrickPaver
+              ? '#7E4D3B'
             : '#B7AFA2';
     const edgeSlab = new THREE.Mesh(
       new THREE.BoxGeometry(w + (isPitch ? 0.14 : 0.03), edgeThick, h + (isPitch ? 0.14 : 0.03)),

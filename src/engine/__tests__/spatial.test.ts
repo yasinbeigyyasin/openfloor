@@ -3202,6 +3202,7 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(isOutdoorGroundSurface('football_turf')).toBe(true);
     expect(isOutdoorGroundSurface('sport_court')).toBe(true);
     expect(isOutdoorGroundSurface('asphalt')).toBe(true);
+    expect(isOutdoorGroundSurface('cement_tile')).toBe(true);
     expect(isOutdoorGroundSurface('ceramic')).toBe(false);
     expect(isOutdoorGroundSurface('marble')).toBe(false);
 
@@ -3239,6 +3240,7 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
       'football_turf',
       'sport_court',
       'asphalt',
+      'cement_tile',
       'brick_paver',
       'ceramic',
       'marble',
@@ -3263,6 +3265,7 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(lifted.floors.find((f) => f.surface === 'football_turf')?.elevM).toBeUndefined();
     expect(lifted.floors.find((f) => f.surface === 'sport_court')?.elevM).toBeUndefined();
     expect(lifted.floors.find((f) => f.surface === 'asphalt')?.elevM).toBeUndefined();
+    expect(lifted.floors.find((f) => f.surface === 'cement_tile')?.elevM).toBeUndefined();
     expect(lifted.floors.find((f) => f.surface === 'ceramic')?.elevM).toBe(0.45);
     expect(lifted.floors.find((f) => f.surface === 'marble')?.elevM).toBe(0.45);
     expect(lifted.floors.find((f) => f.surface === 'brick_paver')?.elevM).toBe(0.45);

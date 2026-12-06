@@ -28,6 +28,7 @@ export const OUTDOOR_GROUND_SURFACES = new Set<FloorSurfaceType>([
   'football_turf',
   'sport_court',
   'asphalt',
+  'cement_tile',
   'gravel',
   'water',
 ]);

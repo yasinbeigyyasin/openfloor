@@ -683,6 +683,128 @@ export function buildFloorPBR(
       btx.lineTo(size, i * cell);
       btx.stroke();
     }
+  } else if (surface === 'cement_tile') {
+    // Classic Iranian schoolyard 40x40cm pressed cement paving tiles with deep mortar joints,
+    // chamfered edges, subtle 2x2 anti-slip grooves, weathered tonal variation & sandy grit!
+    rtx.fillStyle = '#DADADA';
+    rtx.fillRect(0, 0, size, size);
+    // Deep recessed mortar bed
+    ctx.fillStyle = shiftRgb(accRgb, -34);
+    ctx.fillRect(0, 0, size, size);
+    btx.fillStyle = '#1C1C1C';
+    btx.fillRect(0, 0, size, size);
+    rtx.fillStyle = '#F2F2F2';
+    rtx.fillRect(0, 0, size, size);
+
+    const grid = 4;
+    const tile = size / grid;
+    const gap = 4.2;
+
+    for (let r = 0; r < grid; r++) {
+      for (let c = 0; c < grid; c++) {
+        const tx = c * tile + gap / 2;
+        const ty = r * tile + gap / 2;
+        const tw = tile - gap;
+        const th = tile - gap;
+        const h1 = hash2(c + 3, r + 7, 733);
+        const h2 = hash2(c + 11, r + 5, 739);
+        const tone = (h1 - 0.5) * 26;
+
+        // Slightly alternating warm/cool weathered cement body per tile
+        const src = h2 > 0.7 ? accRgb : baseRgb;
+        const mixTone = h2 > 0.7 ? tone + 22 : tone;
+        ctx.fillStyle = shiftRgb(src, mixTone);
+        ctx.fillRect(tx, ty, tw, th);
+
+        // Subtle weathering gradient across the pressed cement face
+        const g = ctx.createLinearGradient(tx, ty, tx + tw, ty + th);
+        g.addColorStop(0, 'rgba(255,255,255,0.08)');
+        g.addColorStop(0.5, 'rgba(0,0,0,0)');
+        g.addColorStop(1, 'rgba(25,28,32,0.09)');
+        ctx.fillStyle = g;
+        ctx.fillRect(tx, ty, tw, th);
+
+        // Raised cement body height in bump map + matte varied roughness
+        const bv = Math.round(176 + (h1 - 0.5) * 24);
+        btx.fillStyle = `rgb(${bv},${bv},${bv})`;
+        btx.fillRect(tx + 2, ty + 2, tw - 4, th - 4);
+        const rv = Math.round(206 + (h2 - 0.5) * 28);
+        rtx.fillStyle = `rgb(${rv},${rv},${rv})`;
+        rtx.fillRect(tx, ty, tw, th);
+
+        // Chamfered perimeter bevel catch-light (top/left) & drop-edge (bottom/right)
+        ctx.fillStyle = 'rgba(255,255,255,0.28)';
+        ctx.fillRect(tx, ty, tw, 2.4);
+        ctx.fillRect(tx, ty, 2.4, th);
+        ctx.fillStyle = 'rgba(24,28,32,0.28)';
+        ctx.fillRect(tx, ty + th - 2.6, tw, 2.6);
+        ctx.fillRect(tx + tw - 2.6, ty, 2.6, th);
+
+        // Classic pressed schoolyard tile inset frame + 2x2 anti-slip shallow cross-grooves
+        const inset = 11;
+        const cxMid = tx + tw / 2;
+        const cyMid = ty + th / 2;
+        ctx.strokeStyle = shiftRgb(accRgb, -24, 0.52);
+        ctx.lineWidth = 2.0;
+        ctx.strokeRect(tx + inset, ty + inset, tw - inset * 2, th - inset * 2);
+
+        ctx.beginPath();
+        ctx.moveTo(cxMid, ty + 3);
+        ctx.lineTo(cxMid, ty + th - 3);
+        ctx.moveTo(tx + 3, cyMid);
+        ctx.lineTo(tx + tw - 3, cyMid);
+        ctx.stroke();
+
+        // Crisp micro highlight alongside the anti-slip grooves so sunlight catches them
+        ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(cxMid + 1.6, ty + 4);
+        ctx.lineTo(cxMid + 1.6, ty + th - 4);
+        ctx.moveTo(tx + 4, cyMid + 1.6);
+        ctx.lineTo(tx + tw - 4, cyMid + 1.6);
+        ctx.stroke();
+
+        // Matching shallow groove channels in bump map
+        btx.strokeStyle = '#6C6C6C';
+        btx.lineWidth = 2.6;
+        btx.strokeRect(tx + inset, ty + inset, tw - inset * 2, th - inset * 2);
+        btx.beginPath();
+        btx.moveTo(cxMid, ty + 2);
+        btx.lineTo(cxMid, ty + th - 2);
+        btx.moveTo(tx + 2, cyMid);
+        btx.lineTo(tx + tw - 2, cyMid);
+        btx.stroke();
+      }
+    }
+
+    // Fine pressed cement aggregate & mineral sand grit across all tiles
+    for (let i = 0; i < 3600; i++) {
+      const x = hash2(i, 1, 751) * size;
+      const y = hash2(i, 2, 751) * size;
+      const sz = 1 + hash2(i, 3, 751) * 1.9;
+      const d = (hash2(i, 4, 751) - 0.48) * 52;
+      ctx.fillStyle = shiftRgb(i % 4 === 0 ? accRgb : baseRgb, d, 0.48);
+      ctx.fillRect(x, y, sz, sz);
+      if (i % 2 === 0) {
+        const bv = Math.round(Math.max(45, Math.min(235, 160 + d * 1.2)));
+        btx.fillStyle = `rgba(${bv},${bv},${bv},0.45)`;
+        btx.fillRect(x, y, sz, sz);
+      }
+    }
+    // Soft yard foot-traffic / dust mottling patches
+    for (let i = 0; i < 18; i++) {
+      const x = hash2(i, 5, 761) * size;
+      const y = hash2(i, 6, 761) * size;
+      const rad = 26 + hash2(i, 7, 761) * 54;
+      const grad = ctx.createRadialGradient(x, y, 2, x, y, rad);
+      grad.addColorStop(0, i % 2 === 0 ? 'rgba(60, 56, 48, 0.08)' : 'rgba(240, 236, 228, 0.07)');
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(x, y, rad, 0, Math.PI * 2);
+      ctx.fill();
+    }
   } else if (surface === 'carpet') {
     // Tactile woven bouclé textile carpet
     rtx.fillStyle = '#EAEAEA';

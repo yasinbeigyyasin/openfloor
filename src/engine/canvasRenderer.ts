@@ -796,6 +796,44 @@ function drawFloorRegion(ctx: CanvasRenderingContext2D, region: FloorRegion) {
       break;
     }
 
+    case 'cement_tile': {
+      // Classic schoolyard 40x40 pressed cement tiles with deep mortar seams & subtle 2x2 cross-grooves
+      const tile = 26;
+      for (let y = region.y; y < region.y + region.h; y += tile) {
+        const row = Math.floor((y - region.y) / tile);
+        for (let x = region.x; x < region.x + region.w; x += tile) {
+          const col = Math.floor((x - region.x) / tile);
+          const hash = ((col * 73856093) ^ (row * 19349663)) >>> 0;
+          if (hash % 4 === 0) {
+            ctx.fillStyle = accent;
+            ctx.globalAlpha = 0.2;
+            ctx.fillRect(x, y, tile, tile);
+          } else if (hash % 5 === 0) {
+            ctx.fillStyle = 'rgba(255,255,255,0.16)';
+            ctx.globalAlpha = 1;
+            ctx.fillRect(x, y, tile, tile);
+          }
+          // Subtle inner 2x2 anti-slip cross groove
+          ctx.globalAlpha = 0.32;
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = 0.75;
+          ctx.beginPath();
+          ctx.moveTo(x + tile / 2, y + 2);
+          ctx.lineTo(x + tile / 2, y + tile - 2);
+          ctx.moveTo(x + 2, y + tile / 2);
+          ctx.lineTo(x + tile - 2, y + tile / 2);
+          ctx.stroke();
+          // Deep outer mortar joint
+          ctx.globalAlpha = 0.78;
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = 1.2;
+          ctx.strokeRect(x, y, tile, tile);
+        }
+      }
+      ctx.globalAlpha = 1;
+      break;
+    }
+
     case 'brick_paver': {
       // Interlocking running-bond courtyard brick / cobble paver
       const bw = 24;
