@@ -81,6 +81,13 @@ export type FloorSurfaceType =
   | 'cafe_tile'
   | 'stone'
   | 'grass'
+  | 'football_turf'
+  | 'sport_court'
+  | 'asphalt'
+  | 'brick_paver'
+  | 'ceramic'
+  | 'marble'
+  | 'concrete'
   | 'gravel'
   | 'stage_wood'
   | 'water';

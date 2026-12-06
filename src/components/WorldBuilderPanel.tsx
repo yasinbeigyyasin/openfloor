@@ -66,10 +66,51 @@ import {
   type BuildTool,
   type DoorSide,
   type EraseFilter,
+  type FloorPreset,
+  type FloorPresetCategory,
   type FurniturePreset,
   type HitTarget,
   type PlasterBand,
 } from '../engine/builderCatalog';
+
+function getFloorSwatchStyle(fp: FloorPreset): React.CSSProperties {
+  if (fp.surface === 'football_turf') {
+    return {
+      background: `linear-gradient(90deg, ${fp.color} 0 25%, ${fp.accentColor} 25% 50%, ${fp.color} 50% 75%, ${fp.accentColor} 75% 100%)`,
+      boxShadow: 'inset 0 0 0 1.5px rgba(255,255,255,0.9)',
+    };
+  }
+  if (fp.surface === 'sport_court') {
+    return {
+      background: fp.color,
+      boxShadow: `inset 0 0 0 3px ${fp.accentColor}, inset 0 0 0 4px rgba(255,255,255,0.9)`,
+    };
+  }
+  if (fp.surface === 'cafe_tile') {
+    return {
+      backgroundImage: `conic-gradient(${fp.color} 90deg, ${fp.accentColor} 90deg 180deg, ${fp.color} 180deg 270deg, ${fp.accentColor} 270deg)`,
+      backgroundSize: '12px 12px',
+    };
+  }
+  if (fp.surface === 'brick_paver') {
+    return {
+      background: `repeating-linear-gradient(0deg, ${fp.color} 0 4px, rgba(232,222,206,0.8) 4px 5px, ${fp.accentColor} 5px 9px, rgba(232,222,206,0.8) 9px 10px)`,
+    };
+  }
+  if (fp.surface === 'grass') {
+    return {
+      background: `repeating-linear-gradient(90deg, ${fp.color} 0 6px, ${fp.accentColor} 6px 12px)`,
+    };
+  }
+  if (fp.surface === 'oak' || fp.surface === 'stage_wood') {
+    return {
+      background: `repeating-linear-gradient(0deg, ${fp.color} 0 5px, ${fp.accentColor} 5px 6px)`,
+    };
+  }
+  return {
+    background: `linear-gradient(135deg, ${fp.color} 55%, ${fp.accentColor} 55%)`,
+  };
+}
 
 export interface BuilderConfig {
   tool: BuildTool;
@@ -102,6 +143,7 @@ export interface BuilderConfig {
   stepStairsHeightM: number; // default total rise (0.15..1.5 m) for yard entrance step_stairs
   stageHeightM: number; // default height (0.10..1.5 m, default 0.45 = 3 steps) for free_stage
   daisHeightM: number; // default height (0.10..1.5 m, default 0.22) for stone_dais
+  pillarHeightM: number; // default brick pillar height (0.8..6.5 m, synced with school walls)
   roomDoorSide: DoorSide;
   roomWithDoorFrame: boolean;
   roomWithWindows: boolean;
@@ -138,6 +180,15 @@ interface WorldBuilderPanelProps {
     widthM: number;
     depthM: number;
   } | null;
+  selectedPillarInfo?: {
+    heightM: number;
+    widthM: number;
+    depthM: number;
+    color: string;
+  } | null;
+  selectedFloorSurface?: string | null;
+  selectedFloorColor?: string | null;
+  schoolWallHeightM?: number;
   buildingFloorCount?: number;
   buildingCurrentElevM?: number;
   selectedFurnitureKind?: FurnitureKind | null;
@@ -163,8 +214,10 @@ interface WorldBuilderPanelProps {
   onResizeSelected: (dw: number, dh: number) => void;
   onAdjustSelectedStairElev?: (deltaM: number) => void;
   onChangeSelectedFloorElev?: (elevM: number) => void;
+  onChangeSelectedFloorPreset?: (presetIdx: number) => void;
   onUpdateSelectedStepStairs?: (patch: { heightM?: number; widthM?: number; depthM?: number }) => void;
   onUpdateSelectedStage?: (patch: { heightM?: number; widthM?: number; depthM?: number }) => void;
+  onUpdateSelectedPillar?: (patch: { heightM?: number; widthM?: number; depthM?: number; color?: string }) => void;
   onRaiseAllBuildingFloors?: (elevM: number) => void;
   onUpdateSelectedBoard?: (patch: { widthM?: number; heightM?: number; mountY?: number }) => void;
   onUpdateSelectedWindow?: (patch: {
@@ -211,6 +264,10 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
   selectedFloorElevM = null,
   selectedStepStairsInfo = null,
   selectedStageInfo = null,
+  selectedPillarInfo = null,
+  selectedFloorSurface = null,
+  selectedFloorColor = null,
+  schoolWallHeightM = 2.92,
   buildingFloorCount = 0,
   buildingCurrentElevM = 0,
   selectedFurnitureKind = null,
@@ -229,8 +286,10 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
   onResizeSelected,
   onAdjustSelectedStairElev,
   onChangeSelectedFloorElev,
+  onChangeSelectedFloorPreset,
   onUpdateSelectedStepStairs,
   onUpdateSelectedStage,
+  onUpdateSelectedPillar,
   onRaiseAllBuildingFloors,
   onUpdateSelectedBoard,
   onUpdateSelectedWindow,
@@ -253,6 +312,7 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
   onClose,
 }) => {
   const [furnCat, setFurnCat] = useState<FurniturePreset['category']>('arch');
+  const [floorCat, setFloorCat] = useState<'all' | FloorPresetCategory>('all');
   const [worldsOpen, setWorldsOpen] = useState(false);
   const [worldName, setWorldName] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -292,7 +352,7 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
     (it) =>
       it.category === furnCat ||
       (furnCat === 'seating' && it.kind === 'tablet_chair') ||
-      (furnCat === 'school' && (isRadiatorKind(it.kind) || it.kind === 'free_stage')) ||
+      (furnCat === 'school' && (isRadiatorKind(it.kind) || it.kind === 'free_stage' || it.kind === 'pillar')) ||
       (furnCat === 'decor' && it.kind === 'free_whiteboard'),
   );
   const rotDeg = Math.round((((config.rotationRad * 180) / Math.PI) % 360 + 360) % 360);
@@ -626,6 +686,38 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                     />
                   </div>
                 )}
+                {(selectedTarget?.kind === 'floor' || selectedFloorSurface !== null) && onChangeSelectedFloorPreset && (
+                  <div className="space-y-1.5 rounded-xl border border-emerald-300/80 bg-emerald-50/80 p-2">
+                    <div className="text-[10px] font-bold text-emerald-950">
+                      🎨 {locale === 'fa' ? 'تغییر فوری بافت این کف' : 'Swap Selected Floor Texture'}
+                    </div>
+                    <div className="grid max-h-36 grid-cols-2 gap-1 overflow-y-auto pe-0.5">
+                      {FLOOR_PRESETS.map((fp, idx) => {
+                        const isCur =
+                          selectedFloorSurface === fp.surface &&
+                          selectedFloorColor?.toUpperCase() === fp.color.toUpperCase();
+                        return (
+                          <button
+                            key={`swap-${fp.surface}-${idx}`}
+                            type="button"
+                            onClick={() => onChangeSelectedFloorPreset(idx)}
+                            className={`flex items-center gap-1.5 rounded-lg border p-1 text-start text-[9.5px] transition cursor-pointer ${
+                              isCur
+                                ? 'border-emerald-700 bg-emerald-700/15 font-bold text-emerald-950'
+                                : 'border-emerald-200/90 bg-white/90 text-[var(--color-ink)] hover:bg-white'
+                            }`}
+                          >
+                            <span
+                              className="h-4 w-4 shrink-0 rounded border border-black/20"
+                              style={getFloorSwatchStyle(fp)}
+                            />
+                            <span className="truncate">{locale === 'fa' ? fp.nameFa : fp.nameEn}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
                 {selectedStepStairsInfo && onUpdateSelectedStepStairs && (
                   <div className="space-y-1.5 rounded-xl border border-amber-300/80 bg-amber-50/90 p-2">
                     <div className="flex items-center justify-between text-[10px] font-bold text-amber-950">
@@ -832,6 +924,105 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                         ? `گذاشتن پله هم‌ارتفاع (+${Math.round(selectedStageInfo.heightM * 100)}cm)`
                         : `Add Matching Steps (+${Math.round(selectedStageInfo.heightM * 100)}cm)`}
                     </button>
+                  </div>
+                )}
+                {selectedPillarInfo && onUpdateSelectedPillar && (
+                  <div className="space-y-1.5 rounded-xl border border-orange-300/90 bg-orange-50/90 p-2">
+                    <div className="flex items-center justify-between text-[10px] font-bold text-orange-950">
+                      <span>🧱 {locale === 'fa' ? 'ستون آجری (ارتفاع و ضخامت)' : 'Brick Pillar Size & Height'}</span>
+                      <span className="font-mono tabular-nums">
+                        {selectedPillarInfo.heightM.toFixed(2)}m
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSelectedPillar({ heightM: schoolWallHeightM })}
+                      className="flex w-full items-center justify-center gap-1 rounded-lg border border-orange-500/80 bg-orange-600 py-1 text-[10px] font-bold text-white shadow-xs transition hover:bg-orange-700 cursor-pointer"
+                    >
+                      📏{' '}
+                      {locale === 'fa'
+                        ? `هم‌ارتفاع دیوارهای مدرسه (${schoolWallHeightM.toFixed(2)}m)`
+                        : `Match School Wall Height (${schoolWallHeightM.toFixed(2)}m)`}
+                    </button>
+                    <div className="grid grid-cols-2 gap-1">
+                      {WALL_HEIGHT_PRESETS.map((hp) => (
+                        <button
+                          key={`sel-pil-${hp.value}`}
+                          type="button"
+                          onClick={() => onUpdateSelectedPillar({ heightM: hp.value })}
+                          className={`rounded-lg border py-1 text-[9.5px] font-semibold cursor-pointer ${
+                            Math.abs(selectedPillarInfo.heightM - hp.value) < 0.05
+                              ? 'border-orange-700 bg-orange-700 text-white'
+                              : 'border-orange-300/80 bg-white text-orange-950 hover:bg-orange-100/60'
+                          }`}
+                        >
+                          {locale === 'fa' ? hp.labelFa : hp.labelEn}
+                        </button>
+                      ))}
+                    </div>
+                    <label className="block space-y-0.5 text-[10px] text-orange-950">
+                      <div className="flex justify-between">
+                        <span>{locale === 'fa' ? 'ارتفاع دقیق ستون' : 'Pillar Height'}</span>
+                        <span className="font-mono font-semibold">{selectedPillarInfo.heightM.toFixed(2)}m</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.8}
+                        max={6.5}
+                        step={0.05}
+                        value={selectedPillarInfo.heightM}
+                        onChange={(e) => onUpdateSelectedPillar({ heightM: Number(e.target.value) })}
+                        className="w-full accent-orange-700 cursor-pointer"
+                      />
+                    </label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <label className="block space-y-0.5 text-[9.5px] text-orange-950">
+                        <div className="flex justify-between">
+                          <span>{locale === 'fa' ? 'پهنا' : 'Width'}</span>
+                          <span className="font-mono font-semibold">{Math.round(selectedPillarInfo.widthM * 100)}cm</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.22}
+                          max={1.2}
+                          step={0.02}
+                          value={Math.min(1.2, Math.max(0.22, selectedPillarInfo.widthM))}
+                          onChange={(e) => onUpdateSelectedPillar({ widthM: Number(e.target.value) })}
+                          className="w-full accent-orange-700 cursor-pointer"
+                        />
+                      </label>
+                      <label className="block space-y-0.5 text-[9.5px] text-orange-950">
+                        <div className="flex justify-between">
+                          <span>{locale === 'fa' ? 'ضخامت' : 'Depth'}</span>
+                          <span className="font-mono font-semibold">{Math.round(selectedPillarInfo.depthM * 100)}cm</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.22}
+                          max={1.2}
+                          step={0.02}
+                          value={Math.min(1.2, Math.max(0.22, selectedPillarInfo.depthM))}
+                          onChange={(e) => onUpdateSelectedPillar({ depthM: Number(e.target.value) })}
+                          className="w-full accent-orange-700 cursor-pointer"
+                        />
+                      </label>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      {BRICK_FACE_COLORS.map((bc) => (
+                        <button
+                          key={`sel-pil-col-${bc.hex}`}
+                          type="button"
+                          title={locale === 'fa' ? bc.nameFa : bc.nameEn}
+                          onClick={() => onUpdateSelectedPillar({ color: bc.hex })}
+                          style={{ backgroundColor: bc.hex }}
+                          className={`h-5 w-5 rounded-full border transition cursor-pointer ${
+                            selectedPillarInfo.color.toUpperCase() === bc.hex.toUpperCase()
+                              ? 'scale-110 border-[var(--color-ink)] ring-2 ring-orange-600'
+                              : 'border-black/25 hover:scale-105'
+                          }`}
+                        />
+                      ))}
+                    </div>
                   </div>
                 )}
                 {selectedStairElevM !== null && onAdjustSelectedStairElev && (
@@ -1521,13 +1712,13 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
               <div className="mb-1 text-[10.5px] font-semibold text-[var(--color-ink-muted)]">
                 {t.builder.roomFloorLabel}
               </div>
-              <div className="grid grid-cols-2 gap-1">
-                {FLOOR_PRESETS.slice(0, 8).map((fp, idx) => (
+              <div className="grid max-h-36 grid-cols-2 gap-1 overflow-y-auto pe-0.5">
+                {FLOOR_PRESETS.map((fp, idx) => (
                   <button
                     key={`${fp.surface}-${idx}`}
                     type="button"
                     onClick={() => onChangeConfig({ floorPresetIdx: idx })}
-                    className={`flex items-center gap-1.5 rounded-lg border p-1 text-start text-[10.5px] transition cursor-pointer ${
+                    className={`flex items-center gap-1.5 rounded-lg border p-1 text-start text-[10px] transition cursor-pointer ${
                       config.floorPresetIdx === idx
                         ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/12 font-semibold'
                         : 'border-[var(--color-border)] bg-white/80 hover:bg-white'
@@ -1535,7 +1726,7 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                   >
                     <span
                       className="h-4 w-4 shrink-0 rounded border border-black/15"
-                      style={{ background: `linear-gradient(135deg, ${fp.color} 55%, ${fp.accentColor} 55%)` }}
+                      style={getFloorSwatchStyle(fp)}
                     />
                     <span className="truncate">{locale === 'fa' ? fp.nameFa : fp.nameEn}</span>
                   </button>
@@ -2030,6 +2221,7 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                       onChangeConfig({
                         furnitureKind: preset.kind,
                         color: preset.defaultColor,
+                        ...(preset.kind === 'pillar' ? { pillarHeightM: schoolWallHeightM } : {}),
                       })
                     }
                     className={`flex items-center gap-2 rounded-xl border px-2 py-2 text-start transition cursor-pointer ${
@@ -2191,6 +2383,72 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                       className={`h-6 w-6 rounded-full border shadow-xs transition cursor-pointer ${
                         config.color.toUpperCase() === sc.hex.toUpperCase()
                           ? 'scale-110 border-[var(--color-ink)] ring-2 ring-[var(--color-accent)]'
+                          : 'border-black/25 hover:scale-105'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {config.furnitureKind === 'pillar' && (
+              <div className="space-y-2 rounded-xl border border-orange-300/90 bg-orange-50/90 p-2">
+                <div className="flex items-center justify-between text-[10px] font-bold text-orange-950">
+                  <span>🧱 {locale === 'fa' ? 'ارتفاع و رنگ ستون آجری باریک' : 'Slim Brick Pillar Height & Tone'}</span>
+                  <span className="font-mono tabular-nums">{config.pillarHeightM.toFixed(2)}m</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onChangeConfig({ pillarHeightM: schoolWallHeightM })}
+                  className="flex w-full items-center justify-center gap-1 rounded-lg border border-orange-500/80 bg-orange-600 py-1 text-[10px] font-bold text-white shadow-xs transition hover:bg-orange-700 cursor-pointer"
+                >
+                  📏{' '}
+                  {locale === 'fa'
+                    ? `هم‌ارتفاع دیوارهای مدرسه (${schoolWallHeightM.toFixed(2)}m)`
+                    : `Match School Walls (${schoolWallHeightM.toFixed(2)}m)`}
+                </button>
+                <div className="grid grid-cols-2 gap-1">
+                  {WALL_HEIGHT_PRESETS.map((hp) => (
+                    <button
+                      key={`new-pil-${hp.value}`}
+                      type="button"
+                      onClick={() => onChangeConfig({ pillarHeightM: hp.value })}
+                      className={`rounded-lg border py-1 text-[9.5px] font-semibold transition cursor-pointer ${
+                        Math.abs(config.pillarHeightM - hp.value) < 0.05
+                          ? 'border-orange-700 bg-orange-700 text-white'
+                          : 'border-orange-300/80 bg-white text-orange-950 hover:bg-orange-100/70'
+                      }`}
+                    >
+                      {locale === 'fa' ? hp.labelFa : hp.labelEn}
+                    </button>
+                  ))}
+                </div>
+                <label className="block space-y-0.5 text-[10px] text-orange-950">
+                  <div className="flex justify-between">
+                    <span>{locale === 'fa' ? 'تنظیم دستی ارتفاع' : 'Custom height'}</span>
+                    <span className="font-mono font-semibold">{config.pillarHeightM.toFixed(2)}m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.8}
+                    max={6.5}
+                    step={0.05}
+                    value={config.pillarHeightM}
+                    onChange={(e) => onChangeConfig({ pillarHeightM: Number(e.target.value) })}
+                    className="w-full accent-orange-700 cursor-pointer"
+                  />
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {BRICK_FACE_COLORS.map((bc) => (
+                    <button
+                      key={`pil-brick-${bc.hex}`}
+                      type="button"
+                      title={locale === 'fa' ? bc.nameFa : bc.nameEn}
+                      onClick={() => onChangeConfig({ color: bc.hex })}
+                      style={{ backgroundColor: bc.hex }}
+                      className={`h-6 w-6 rounded-full border shadow-xs transition cursor-pointer ${
+                        (config.color || '#B46248').toUpperCase() === bc.hex.toUpperCase()
+                          ? 'scale-110 border-[var(--color-ink)] ring-2 ring-orange-600'
                           : 'border-black/25 hover:scale-105'
                       }`}
                     />
@@ -2616,33 +2874,68 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
         {/* FLOOR tool */}
         {config.tool === 'floor' && (
           <div className="space-y-2.5">
-            <div className="grid grid-cols-2 gap-1.5">
-              {FLOOR_PRESETS.map((fp, idx) => {
-                const active = config.floorPresetIdx === idx;
-                return (
-                  <button
-                    key={`${fp.surface}-${idx}`}
-                    type="button"
-                    onClick={() => onChangeConfig({ floorPresetIdx: idx })}
-                    className={`flex items-center gap-2 rounded-xl border p-1.5 text-start transition cursor-pointer ${
-                      active
-                        ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/10 font-semibold'
-                        : 'border-[var(--color-border)] bg-white/75 hover:bg-white'
-                    }`}
-                  >
-                    <span
-                      className="h-6 w-6 shrink-0 rounded-lg border border-black/15"
-                      style={{
-                        background: `linear-gradient(135deg, ${fp.color} 55%, ${fp.accentColor} 55%)`,
-                      }}
-                    />
-                    <span className="truncate text-[11px] text-[var(--color-ink)]">
-                      {locale === 'fa' ? fp.nameFa : fp.nameEn}
-                    </span>
-                  </button>
-                );
-              })}
+            {/* Category filter pills */}
+            <div className="grid grid-cols-4 gap-1">
+              {(
+                [
+                  ['all', locale === 'fa' ? `همه (${FLOOR_PRESETS.length})` : `All (${FLOOR_PRESETS.length})`],
+                  ['yard', locale === 'fa' ? '⚽ حیاط' : '⚽ Yard'],
+                  ['indoor', locale === 'fa' ? '🏫 کلاس' : '🏫 Indoor'],
+                  ['roof', locale === 'fa' ? '🌤️ بام' : '🌤️ Roof'],
+                ] as const
+              ).map(([catKey, lbl]) => (
+                <button
+                  key={catKey}
+                  type="button"
+                  onClick={() => setFloorCat(catKey)}
+                  className={`rounded-lg border px-1 py-1 text-[9.5px] font-bold transition cursor-pointer ${
+                    floorCat === catKey
+                      ? 'border-[var(--color-ink)] bg-[var(--color-ink)] text-white'
+                      : 'border-[var(--color-border)] bg-white/80 text-[var(--color-ink-muted)] hover:bg-white'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
             </div>
+
+            <div className="grid max-h-60 grid-cols-2 gap-1.5 overflow-y-auto pe-0.5">
+              {FLOOR_PRESETS.map((fp, idx) => ({ fp, idx }))
+                .filter(({ fp }) => floorCat === 'all' || fp.category === floorCat)
+                .map(({ fp, idx }) => {
+                  const active = config.floorPresetIdx === idx;
+                  return (
+                    <button
+                      key={`${fp.surface}-${idx}`}
+                      type="button"
+                      onClick={() => onChangeConfig({ floorPresetIdx: idx })}
+                      className={`flex items-center gap-1.5 rounded-xl border p-1.5 text-start transition cursor-pointer ${
+                        active
+                          ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/12 font-semibold ring-1 ring-[var(--color-accent)]/40'
+                          : 'border-[var(--color-border)] bg-white/80 hover:bg-white'
+                      }`}
+                    >
+                      <span
+                        className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-black/20 text-[10px]"
+                        style={getFloorSwatchStyle(fp)}
+                      >
+                        {fp.surface === 'football_turf' && (
+                          <span className="h-3.5 w-[1px] bg-white/95" />
+                        )}
+                      </span>
+                      <span className="truncate text-[10.5px] text-[var(--color-ink)]">
+                        {locale === 'fa' ? fp.nameFa : fp.nameEn}
+                      </span>
+                    </button>
+                  );
+                })}
+            </div>
+
+            <p className="rounded-lg border border-emerald-200 bg-emerald-50/80 px-2 py-1 text-[9.5px] leading-relaxed text-emerald-950">
+              {locale === 'fa'
+                ? '✨ روی نقشه بکش و رها کن تا کف گذاشته شود. بافت‌های داخل ساختمان اگر روی سکوی بلند کشیده شوند خودکار هم‌سطح همان طبقه قرار می‌گیرند!'
+                : '✨ Click & drag on the map to place. Indoor textures drawn over a raised school plinth auto-match its height!'}
+            </p>
 
             {/* Raised school plinth elevation selector (for newly drawn floors) */}
             <div className="space-y-1.5 rounded-xl border border-amber-300/80 bg-amber-50/85 p-2">

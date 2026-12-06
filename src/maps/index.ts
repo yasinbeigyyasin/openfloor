@@ -204,7 +204,22 @@ export function parseMapFile(rawText: string): ParsedMapFile | null {
 }
 
 const VALID_SURFACES = new Set<FloorSurfaceType>([
-  'oak', 'terrazzo', 'carpet', 'cafe_tile', 'stone', 'grass', 'gravel', 'stage_wood', 'water',
+  'oak',
+  'terrazzo',
+  'carpet',
+  'cafe_tile',
+  'stone',
+  'grass',
+  'football_turf',
+  'sport_court',
+  'asphalt',
+  'brick_paver',
+  'ceramic',
+  'marble',
+  'concrete',
+  'gravel',
+  'stage_wood',
+  'water',
 ]);
 const VALID_FURNITURE = new Set<FurnitureKind>([
   'rect_table', 'round_table', 'desk', 'sofa', 'pouf', 'plant', 'tree',
@@ -355,7 +370,7 @@ export function applyCustomMapPatch(patch: CustomMapPatch): MapDefinition {
       ? { baseElevM: Number(clamp(it.baseElevM, 0, 6).toFixed(2)) }
       : {}),
     ...(typeof it.heightM === 'number' && Number.isFinite(it.heightM) && it.heightM > 0.05
-      ? { heightM: Number(clamp(it.heightM, 0.08, 4.5).toFixed(2)) }
+      ? { heightM: Number(clamp(it.heightM, 0.08, 6.5).toFixed(2)) }
       : {}),
     ...(typeof it.mountY === 'number' && Number.isFinite(it.mountY) && it.mountY >= 0
       ? { mountY: Number(clamp(it.mountY, 0, 5.0).toFixed(2)) }

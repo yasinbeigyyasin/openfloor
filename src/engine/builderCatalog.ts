@@ -13,7 +13,7 @@ import type {
   WallSegment,
   ZoneKind,
 } from '../maps/types';
-import { isCircularFurniture, STAIR_FLIGHT_RISE_M } from './geometry';
+import { isCircularFurniture, isOutdoorGroundSurface, STAIR_FLIGHT_RISE_M } from './geometry';
 
 export type BuildTool =
   | 'select'
@@ -76,7 +76,7 @@ export const FURNITURE_CATALOG: FurniturePreset[] = [
   { kind: 'water_tank', nameFa: 'منبع آب پشت‌بام', nameEn: 'Rooftop Water Tank', category: 'arch', w: 72, h: 72, solid: true, defaultColor: '#DCE2E8', defaultAccent: '#46525E', icon: '🛢️' },
   { kind: 'ac_unit', nameFa: 'کولر آبی پشت‌بام', nameEn: 'Rooftop Evaporative Cooler', category: 'arch', w: 78, h: 78, solid: true, defaultColor: '#E2E5E8', defaultAccent: '#6A7A86', icon: '❄️' },
   { kind: 'canopy', nameFa: 'سایه‌بان حیاط / ورودی', nameEn: 'Yard Canopy / Pergola', category: 'arch', w: 256, h: 192, solid: false, defaultColor: '#D97757', defaultAccent: '#3C424A', icon: '🏕️' },
-  { kind: 'pillar', nameFa: 'ستون معماری مدرسه', nameEn: 'School Column / Pillar', category: 'arch', w: 34, h: 34, solid: true, defaultColor: '#EAE4D8', defaultAccent: '#8C6C4D', icon: '🗿' },
+  { kind: 'pillar', nameFa: 'ستون آجری باریک مدرسه', nameEn: 'Slim Brick School Pillar', category: 'arch', w: 20, h: 20, solid: true, defaultColor: '#B46248', defaultAccent: '#CFC7BA', icon: '🧱' },
   { kind: 'railing', nameFa: 'نرده و حفاظ / فنس حیاط', nameEn: 'Railing / Yard Fence', category: 'arch', w: 128, h: 14, solid: true, defaultColor: '#4E565F', defaultAccent: '#B68A5C', icon: '🚧' },
 
   // School & Classroom (incl. 5 Teacher Desk styles & sizes!)
@@ -213,27 +213,47 @@ export const WALL_PRESETS: WallPreset[] = [
   },
 ];
 
+export type FloorPresetCategory = 'indoor' | 'yard' | 'roof';
+
 export interface FloorPreset {
   surface: FloorSurfaceType;
+  category: FloorPresetCategory;
   nameFa: string;
   nameEn: string;
   color: string;
   accentColor: string;
+  badge?: string;
 }
 
 export const FLOOR_PRESETS: FloorPreset[] = [
-  { surface: 'terrazzo', nameFa: 'موزاییک مدرسه', nameEn: 'School Terrazzo', color: '#F4F0E6', accentColor: '#DFD6C7' },
-  { surface: 'stone', nameFa: 'سنگ حیاط/راهرو', nameEn: 'Stone / Court', color: '#E3DCD0', accentColor: '#CEC5B5' },
-  { surface: 'oak', nameFa: 'پارکت بلوط', nameEn: 'Oak Wood', color: '#F1E6D6', accentColor: '#E5D6C0' },
-  { surface: 'carpet', nameFa: 'کفپوش ورزشی', nameEn: 'Court Paint', color: '#D98E6C', accentColor: '#C67B5A' },
-  { surface: 'carpet', nameFa: 'موکت سبز', nameEn: 'Sage Carpet', color: '#E2EBE3', accentColor: '#CFDEC9' },
-  { surface: 'carpet', nameFa: 'موکت آبی', nameEn: 'Slate Carpet', color: '#E1E9EF', accentColor: '#CDD8E3' },
-  { surface: 'cafe_tile', nameFa: 'کاشی بوفه/کافه', nameEn: 'Canteen Tile', color: '#F6EDE1', accentColor: '#E6D0BA' },
-  { surface: 'grass', nameFa: 'چمن حیاط', nameEn: 'School Lawn', color: '#DCE5CC', accentColor: '#C9D6B2' },
-  { surface: 'water', nameFa: 'حوض آب', nameEn: 'Pool Water', color: '#6FB4B9', accentColor: '#98D2D6' },
-  { surface: 'stage_wood', nameFa: 'سکوی پای تخته', nameEn: 'Stage Deck', color: '#D5A97E', accentColor: '#BA8B5D' },
-  { surface: 'stone', nameFa: 'ایزوگام پشت‌بام', nameEn: 'Rooftop Isogam', color: '#5C646D', accentColor: '#485058' },
-  { surface: 'terrazzo', nameFa: 'موزاییک پشت‌بام', nameEn: 'Rooftop Mosaic', color: '#CCC6BC', accentColor: '#B5AEA2' },
+  // Index 0 kept as classic school terrazzo for room default
+  { surface: 'terrazzo', category: 'indoor', nameFa: 'موزاییک مدرسه', nameEn: 'School Terrazzo', color: '#E8E1D3', accentColor: '#C4B7A2' },
+  { surface: 'football_turf', category: 'yard', nameFa: 'چمن فوتبال خط‌کشی‌شده', nameEn: 'Football Pitch Turf', color: '#2B8C45', accentColor: '#217036', badge: '⚽' },
+  { surface: 'grass', category: 'yard', nameFa: 'چمن طبیعی حیاط', nameEn: 'Lush Yard Lawn', color: '#4B9B3F', accentColor: '#3A7F30', badge: '🌿' },
+  { surface: 'grass', category: 'yard', nameFa: 'چمن پارک پررنگ', nameEn: 'Deep Park Grass', color: '#2F7532', accentColor: '#235B26', badge: '🌱' },
+  { surface: 'sport_court', category: 'yard', nameFa: 'زمین بسکتبال / والیبال', nameEn: 'Basketball / Sport Court', color: '#2D6DA3', accentColor: '#CE623B', badge: '🏀' },
+  { surface: 'sport_court', category: 'yard', nameFa: 'زمین ورزش سبز/آجری', nameEn: 'Green / Clay Sport Court', color: '#2E8061', accentColor: '#BD5A3E', badge: '🏐' },
+  { surface: 'asphalt', category: 'yard', nameFa: 'آسفالت حیاط مدرسه', nameEn: 'Schoolyard Asphalt', color: '#3E434A', accentColor: '#2B3036', badge: '🛣️' },
+  { surface: 'brick_paver', category: 'yard', nameFa: 'سنگ‌فرش آجری حیاط', nameEn: 'Terracotta Brick Paver', color: '#B36148', accentColor: '#86422F', badge: '🧱' },
+  { surface: 'brick_paver', category: 'yard', nameFa: 'کفپوش بتنی / کوبیک', nameEn: 'Interlock Cobble Paver', color: '#8F8A81', accentColor: '#6C6760' },
+  { surface: 'stone', category: 'yard', nameFa: 'سنگ حیاط و پیاده‌رو', nameEn: 'Courtyard Stone Slab', color: '#CFC6B6', accentColor: '#ACA18F' },
+  { surface: 'gravel', category: 'yard', nameFa: 'شن و ماسه باغچه', nameEn: 'Garden Gravel', color: '#C2B399', accentColor: '#97876D' },
+  { surface: 'water', category: 'yard', nameFa: 'حوض آب / استخر', nameEn: 'Reflecting Pool', color: '#3896AE', accentColor: '#6DC8DB', badge: '💧' },
+  // Indoor classrooms, hallways, offices, prayer hall, canteen, stage
+  { surface: 'ceramic', category: 'indoor', nameFa: 'سرامیک براق روشن', nameEn: 'Glossy Cream Ceramic', color: '#EFECE5', accentColor: '#C2BBB0' },
+  { surface: 'ceramic', category: 'indoor', nameFa: 'سرامیک طوسی مدرن', nameEn: 'Modern Gray Ceramic', color: '#CBD0D4', accentColor: '#98A0A7' },
+  { surface: 'marble', category: 'indoor', nameFa: 'سنگ مرمر راهرو', nameEn: 'Veined Marble Hall', color: '#E5E1D9', accentColor: '#A9A194' },
+  { surface: 'oak', category: 'indoor', nameFa: 'پارکت بلوط گرم', nameEn: 'Warm Oak Parquet', color: '#C99B69', accentColor: '#9B6F42' },
+  { surface: 'oak', category: 'indoor', nameFa: 'پارکت گردویی تیره', nameEn: 'Dark Walnut Parquet', color: '#7D573A', accentColor: '#5B3D26' },
+  { surface: 'cafe_tile', category: 'indoor', nameFa: 'کاشی شطرنجی بوفه', nameEn: 'Canteen Checkered Tile', color: '#F2E7D8', accentColor: '#8B5E3C' },
+  { surface: 'carpet', category: 'indoor', nameFa: 'موکت سبز کلاس/نمازخانه', nameEn: 'Emerald Carpet', color: '#4D8060', accentColor: '#396449' },
+  { surface: 'carpet', category: 'indoor', nameFa: 'موکت آبی سرمه‌ای', nameEn: 'Navy Slate Carpet', color: '#3F6482', accentColor: '#2D4B64' },
+  { surface: 'carpet', category: 'indoor', nameFa: 'کفپوش ورزشی آجری', nameEn: 'Terracotta Gym Mat', color: '#C97553', accentColor: '#A45A3C' },
+  { surface: 'stage_wood', category: 'indoor', nameFa: 'چوب صحنه و سکو', nameEn: 'Stage Timber Deck', color: '#B8824F', accentColor: '#8B5D32' },
+  // Rooftop & industrial concrete
+  { surface: 'concrete', category: 'roof', nameFa: 'بتن صیقلی / سیمان', nameEn: 'Polished Concrete', color: '#9FA5AC', accentColor: '#7B828A' },
+  { surface: 'asphalt', category: 'roof', nameFa: 'ایزوگام پشت‌بام', nameEn: 'Rooftop Isogam', color: '#4A525B', accentColor: '#353C44' },
+  { surface: 'terrazzo', category: 'roof', nameFa: 'موزاییک پشت‌بام', nameEn: 'Rooftop Mosaic', color: '#C8C1B6', accentColor: '#A69E91' },
 ];
 
 export const ZONE_STYLE_PRESETS: Record<
@@ -1519,7 +1539,7 @@ export function setSchoolBuildingElevation(
   let count = 0;
   const next = floors.map((fl, idx) => {
     if (idx === 0) return fl;
-    if (fl.surface === 'grass' || fl.surface === 'water') return fl;
+    if (isOutdoorGroundSurface(fl.surface)) return fl;
     count++;
     const copy: FloorRegion = { ...fl };
     if (clamped > 0.005) {

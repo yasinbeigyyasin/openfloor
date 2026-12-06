@@ -1,4 +1,5 @@
 import type {
+  FloorSurfaceType,
   FurnitureItem,
   MapDefinition,
   MapZone,
@@ -16,6 +17,64 @@ export const STAIR_FLIGHT_RISE_M = 1.0;
 export const STONE_DAIS_HEIGHT_M = 0.22;
 /** Default 3-step free-size school stage / platform height (سن آزاد ۳ پله = 45cm, matching raised building plinth). */
 export const DEFAULT_FREE_STAGE_HEIGHT_M = 0.45;
+/** Default architectural school brick pillar height (meters, matching standard wall height). */
+export const DEFAULT_PILLAR_HEIGHT_M = 2.92;
+/** Classic Iranian terracotta brick hex used as the default brick pillar face finish. */
+export const DEFAULT_PILLAR_BRICK_COLOR = '#B46248';
+
+/** Outdoor yard / sports / water surfaces kept at ground yard elevation during building plinth lifts. */
+export const OUTDOOR_GROUND_SURFACES = new Set<FloorSurfaceType>([
+  'grass',
+  'football_turf',
+  'sport_court',
+  'asphalt',
+  'gravel',
+  'water',
+]);
+
+export function isOutdoorGroundSurface(surface: FloorSurfaceType | string): boolean {
+  return OUTDOOR_GROUND_SURFACES.has(surface as FloorSurfaceType);
+}
+
+/** Resolves effective vertical height (meters) for `pillar` (0.8..6.5m, synced with wall heights). */
+export function getPillarHeightM(item: Pick<FurnitureItem, 'heightM'>): number {
+  if (typeof item.heightM === 'number' && Number.isFinite(item.heightM) && item.heightM >= 0.4) {
+    return Number(Math.max(0.8, Math.min(6.5, item.heightM)).toFixed(2));
+  }
+  return DEFAULT_PILLAR_HEIGHT_M;
+}
+
+/**
+ * Returns the dominant (most common / longest total length) structural wall height in meters
+ * on the requested story level so brick pillars snap effortlessly to school wall heights.
+ */
+export function getDominantWallHeightM(
+  walls: readonly WallSegment[],
+  level: StoryLevel = 0,
+  fallback = DEFAULT_PILLAR_HEIGHT_M,
+): number {
+  const buckets = new Map<number, number>();
+  for (const w of walls) {
+    if ((w.level ?? 0) !== level) continue;
+    if (w.material === 'half' || w.material === 'hedge') continue;
+    const h =
+      typeof w.heightM === 'number' && Number.isFinite(w.heightM)
+        ? Math.round(Math.max(0.8, Math.min(6.5, w.heightM)) * 100) / 100
+        : DEFAULT_PILLAR_HEIGHT_M;
+    const len = Math.max(12, Math.hypot(w.x2 - w.x1, w.y2 - w.y1));
+    buckets.set(h, (buckets.get(h) ?? 0) + len);
+  }
+  if (buckets.size === 0) return fallback;
+  let bestH = fallback;
+  let bestWeight = -1;
+  for (const [h, weight] of buckets.entries()) {
+    if (weight > bestWeight) {
+      bestWeight = weight;
+      bestH = h;
+    }
+  }
+  return bestH;
+}
 
 /** Resolves effective vertical height (meters) for `stone_dais` or `free_stage` (honoring custom `heightM`). */
 export function getDaisHeightM(item: Pick<FurnitureItem, 'kind' | 'heightM'>): number {

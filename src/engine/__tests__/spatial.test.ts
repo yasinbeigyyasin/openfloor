@@ -4,13 +4,18 @@ import { gardenMap } from '../../maps/gardenMap';
 import {
   computeAcousticLink,
   DEFAULT_FREE_STAGE_HEIGHT_M,
+  DEFAULT_PILLAR_BRICK_COLOR,
+  DEFAULT_PILLAR_HEIGHT_M,
   elevationToStoryLevel,
   findZoneAt,
   getDaisHeightM,
+  getDominantWallHeightM,
   getFloorElevation,
   getFloorSlabBaseElevation,
+  getPillarHeightM,
   getWallBaseElevation,
   getWallMountBaseElevation,
+  isOutdoorGroundSurface,
   isPointWalkable,
   LEVEL_HEIGHT_M,
   raycastWalls,
@@ -48,6 +53,7 @@ import {
   findAdjacentRaisedFloorElev,
   findDoorFlankingWallLintel,
   FLOOR_ELEV_PRESETS,
+  FLOOR_PRESETS,
   FURNITURE_CATALOG,
   getDoorHeaderBottomM,
   hitTestMapElement,
@@ -3174,5 +3180,113 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(rt.furniture.find((f) => f.id === 'st_yard')?.kind).toBe('free_stage');
     expect(rt.furniture.find((f) => f.id === 'st_yard')?.heightM).toBe(0.45);
     expect(rt.furniture.find((f) => f.id === 'st_low')?.heightM).toBe(0.15);
+  });
+
+  it('supports slim adjustable-height brick pillars and rich outdoor/indoor floor surfaces incl. football_turf', () => {
+    const pillarPreset = FURNITURE_CATALOG.find((p) => p.kind === 'pillar');
+    expect(pillarPreset).toBeDefined();
+    expect(pillarPreset!.w).toBe(20);
+    expect(pillarPreset!.h).toBe(20);
+    expect(pillarPreset!.defaultColor).toBe(DEFAULT_PILLAR_BRICK_COLOR);
+
+    expect(getPillarHeightM({})).toBe(DEFAULT_PILLAR_HEIGHT_M);
+    expect(getPillarHeightM({ heightM: 3.6 })).toBe(3.6);
+    expect(getPillarHeightM({ heightM: 6.2 })).toBe(6.2);
+    expect(getPillarHeightM({ heightM: 9.0 })).toBe(6.5);
+    expect(getPillarHeightM({ heightM: 0.45 })).toBe(0.8);
+
+    // Rich floor preset catalog includes vivid football pitch, sport courts, asphalt, brick pavers, ceramic, marble, concrete
+    expect(FLOOR_PRESETS.length).toBeGreaterThanOrEqual(24);
+    const pitchPreset = FLOOR_PRESETS.find((fp) => fp.surface === 'football_turf');
+    expect(pitchPreset).toBeDefined();
+    expect(isOutdoorGroundSurface('football_turf')).toBe(true);
+    expect(isOutdoorGroundSurface('sport_court')).toBe(true);
+    expect(isOutdoorGroundSurface('asphalt')).toBe(true);
+    expect(isOutdoorGroundSurface('ceramic')).toBe(false);
+    expect(isOutdoorGroundSurface('marble')).toBe(false);
+
+    const m = cloneMap(getMap('blank'));
+    m.walls = [
+      {
+        id: 'w1',
+        x1: 200,
+        y1: 200,
+        x2: 900,
+        y2: 200,
+        thickness: 20,
+        material: 'brick',
+        heightM: 3.6,
+        occlusionHz: 320,
+        attenuation: 0.48,
+      },
+      {
+        id: 'w2',
+        x1: 200,
+        y1: 200,
+        x2: 200,
+        y2: 320,
+        thickness: 20,
+        material: 'half',
+        heightM: 1.2,
+        occlusionHz: 1800,
+        attenuation: 0.14,
+      },
+    ];
+    // Dominant height ignores low half-wall dividers and snaps right to the 3.6m school brick wall
+    expect(getDominantWallHeightM(m.walls, 0)).toBe(3.6);
+
+    const newSurfaces = [
+      'football_turf',
+      'sport_court',
+      'asphalt',
+      'brick_paver',
+      'ceramic',
+      'marble',
+      'concrete',
+    ] as const;
+    m.floors = [
+      m.floors[0],
+      ...newSurfaces.map((surface, i) => ({
+        id: `fl_${surface}`,
+        x: 100 + i * 240,
+        y: 120,
+        w: 200,
+        h: 140,
+        surface,
+        color: '#2B8C45',
+        accentColor: '#217036',
+      })),
+    ];
+
+    // Raising the school building keeps outdoor football turf, sport court, and asphalt at yard level (0m)
+    const lifted = setSchoolBuildingElevation(m.floors, 0.45);
+    expect(lifted.floors.find((f) => f.surface === 'football_turf')?.elevM).toBeUndefined();
+    expect(lifted.floors.find((f) => f.surface === 'sport_court')?.elevM).toBeUndefined();
+    expect(lifted.floors.find((f) => f.surface === 'asphalt')?.elevM).toBeUndefined();
+    expect(lifted.floors.find((f) => f.surface === 'ceramic')?.elevM).toBe(0.45);
+    expect(lifted.floors.find((f) => f.surface === 'marble')?.elevM).toBe(0.45);
+    expect(lifted.floors.find((f) => f.surface === 'brick_paver')?.elevM).toBe(0.45);
+    expect(lifted.floors.find((f) => f.surface === 'concrete')?.elevM).toBe(0.45);
+    expect(lifted.count).toBe(4);
+
+    // Tall brick pillar (5.4m) + all new floor surfaces round-trip cleanly through `.openfloor.json`
+    m.furniture = [
+      {
+        id: 'pil_tall',
+        kind: 'pillar',
+        x: 400,
+        y: 400,
+        w: 20,
+        h: 20,
+        color: '#8F3E32',
+        heightM: 5.4,
+        solid: true,
+      },
+    ];
+    const rt = applyCustomMapPatch(parseMapFile(serializeMapFile(m))!.patch);
+    for (const surface of newSurfaces) {
+      expect(rt.floors.some((f) => f.surface === surface)).toBe(true);
+    }
+    expect(rt.furniture.find((f) => f.id === 'pil_tall')?.heightM).toBe(5.4);
   });
 });

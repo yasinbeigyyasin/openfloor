@@ -615,7 +615,7 @@ function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
           ? { baseElevM: Number(clampFinite(it.baseElevM, 0, 6, 0).toFixed(2)) }
           : {}),
         ...(typeof it?.heightM === 'number' && Number.isFinite(it.heightM) && it.heightM > 0.05
-          ? { heightM: Number(clampFinite(it.heightM, 0.08, 4.5, 1.2).toFixed(2)) }
+          ? { heightM: Number(clampFinite(it.heightM, 0.08, 6.5, 1.2).toFixed(2)) }
           : {}),
         ...(typeof it?.mountY === 'number' && Number.isFinite(it.mountY) && it.mountY >= 0
           ? { mountY: Number(clampFinite(it.mountY, 0, 5.0, 0.95).toFixed(2)) }

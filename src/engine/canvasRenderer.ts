@@ -669,20 +669,183 @@ function drawFloorRegion(ctx: CanvasRenderingContext2D, region: FloorRegion) {
     }
 
     case 'grass': {
-      // Subtle sunlit mowing bands & tiny grass tufts
+      // Vibrant sunlit lawn mowing bands & layered grass tufts
       ctx.fillStyle = accent;
-      ctx.globalAlpha = 0.35;
-      for (let x = region.x; x < region.x + region.w; x += 96) {
-        ctx.fillRect(x, region.y, 48, region.h);
+      ctx.globalAlpha = 0.48;
+      for (let x = region.x; x < region.x + region.w; x += 88) {
+        ctx.fillRect(x, region.y, 44, region.h);
       }
-      ctx.globalAlpha = 0.45;
-      ctx.fillStyle = '#B7C79F';
-      for (let y = region.y + 24; y < region.y + region.h; y += 52) {
-        for (let x = region.x + 24; x < region.x + region.w; x += 52) {
+      ctx.globalAlpha = 0.42;
+      ctx.fillStyle = 'rgba(22, 68, 22, 0.55)';
+      for (let y = region.y + 18; y < region.y + region.h; y += 38) {
+        for (let x = region.x + 18; x < region.x + region.w; x += 38) {
           const h = ((x * 31) ^ (y * 97)) >>> 0;
           ctx.beginPath();
-          ctx.arc(x + (h % 21) - 10, y + ((h >>> 4) % 21) - 10, 2, 0, Math.PI * 2);
+          ctx.arc(x + (h % 19) - 9, y + ((h >>> 4) % 19) - 9, 2.2, 0, Math.PI * 2);
           ctx.fill();
+        }
+      }
+      ctx.globalAlpha = 1;
+      break;
+    }
+
+    case 'football_turf': {
+      // Stadium football turf with mowed bands + crisp white pitch lines
+      const portrait = region.h > region.w * 1.05;
+      ctx.save();
+      const cx = region.x + region.w / 2;
+      const cy = region.y + region.h / 2;
+      const W = portrait ? region.h : region.w;
+      const H = portrait ? region.w : region.h;
+      ctx.translate(cx, cy);
+      if (portrait) ctx.rotate(Math.PI / 2);
+      ctx.translate(-W / 2, -H / 2);
+
+      const stripes = 10;
+      const sw = W / stripes;
+      ctx.fillStyle = accent;
+      ctx.globalAlpha = 0.52;
+      for (let i = 0; i < stripes; i += 2) {
+        ctx.fillRect(i * sw, 0, sw, H);
+      }
+      ctx.globalAlpha = 1;
+
+      const padX = Math.max(6, W * 0.05);
+      const padY = Math.max(6, H * 0.07);
+      const fx = padX;
+      const fy = padY;
+      const fw = Math.max(8, W - padX * 2);
+      const fh = Math.max(8, H - padY * 2);
+      ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+      ctx.fillStyle = 'rgba(255,255,255,0.95)';
+      ctx.lineWidth = Math.max(1.5, Math.min(3.5, Math.min(fw, fh) * 0.018));
+      ctx.strokeRect(fx, fy, fw, fh);
+      ctx.beginPath();
+      ctx.moveTo(W / 2, fy);
+      ctx.lineTo(W / 2, fy + fh);
+      ctx.stroke();
+      const cr = Math.min(fw * 0.11, fh * 0.21);
+      ctx.beginPath();
+      ctx.arc(W / 2, H / 2, cr, 0, Math.PI * 2);
+      ctx.stroke();
+      const penW = fw * 0.155;
+      const penH = fh * 0.54;
+      ctx.strokeRect(fx, H / 2 - penH / 2, penW, penH);
+      ctx.strokeRect(fx + fw - penW, H / 2 - penH / 2, penW, penH);
+      ctx.restore();
+      break;
+    }
+
+    case 'sport_court': {
+      // Two-tone acrylic basketball / volleyball court with crisp white lines
+      const portrait = region.h > region.w * 1.05;
+      ctx.save();
+      const cx = region.x + region.w / 2;
+      const cy = region.y + region.h / 2;
+      const W = portrait ? region.h : region.w;
+      const H = portrait ? region.w : region.h;
+      ctx.translate(cx, cy);
+      if (portrait) ctx.rotate(Math.PI / 2);
+      ctx.translate(-W / 2, -H / 2);
+
+      const padX = Math.max(6, W * 0.055);
+      const padY = Math.max(6, H * 0.075);
+      const fw = Math.max(8, W - padX * 2);
+      const fh = Math.max(8, H - padY * 2);
+      ctx.fillStyle = accent;
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = region.color;
+      ctx.fillRect(padX, padY, fw, fh);
+
+      const keyW = fw * 0.18;
+      const keyH = fh * 0.34;
+      const cr = Math.min(fw * 0.095, fh * 0.19);
+      ctx.fillStyle = accent;
+      ctx.fillRect(padX, H / 2 - keyH / 2, keyW, keyH);
+      ctx.fillRect(padX + fw - keyW, H / 2 - keyH / 2, keyW, keyH);
+      ctx.beginPath();
+      ctx.arc(W / 2, H / 2, cr, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+      ctx.lineWidth = Math.max(1.5, Math.min(3.2, Math.min(fw, fh) * 0.017));
+      ctx.strokeRect(padX, padY, fw, fh);
+      ctx.beginPath();
+      ctx.moveTo(W / 2, padY);
+      ctx.lineTo(W / 2, padY + fh);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(W / 2, H / 2, cr, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeRect(padX, H / 2 - keyH / 2, keyW, keyH);
+      ctx.strokeRect(padX + fw - keyW, H / 2 - keyH / 2, keyW, keyH);
+      ctx.restore();
+      break;
+    }
+
+    case 'asphalt': {
+      // Schoolyard dark asphalt mineral flecks + faint seams
+      ctx.fillStyle = accent;
+      for (let y = region.y + 6; y < region.y + region.h; y += 16) {
+        for (let x = region.x + 6; x < region.x + region.w; x += 16) {
+          const hash = ((x * 2654435761) ^ (y * 1597334677)) >>> 0;
+          ctx.fillStyle = hash % 5 === 0 ? 'rgba(220,226,232,0.16)' : 'rgba(15,18,22,0.22)';
+          ctx.fillRect(x + (hash % 11) - 5, y + ((hash >>> 4) % 11) - 5, 2, 2);
+        }
+      }
+      break;
+    }
+
+    case 'brick_paver': {
+      // Interlocking running-bond courtyard brick / cobble paver
+      const bw = 24;
+      const bh = 12;
+      ctx.strokeStyle = 'rgba(224, 214, 198, 0.52)';
+      ctx.lineWidth = 1;
+      for (let y = region.y; y < region.y + region.h; y += bh) {
+        const row = Math.floor((y - region.y) / bh);
+        const off = (row % 2) * (bw / 2);
+        for (let x = region.x - off; x < region.x + region.w; x += bw) {
+          if (((row * 7 + Math.floor(x / bw)) & 3) === 0) {
+            ctx.fillStyle = accent;
+            ctx.globalAlpha = 0.35;
+            ctx.fillRect(x, y, bw, bh);
+            ctx.globalAlpha = 1;
+          }
+          ctx.strokeRect(x, y, bw, bh);
+        }
+      }
+      break;
+    }
+
+    case 'ceramic':
+    case 'marble':
+    case 'concrete': {
+      const tile = region.surface === 'ceramic' ? 36 : 64;
+      ctx.strokeStyle = accent;
+      ctx.globalAlpha = region.surface === 'ceramic' ? 0.55 : 0.42;
+      ctx.lineWidth = region.surface === 'concrete' ? 1.4 : 1;
+      for (let y = region.y; y < region.y + region.h; y += tile) {
+        ctx.beginPath();
+        ctx.moveTo(region.x, y);
+        ctx.lineTo(region.x + region.w, y);
+        ctx.stroke();
+      }
+      for (let x = region.x; x < region.x + region.w; x += tile) {
+        ctx.beginPath();
+        ctx.moveTo(x, region.y);
+        ctx.lineTo(x, region.y + region.h);
+        ctx.stroke();
+      }
+      if (region.surface === 'marble') {
+        ctx.strokeStyle = accent;
+        ctx.globalAlpha = 0.25;
+        ctx.lineWidth = 1.6;
+        for (let y = region.y + 18; y < region.y + region.h; y += tile) {
+          ctx.beginPath();
+          ctx.moveTo(region.x, y);
+          ctx.lineTo(region.x + region.w, y + 18);
+          ctx.stroke();
         }
       }
       ctx.globalAlpha = 1;
@@ -2030,12 +2193,28 @@ function drawFurniture(ctx: CanvasRenderingContext2D, item: FurnitureItem) {
     }
 
     case 'pillar': {
+      const legacyCol = !item.color || item.color.toUpperCase() === '#EAE4D8';
+      const brickCol = legacyCol ? '#B46248' : item.color!;
+      const isLegacy34 = Math.abs(item.w - 34) <= 1 && Math.abs(item.h - 34) <= 1;
+      const pw = isLegacy34 ? 20 : item.w;
+      const ph = isLegacy34 ? 20 : item.h;
       ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
       ctx.rotate(item.rotation ?? 0);
-      ctx.fillStyle = item.accent ?? '#8C6C4D';
-      ctx.fillRect(-item.w / 2, -item.h / 2, item.w, item.h);
-      ctx.fillStyle = item.color ?? '#EAE4D8';
-      ctx.fillRect(-item.w * 0.36, -item.h * 0.36, item.w * 0.72, item.h * 0.72);
+      // Stone coping cap rim
+      ctx.fillStyle = item.accent && item.accent.toUpperCase() !== '#8C6C4D' ? item.accent : '#CFC7BA';
+      ctx.fillRect(-pw / 2 - 1.5, -ph / 2 - 1.5, pw + 3, ph + 3);
+      // Terracotta running-bond brick shaft core
+      ctx.fillStyle = brickCol;
+      ctx.fillRect(-pw / 2 + 1, -ph / 2 + 1, Math.max(4, pw - 2), Math.max(4, ph - 2));
+      // Subtle mortar line accents
+      ctx.strokeStyle = 'rgba(235, 224, 208, 0.55)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(-pw / 2 + 1, 0);
+      ctx.lineTo(pw / 2 - 1, 0);
+      ctx.moveTo(0, -ph / 2 + 1);
+      ctx.lineTo(0, 0);
+      ctx.stroke();
       break;
     }
 

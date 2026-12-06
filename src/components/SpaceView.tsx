@@ -50,14 +50,19 @@ import type {
 } from '../maps/types';
 import {
   computeAcousticLink,
+  DEFAULT_PILLAR_BRICK_COLOR,
   findZoneAt,
   getFloorElevation,
+  getFloorSlabBaseElevation,
   elevationToStoryLevel,
+  getDominantWallHeightM,
   getMapPxPerMeter,
+  getPillarHeightM,
   getZoneById,
   getDaisHeightM,
   getWallBaseElevation,
   isCircularFurniture,
+  isOutdoorGroundSurface,
   lerpAngle,
   LEVEL_HEIGHT_M,
   pickSafeSpawn,
@@ -254,6 +259,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     stepStairsHeightM: 0.45,
     stageHeightM: 0.45,
     daisHeightM: 0.22,
+    pillarHeightM: 2.92,
     roomDoorSide: 'south',
     roomWithDoorFrame: true,
     roomWithWindows: true,
@@ -485,11 +491,15 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     moveOrigY: number;
     moveOrigX2?: number;
     moveOrigY2?: number;
+    moveLastSnapX?: number;
+    moveLastSnapY?: number;
+    movePending?: boolean;
     moveRecordedUndo: boolean;
     eraseAllowSurface?: boolean;
     resizeCorner?: RectCorner;
     resizeSnapshot?: RoomResizeSnapshot;
     resizeLastRect?: RoomRect;
+    resizeLastCommitMs?: number;
     plasterWallId?: string;
     plasterSide?: WallPlasterSide;
     plasterStartU?: number;
@@ -3037,6 +3047,13 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           heightM: Number(Math.max(0.08, Math.min(2.0, hVal)).toFixed(2)),
         };
       }
+      if (preset.kind === 'pillar') {
+        const ph = Number(Math.max(0.8, Math.min(6.5, cfg.pillarHeightM)).toFixed(2));
+        return {
+          ...temp,
+          heightM: ph,
+        };
+      }
       return temp;
     },
     [snapWithCfg],
@@ -3342,12 +3359,20 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             ...(cfg.floorElevM > 0.005 ? { elevM: cfg.floorElevM } : {}),
           };
         } else {
-          const previewColor =
-            cfg.tool === 'floor'
-              ? (FLOOR_PRESETS[cfg.floorPresetIdx] ?? FLOOR_PRESETS[0]).color
-              : cfg.zoneKind === 'stage'
-                ? '#D97757'
-                : (ZONE_STYLE_PRESETS.private[cfg.zoneStyleIdx] ?? ZONE_STYLE_PRESETS.private[0]).swatch;
+          const floorFp = cfg.tool === 'floor' ? (FLOOR_PRESETS[cfg.floorPresetIdx] ?? FLOOR_PRESETS[0]) : null;
+          const previewColor = floorFp
+            ? floorFp.color
+            : cfg.zoneKind === 'stage'
+              ? '#D97757'
+              : (ZONE_STYLE_PRESETS.private[cfg.zoneStyleIdx] ?? ZONE_STYLE_PRESETS.private[0]).swatch;
+          const autoFloorElev =
+            floorFp && floorFp.surface !== 'water'
+              ? cfg.floorElevM > 0.005
+                ? cfg.floorElevM
+                : !isOutdoorGroundSurface(floorFp.surface) && cfg.buildLevel === 0
+                  ? getFloorSlabBaseElevation(mapRef.current, sx, sy, 0, 0)
+                  : 0
+              : 0;
           builderPreviewRef.current = {
             kind: 'rect',
             x: sx,
@@ -3357,7 +3382,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             color: previewColor,
             mode: cfg.tool === 'floor' ? 'floor' : cfg.zoneKind,
             level: cfg.tool === 'floor' ? cfg.buildLevel : 0,
-            ...(cfg.tool === 'floor' && cfg.floorElevM > 0.005 ? { elevM: cfg.floorElevM } : {}),
+            ...(autoFloorElev > 0.005 ? { elevM: autoFloorElev } : {}),
           };
         }
         dragRef.current = {
@@ -4260,12 +4285,20 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             ...(cfg.floorElevM > 0.005 ? { elevM: cfg.floorElevM } : {}),
           };
         } else {
-          const previewColor =
-            cfg.tool === 'floor'
-              ? (FLOOR_PRESETS[cfg.floorPresetIdx] ?? FLOOR_PRESETS[0]).color
-              : cfg.zoneKind === 'stage'
-                ? '#D97757'
-                : (ZONE_STYLE_PRESETS.private[cfg.zoneStyleIdx] ?? ZONE_STYLE_PRESETS.private[0]).swatch;
+          const floorFp = cfg.tool === 'floor' ? (FLOOR_PRESETS[cfg.floorPresetIdx] ?? FLOOR_PRESETS[0]) : null;
+          const previewColor = floorFp
+            ? floorFp.color
+            : cfg.zoneKind === 'stage'
+              ? '#D97757'
+              : (ZONE_STYLE_PRESETS.private[cfg.zoneStyleIdx] ?? ZONE_STYLE_PRESETS.private[0]).swatch;
+          const autoFloorElev =
+            floorFp && floorFp.surface !== 'water'
+              ? cfg.floorElevM > 0.005
+                ? cfg.floorElevM
+                : !isOutdoorGroundSurface(floorFp.surface) && cfg.buildLevel === 0
+                  ? getFloorSlabBaseElevation(mapRef.current, rx + rw / 2, ry + rh / 2, 0, 0)
+                  : 0
+              : 0;
           builderPreviewRef.current = {
             kind: 'rect',
             x: rx,
@@ -4275,7 +4308,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             color: previewColor,
             mode: cfg.tool === 'floor' ? 'floor' : cfg.zoneKind,
             level: cfg.tool === 'floor' ? cfg.buildLevel : 0,
-            ...(cfg.tool === 'floor' && cfg.floorElevM > 0.005 ? { elevM: cfg.floorElevM } : {}),
+            ...(autoFloorElev > 0.005 ? { elevM: autoFloorElev } : {}),
           };
         }
         return;
@@ -4321,6 +4354,16 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           return;
         }
         d.resizeLastRect = nextRect;
+        const nowResizeMs = performance.now();
+        if (is3DRef.current && nowResizeMs - (d.resizeLastCommitMs ?? 0) < 55) {
+          const ppm = getMapPxPerMeter(curMap);
+          const dimText = `${(nextRect.w / ppm).toFixed(1)} × ${(nextRect.h / ppm).toFixed(1)} m`;
+          setRoomActionHint((prev) =>
+            prev && prev.label === `⤢ ${dimText}` ? prev : { label: `⤢ ${dimText}`, tone: 'orange' as const },
+          );
+          return;
+        }
+        d.resizeLastCommitMs = nowResizeMs;
 
         const res = computeResizedRoomFromSnapshot(snap, nextRect);
         let openHighlights: OpenedWallHighlight[] = [];
@@ -4379,9 +4422,83 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         const ddy = w.y - d.worldStartY;
         const nx = snapWithCfg(d.moveOrigX + ddx, cfg);
         const ny = snapWithCfg(d.moveOrigY + ddy, cfg);
+        // Skip redundant work whenever snapped grid coordinates haven't changed
+        if (d.moveLastSnapX === nx && d.moveLastSnapY === ny) {
+          return;
+        }
+        d.moveLastSnapX = nx;
+        d.moveLastSnapY = ny;
+        const target = d.moveTarget;
+
+        // 3D mode: silky 60-120 FPS zero-rebuild GPU transform offset!
+        // Commits ONE atomic mutateMap() + undo snapshot + network broadcast on pointerup.
+        if (is3DRef.current && world3dRef.current) {
+          d.movePending = true;
+          const shiftX = nx - d.moveOrigX;
+          const shiftY = ny - d.moveOrigY;
+          let dyM = 0;
+          const curMap = mapRef.current;
+          if (target.kind === 'furniture') {
+            const f = curMap.furniture.find((it) => it.id === target.id);
+            if (f) {
+              const lvl: 0 | 1 | 2 = f.level === 2 ? 2 : f.level === 1 ? 1 : 0;
+              const isCirc = isCircularFurniture(f);
+              const ox = isCirc ? d.moveOrigX : d.moveOrigX + f.w / 2;
+              const oy = isCirc ? d.moveOrigY : d.moveOrigY + f.h / 2;
+              const tx = isCirc ? nx : nx + f.w / 2;
+              const ty = isCirc ? ny : ny + f.h / 2;
+              if (
+                isDaisOrStageKind(f.kind) ||
+                f.kind === 'stairs' ||
+                f.kind === 'tall_stairs' ||
+                f.kind === 'platform' ||
+                f.kind === 'roof_slab' ||
+                f.kind === 'rooftop_deck' ||
+                f.kind === 'canopy'
+              ) {
+                dyM =
+                  getFloorSlabBaseElevation(curMap, tx, ty, lvl, 16) -
+                  getFloorSlabBaseElevation(curMap, ox, oy, lvl, 16);
+              } else if (f.kind !== 'step_stairs') {
+                dyM =
+                  getFloorElevation(curMap, tx, ty, undefined, lvl) -
+                  getFloorElevation(curMap, ox, oy, undefined, lvl);
+              }
+            }
+          } else if (target.kind === 'seat') {
+            const s = curMap.seats.find((it) => it.id === target.id);
+            if (s) {
+              const lvl: 0 | 1 | 2 = s.level === 2 ? 2 : s.level === 1 ? 1 : 0;
+              dyM =
+                getFloorElevation(curMap, nx, ny, undefined, lvl) -
+                getFloorElevation(curMap, d.moveOrigX, d.moveOrigY, undefined, lvl);
+            }
+          } else if (target.kind === 'wall' && d.moveOrigX2 !== undefined && d.moveOrigY2 !== undefined) {
+            const wl = curMap.walls.find((it) => it.id === target.id);
+            if (wl && typeof wl.baseElevM !== 'number') {
+              const shiftedWall = {
+                ...wl,
+                x1: nx,
+                y1: ny,
+                x2: Math.round(d.moveOrigX2 + shiftX),
+                y2: Math.round(d.moveOrigY2 + shiftY),
+              };
+              dyM = getWallBaseElevation(curMap, shiftedWall) - getWallBaseElevation(curMap, wl);
+            }
+          } else if (target.kind === 'zone') {
+            const z = curMap.zones.find((it) => it.id === target.id);
+            if (z) {
+              dyM =
+                getFloorSlabBaseElevation(curMap, nx + z.w / 2, ny + z.h / 2, 0) -
+                getFloorSlabBaseElevation(curMap, d.moveOrigX + z.w / 2, d.moveOrigY + z.h / 2, 0);
+            }
+          }
+          world3dRef.current.setLiveDragOffset(target, shiftX, shiftY, dyM);
+          return;
+        }
+
         const recordUndo = !d.moveRecordedUndo;
         d.moveRecordedUndo = true;
-        const target = d.moveTarget;
         mutateMap(
           (draft) => {
             if (target.kind === 'furniture') {
@@ -4707,6 +4824,14 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     const mode = d.mode;
     const wasMoved = d.moved;
     const movedItem = d.moveRecordedUndo;
+    const moveTarget = d.moveTarget;
+    const movePending = Boolean(d.movePending);
+    const moveFinalX = d.moveLastSnapX;
+    const moveFinalY = d.moveLastSnapY;
+    const moveOrigX = d.moveOrigX;
+    const moveOrigY = d.moveOrigY;
+    const moveOrigX2 = d.moveOrigX2;
+    const moveOrigY2 = d.moveOrigY2;
     const resizeSnapshot = d.resizeSnapshot;
     const resizeLastRect = d.resizeLastRect;
     d.active = false;
@@ -4714,7 +4839,11 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     d.pointerId = -1;
     d.moveTarget = null;
     d.moveRecordedUndo = false;
+    d.movePending = false;
+    d.moveLastSnapX = undefined;
+    d.moveLastSnapY = undefined;
     d.resizeCorner = undefined;
+    d.resizeLastCommitMs = undefined;
     d.resizeSnapshot = undefined;
     d.resizeLastRect = undefined;
 
@@ -4723,7 +4852,27 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       resizeOpenHighlightsRef.current = [];
       setCornerCursor(null);
       setRoomActionHint(null);
-      if (movedItem && resizeSnapshot && resizeLastRect) {
+      if (resizeSnapshot && resizeLastRect && (movedItem || is3DRef.current)) {
+        const finalRes = computeResizedRoomFromSnapshot(resizeSnapshot, resizeLastRect);
+        const isRoomSnap = resizeSnapshot.kind === 'room';
+        mutateMap(
+          (draft) => {
+            if (isRoomSnap) {
+              draft.walls = [...finalRes.foreignWalls, ...finalRes.roomWalls];
+              draft.furniture = finalRes.furniture;
+            } else if (resizeSnapshot.furnitureId) {
+              draft.furniture = finalRes.furniture;
+            }
+            if (finalRes.floor && resizeSnapshot.floorIndex >= 1 && draft.floors[resizeSnapshot.floorIndex]) {
+              draft.floors[resizeSnapshot.floorIndex] = finalRes.floor;
+            }
+            if (finalRes.zone && resizeSnapshot.zoneId) {
+              const zi = draft.zones.findIndex((z) => z.id === resizeSnapshot.zoneId);
+              if (zi >= 0) draft.zones[zi] = finalRes.zone;
+            }
+          },
+          { recordUndo: !movedItem, broadcast: 'none' },
+        );
         let openedCount = 0;
         let fallbackFloorIdx = -1;
         if (resizeSnapshot.kind === 'room' && builderCfgRef.current.roomAutoMerge) {
@@ -5061,14 +5210,26 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         }
         return;
       }
-      if (pv.kind === 'rect' && pv.w >= 40 && pv.h >= 40) {
+      if (pv.kind === 'rect' && pv.w >= 24 && pv.h >= 24) {
         const cfg = builderCfgRef.current;
         if (pv.mode === 'floor') {
           const fp = FLOOR_PRESETS[cfg.floorPresetIdx] ?? FLOOR_PRESETS[0];
+          const rawElev =
+            fp.surface === 'water'
+              ? 0
+              : cfg.floorElevM > 0.005
+                ? cfg.floorElevM
+                : !isOutdoorGroundSurface(fp.surface) && cfg.buildLevel === 0
+                  ? getFloorSlabBaseElevation(
+                      mapRef.current,
+                      pv.x + pv.w / 2,
+                      pv.y + pv.h / 2,
+                      0,
+                      0,
+                    )
+                  : 0;
           const flElev =
-            fp.surface !== 'water' && cfg.floorElevM > 0.005
-              ? Number(Math.max(0, Math.min(2.0, cfg.floorElevM)).toFixed(2))
-              : 0;
+            rawElev > 0.005 ? Number(Math.max(0, Math.min(2.0, rawElev)).toFixed(2)) : 0;
           let createdFloorIdx = -1;
           mutateMap((draft) => {
             draft.floors.push({
@@ -5130,7 +5291,63 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     }
 
     if (mode === 'build_move') {
-      if (movedItem) broadcastMapPatch(mapRef.current, true);
+      world3dRef.current?.clearLiveDragOffset();
+      if (
+        movePending &&
+        moveTarget &&
+        moveFinalX !== undefined &&
+        moveFinalY !== undefined &&
+        (moveFinalX !== moveOrigX || moveFinalY !== moveOrigY)
+      ) {
+        mutateMap(
+          (draft) => {
+            if (moveTarget.kind === 'furniture') {
+              const f = draft.furniture.find((it) => it.id === moveTarget.id);
+              if (f) {
+                f.x = moveFinalX;
+                f.y = moveFinalY;
+              }
+            } else if (moveTarget.kind === 'seat') {
+              const s = draft.seats.find((it) => it.id === moveTarget.id);
+              if (s) {
+                s.x = moveFinalX;
+                s.y = moveFinalY;
+              }
+            } else if (
+              moveTarget.kind === 'wall' &&
+              moveOrigX2 !== undefined &&
+              moveOrigY2 !== undefined
+            ) {
+              const wl = draft.walls.find((it) => it.id === moveTarget.id);
+              if (wl) {
+                const shiftX = moveFinalX - moveOrigX;
+                const shiftY = moveFinalY - moveOrigY;
+                wl.x1 = moveFinalX;
+                wl.y1 = moveFinalY;
+                wl.x2 = Math.round(moveOrigX2 + shiftX);
+                wl.y2 = Math.round(moveOrigY2 + shiftY);
+              }
+            } else if (moveTarget.kind === 'zone') {
+              const z = draft.zones.find((it) => it.id === moveTarget.id);
+              if (z) {
+                const shiftX = moveFinalX - z.x;
+                const shiftY = moveFinalY - z.y;
+                z.x = moveFinalX;
+                z.y = moveFinalY;
+                if (z.labelPos) {
+                  z.labelPos = { x: z.labelPos.x + shiftX, y: z.labelPos.y + shiftY };
+                }
+              }
+            } else if (moveTarget.kind === 'floor' && draft.floors[moveTarget.index]) {
+              draft.floors[moveTarget.index].x = moveFinalX;
+              draft.floors[moveTarget.index].y = moveFinalY;
+            }
+          },
+          { recordUndo: true, broadcast: 'immediate' },
+        );
+      } else if (movedItem) {
+        broadcastMapPatch(mapRef.current, true);
+      }
       return;
     }
 
@@ -5268,11 +5485,16 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           }
         }}
         onPointerCancel={() => {
+          world3dRef.current?.clearLiveDragOffset();
           dragRef.current.active = false;
           dragRef.current.pointerId = -1;
+          dragRef.current.movePending = false;
+          dragRef.current.moveLastSnapX = undefined;
+          dragRef.current.moveLastSnapY = undefined;
           dragRef.current.resizeCorner = undefined;
           dragRef.current.resizeSnapshot = undefined;
           dragRef.current.resizeLastRect = undefined;
+          dragRef.current.resizeLastCommitMs = undefined;
           activeResizeCornerRef.current = null;
           hoveredCornerRef.current = null;
           resizeOpenHighlightsRef.current = [];
@@ -5445,8 +5667,28 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 depthM: Number((selFurn.h / ppm).toFixed(2)),
               }
             : null;
+        const selectedPillarInfo =
+          selFurn && selFurn.kind === 'pillar'
+            ? (() => {
+                const isLeg34 = Math.abs(selFurn.w - 34) <= 1 && Math.abs(selFurn.h - 34) <= 1;
+                const effW = isLeg34 ? 20 : selFurn.w;
+                const effH = isLeg34 ? 20 : selFurn.h;
+                const isLegCol = !selFurn.color || selFurn.color.toUpperCase() === '#EAE4D8';
+                return {
+                  heightM: Number(getPillarHeightM(selFurn).toFixed(2)),
+                  widthM: Number(Math.max(0.2, (effW / ppm) * 0.78).toFixed(2)),
+                  depthM: Number(Math.max(0.2, (effH / ppm) * 0.78).toFixed(2)),
+                  color: isLegCol ? DEFAULT_PILLAR_BRICK_COLOR : selFurn.color!,
+                };
+              })()
+            : null;
+        const schoolWallHeightM = getDominantWallHeightM(
+          map.walls,
+          selFurn?.level === 2 ? 2 : selFurn?.level === 1 ? 1 : builderCfg.buildLevel,
+          builderCfg.wallHeightM,
+        );
         const buildingFloors = map.floors.filter(
-          (fl, idx) => idx >= 1 && fl.surface !== 'grass' && fl.surface !== 'water',
+          (fl, idx) => idx >= 1 && !isOutdoorGroundSurface(fl.surface),
         );
         const buildingFloorCount = buildingFloors.length;
         const maxFloorElevM = buildingFloors.reduce(
@@ -5492,8 +5734,12 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 : null
             }
             selectedFloorElevM={selectedFloorElevM}
+            selectedFloorSurface={selFloorObj?.surface ?? null}
+            selectedFloorColor={selFloorObj?.color ?? null}
             selectedStepStairsInfo={selectedStepStairsInfo}
             selectedStageInfo={selectedStageInfo}
+            selectedPillarInfo={selectedPillarInfo}
+            schoolWallHeightM={schoolWallHeightM}
             buildingFloorCount={buildingFloorCount}
             buildingCurrentElevM={buildingCurrentElevM}
             selectedFurnitureKind={selFurn?.kind ?? null}
@@ -5550,6 +5796,21 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 setBuilderCfg((prev) => ({ ...prev, stepStairsHeightM: clamped }));
               }
             }}
+            onChangeSelectedFloorPreset={(presetIdx) => {
+              if (selFloorIdx < 1) return;
+              const fp = FLOOR_PRESETS[presetIdx];
+              if (!fp) return;
+              mutateMap((draft) => {
+                const fl = draft.floors[selFloorIdx];
+                if (!fl) return;
+                fl.surface = fp.surface;
+                fl.color = fp.color;
+                fl.accentColor = fp.accentColor;
+                if (fp.surface === 'water') {
+                  delete fl.elevM;
+                }
+              });
+            }}
             onUpdateSelectedStepStairs={(patch) => {
               if (selectedTarget?.kind !== 'furniture') return;
               const targetId = selectedTarget.id;
@@ -5599,6 +5860,38 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 setBuilderCfg((prev) => ({
                   ...prev,
                   stepStairsHeightM: Number(patch.heightM!.toFixed(2)),
+                }));
+              }
+            }}
+            onUpdateSelectedPillar={(patch) => {
+              if (selectedTarget?.kind !== 'furniture') return;
+              const targetId = selectedTarget.id;
+              mutateMap((draft) => {
+                const it = draft.furniture.find((f) => f.id === targetId);
+                if (!it || it.kind !== 'pillar') return;
+                if (typeof patch.heightM === 'number' && Number.isFinite(patch.heightM)) {
+                  it.heightM = Number(Math.max(0.8, Math.min(6.5, patch.heightM)).toFixed(2));
+                }
+                if (typeof patch.widthM === 'number' && Number.isFinite(patch.widthM)) {
+                  const curCx = it.x + it.w / 2;
+                  const nextW = Math.max(12, Math.min(80, Math.round((patch.widthM / 0.78) * ppm)));
+                  it.w = nextW;
+                  it.x = Math.round(curCx - nextW / 2);
+                }
+                if (typeof patch.depthM === 'number' && Number.isFinite(patch.depthM)) {
+                  const curCy = it.y + it.h / 2;
+                  const nextH = Math.max(12, Math.min(80, Math.round((patch.depthM / 0.78) * ppm)));
+                  it.h = nextH;
+                  it.y = Math.round(curCy - nextH / 2);
+                }
+                if (typeof patch.color === 'string' && patch.color.trim()) {
+                  it.color = patch.color.trim();
+                }
+              });
+              if (typeof patch.heightM === 'number' && Number.isFinite(patch.heightM)) {
+                setBuilderCfg((prev) => ({
+                  ...prev,
+                  pillarHeightM: Number(Math.max(0.8, Math.min(6.5, patch.heightM!)).toFixed(2)),
                 }));
               }
             }}

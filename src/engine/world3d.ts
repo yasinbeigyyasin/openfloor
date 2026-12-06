@@ -18,10 +18,12 @@ import type {
   ZoneKind,
 } from '../maps/types';
 import {
+  DEFAULT_PILLAR_BRICK_COLOR,
   getDaisHeightM,
   getFloorElevation,
   getFloorSlabBaseElevation,
   getMapPxPerMeter,
+  getPillarHeightM,
   getWallBaseElevation,
   getWallMountBaseElevation,
   isCircularFurniture,
@@ -64,6 +66,7 @@ import {
   buildFloorPBR,
   buildGlobeTexture,
   buildHighResBoardTexture,
+  buildPitchOverlayTexture,
   buildPlasterPBR,
   buildRealisticSkyShaderMaterial,
   buildSportsNetTexture,
@@ -362,6 +365,17 @@ export class World3DEngine {
   private lastShadowSnapZ = Number.NaN;
   private pickableObjects: THREE.Object3D[] = [];
   private targetObjectMap = new Map<string, THREE.Object3D>();
+  /** Bounded cache of quantized-repeat brick/floor PBR textures to eliminate redundant GPU mipmap uploads on rebuilds */
+  private scaledBrickPbrCache = new Map<string, PBRTextureSet>();
+  /** Active zero-rebuild GPU live drag transform (smooth 60-120 FPS moving of any entity in 3D) */
+  private liveDragState: {
+    key: string;
+    obj: THREE.Object3D;
+    basePos: THREE.Vector3;
+    dxM: number;
+    dyM: number;
+    dzM: number;
+  } | null = null;
 
   // Dynamic ray objects
   private rayMeshes: THREE.Object3D[] = [];
@@ -923,6 +937,50 @@ export class World3DEngine {
     this.targetObjectMap.set(this.hitTargetKey(target), obj);
   }
 
+  /**
+   * Moves an existing 3D entity mesh + selection highlight box directly on the GPU without
+   * rebuilding the map geometry, disposing meshes, or re-uploading WebGL textures.
+   */
+  public setLiveDragOffset(target: HitTarget, dxPx: number, dyPx: number, dyM = 0) {
+    if (this.disposed) return;
+    const key = this.hitTargetKey(target);
+    if (this.liveDragState && this.liveDragState.key !== key) {
+      this.clearLiveDragOffset();
+    }
+    if (!this.liveDragState) {
+      const obj = this.targetObjectMap.get(key);
+      if (!obj) return;
+      this.liveDragState = {
+        key,
+        obj,
+        basePos: obj.position.clone(),
+        dxM: 0,
+        dyM: 0,
+        dzM: 0,
+      };
+    }
+    const dxM = dxPx * this.s;
+    const dzM = dyPx * this.s;
+    this.liveDragState.dxM = dxM;
+    this.liveDragState.dyM = dyM;
+    this.liveDragState.dzM = dzM;
+    this.liveDragState.obj.position.set(
+      this.liveDragState.basePos.x + dxM,
+      this.liveDragState.basePos.y + dyM,
+      this.liveDragState.basePos.z + dzM,
+    );
+    this.selectionGroup.position.set(dxM, dyM, dzM);
+  }
+
+  /** Restores any active GPU live drag offset (e.g. before commit rebuild or on drag cancel). */
+  public clearLiveDragOffset() {
+    if (this.liveDragState) {
+      this.liveDragState.obj.position.copy(this.liveDragState.basePos);
+      this.liveDragState = null;
+    }
+    this.selectionGroup.position.set(0, 0, 0);
+  }
+
   public resize(width: number, height: number) {
     if (this.disposed || width <= 0 || height <= 0) return;
     this.renderer.setSize(width, height, false);
@@ -1465,6 +1523,7 @@ export class World3DEngine {
     this.clearGroup(this.dimBracketGroup);
     this.clearGroup(this.gridGroup);
     this.roofMaterials.length = 0;
+    this.clearLiveDragOffset();
     this.pickableObjects = [];
     this.targetObjectMap.clear();
     this.lastSelectKey = '';
@@ -1976,17 +2035,30 @@ export class World3DEngine {
     const h = Math.max(0.2, region.h * this.s);
     const cx = (region.x + region.w / 2) * this.s;
     const cz = (region.y + region.h / 2) * this.s;
-    const yBase = index * 0.0025;
+    // Generous vertical separation + polygonOffset eliminates WebGL Z-fighting across huge 370m worlds
+    const yBase = index === 0 ? 0 : 0.022 + (index % 28) * 0.004;
 
     const pbr = this.getFloorPBR(region.surface, region.color, region.accentColor ?? '#DDD3C2');
     const tileMeters =
       region.surface === 'oak' || region.surface === 'stage_wood'
         ? 3.1
-        : region.surface === 'grass'
-          ? 4.6
-          : region.surface === 'terrazzo'
-            ? 2.2
-            : 2.6;
+        : region.surface === 'grass' || region.surface === 'football_turf'
+          ? 3.8
+          : region.surface === 'sport_court'
+            ? 3.4
+            : region.surface === 'asphalt'
+              ? 3.6
+              : region.surface === 'brick_paver'
+                ? 2.1
+                : region.surface === 'ceramic'
+                  ? 2.2
+                  : region.surface === 'marble'
+                    ? 2.8
+                    : region.surface === 'concrete'
+                      ? 3.2
+                      : region.surface === 'terrazzo'
+                        ? 2.2
+                        : 2.6;
     const rx = Math.max(1, w / tileMeters);
     const ry = Math.max(1, h / tileMeters);
     const cloneScaled = (src: THREE.CanvasTexture | undefined) => {
@@ -2003,16 +2075,93 @@ export class World3DEngine {
     const isWater = region.surface === 'water';
     const isTerrazzo = region.surface === 'terrazzo';
     const isOak = region.surface === 'oak';
+    const isCeramic = region.surface === 'ceramic';
+    const isMarble = region.surface === 'marble';
+    const isBrickPaver = region.surface === 'brick_paver';
+    const isAsphalt = region.surface === 'asphalt';
+    const isPitch = region.surface === 'football_turf' || region.surface === 'sport_court';
+    const usePolyOffset = index >= 1 && !isWater;
+    const polyFactor = usePolyOffset ? -((index % 16) + 2) : 0;
 
     const mat = new THREE.MeshStandardMaterial({
       map: cloneScaled(pbr.map),
       bumpMap: cloneScaled(pbr.bumpMap),
-      bumpScale: isWater ? 0.025 : isStage || isOak ? 0.018 : isTerrazzo ? 0.01 : region.surface === 'stone' ? 0.02 : 0.028,
+      bumpScale: isWater
+        ? 0.025
+        : isBrickPaver
+          ? 0.042
+          : isAsphalt
+            ? 0.036
+            : region.surface === 'grass' || region.surface === 'football_turf'
+              ? 0.032
+              : isStage || isOak
+                ? 0.018
+                : isCeramic || isMarble || isTerrazzo
+                  ? 0.012
+                  : region.surface === 'stone'
+                    ? 0.022
+                    : 0.024,
       roughnessMap: cloneScaled(pbr.roughnessMap),
-      roughness: isWater ? 0.12 : isStage ? 0.62 : isTerrazzo ? 0.56 : region.surface === 'carpet' ? 0.96 : 0.84,
-      metalness: isWater ? 0.22 : 0.03,
-      envMapIntensity: isWater ? 1.4 : isTerrazzo || isStage ? 0.95 : 0.6,
+      roughness: isWater
+        ? 0.12
+        : isCeramic
+          ? 0.28
+          : isMarble
+            ? 0.36
+            : isTerrazzo
+              ? 0.56
+              : isStage
+                ? 0.62
+                : region.surface === 'sport_court'
+                  ? 0.72
+                  : region.surface === 'concrete'
+                    ? 0.76
+                    : region.surface === 'carpet'
+                      ? 0.96
+                      : region.surface === 'grass' || region.surface === 'football_turf' || isAsphalt
+                        ? 0.92
+                        : 0.84,
+      metalness: isWater ? 0.22 : isCeramic || isMarble ? 0.06 : 0.02,
+      envMapIntensity: isWater
+        ? 1.4
+        : isCeramic || isMarble
+          ? 1.15
+          : isTerrazzo || isStage
+            ? 0.95
+            : region.surface === 'football_turf' || region.surface === 'grass'
+              ? 0.45
+              : 0.6,
+      ...(usePolyOffset
+        ? { polygonOffset: true, polygonOffsetFactor: polyFactor, polygonOffsetUnits: -3 }
+        : {}),
     });
+
+    const addPitchMarkingsOverlay = (parent: THREE.Group, surfaceY: number) => {
+      if (!isPitch) return;
+      const overlayTex = buildPitchOverlayTexture(
+        region.surface as 'football_turf' | 'sport_court',
+        w,
+        h,
+        region.color,
+        region.accentColor ?? (region.surface === 'football_turf' ? '#217036' : '#CE623B'),
+        this.maxAniso,
+      );
+      const overlayMat = new THREE.MeshStandardMaterial({
+        map: overlayTex,
+        transparent: true,
+        roughness: region.surface === 'football_turf' ? 0.88 : 0.64,
+        metalness: 0.01,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: polyFactor - 3,
+        polygonOffsetUnits: -6,
+      });
+      const overlayMesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), overlayMat);
+      overlayMesh.rotation.x = -Math.PI / 2;
+      overlayMesh.position.set(cx, surfaceY + 0.006, cz);
+      overlayMesh.receiveShadow = true;
+      parent.add(overlayMesh);
+    };
 
     const customElevM =
       typeof region.elevM === 'number' && Number.isFinite(region.elevM) && region.elevM > 0.005
@@ -2025,7 +2174,7 @@ export class World3DEngine {
       const group = new THREE.Group();
       const slabT = isStage ? 0.36 : isRoof ? 0.22 : 0.18;
       const topY =
-        region.level * LEVEL_HEIGHT_M + customElevM + (isStage ? 0.22 : 0) + (index % 12) * 0.0015;
+        region.level * LEVEL_HEIGHT_M + customElevM + (isStage ? 0.22 : 0) + (index % 28) * 0.004;
       const topMesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
       topMesh.rotation.x = -Math.PI / 2;
       topMesh.position.set(cx, topY, cz);
@@ -2048,6 +2197,7 @@ export class World3DEngine {
       fascia.scale.set(1, 0.48, 1);
       fascia.position.set(cx, topY - slabT * 0.24, cz);
       group.add(core, fascia, topMesh);
+      addPitchMarkingsOverlay(group, topY);
       return group;
     }
 
@@ -2055,7 +2205,7 @@ export class World3DEngine {
       // Solid architectural raised school / building plinth (stone/concrete foundation from yard y=0 up to elevM)
       const group = new THREE.Group();
       const totalH = customElevM + (isStage ? 0.22 : 0);
-      const topBias = (index % 12) * 0.0012;
+      const topBias = 0.004 + (index % 28) * 0.005;
       const topY = totalH + topBias;
       const copingH = Math.min(0.052, totalH * 0.32);
       const bodyH = Math.max(0.04, totalH - copingH * 0.5);
@@ -2097,6 +2247,7 @@ export class World3DEngine {
       topMesh.position.set(cx, topY, cz);
       topMesh.receiveShadow = true;
       group.add(topMesh);
+      addPitchMarkingsOverlay(group, topY);
 
       // Subtle yard contact shadow frame around foundation perimeter
       const aoMat = new THREE.MeshBasicMaterial({
@@ -2168,11 +2319,42 @@ export class World3DEngine {
       return group;
     }
 
+    if (index === 0) {
+      const plane = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+      plane.rotation.x = -Math.PI / 2;
+      plane.position.set(cx, 0, cz);
+      plane.receiveShadow = true;
+      return plane;
+    }
+
+    // Ground-level placed floor region (grass, football turf, sport court, asphalt, pavers, indoor mats):
+    // thin architectural bevel skirt + elevated top plane + optional stadium/court white lines so it NEVER Z-fights or hides!
+    const group = new THREE.Group();
+    const edgeThick = 0.022;
+    const edgeHex = isPitch
+      ? '#D6D1C6'
+      : region.surface === 'grass'
+        ? '#5F7A4D'
+        : isAsphalt
+          ? '#2A2E34'
+          : isBrickPaver
+            ? '#7E4D3B'
+            : '#B7AFA2';
+    const edgeSlab = new THREE.Mesh(
+      new THREE.BoxGeometry(w + (isPitch ? 0.14 : 0.03), edgeThick, h + (isPitch ? 0.14 : 0.03)),
+      new THREE.MeshStandardMaterial({ color: edgeHex, roughness: 0.9 }),
+    );
+    edgeSlab.position.set(cx, yBase - edgeThick / 2 - 0.001, cz);
+    edgeSlab.receiveShadow = true;
+    group.add(edgeSlab);
+
     const plane = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
     plane.rotation.x = -Math.PI / 2;
     plane.position.set(cx, yBase, cz);
     plane.receiveShadow = true;
-    return plane;
+    group.add(plane);
+    addPitchMarkingsOverlay(group, yBase);
+    return group;
   }
 
   private buildZoneObject(zone: MapZone, locale: Locale): THREE.Object3D {
@@ -7761,29 +7943,89 @@ export class World3DEngine {
       }
 
       case 'pillar': {
-        const cw = Math.max(0.36, Math.min(1.6, w));
-        const cd = Math.max(0.36, Math.min(1.6, h));
-        const ch = 2.92;
-        const shaftMat = std(item.color ?? '#EAE4D8', 0.78);
-        const trimMat = this.makeWoodMaterial(item.accent ?? '#8C6C4D', ghost, 0.5);
-        const stoneMat = std('#C8C0B4', 0.84);
+        // Slim, narrow Iranian terracotta brick architectural pillar synced to school wall heights!
+        const isLegacy34 = Math.abs(item.w - 34) <= 1 && Math.abs(item.h - 34) <= 1;
+        const effWPx = isLegacy34 ? 20 : item.w;
+        const effHPx = isLegacy34 ? 20 : item.h;
+        const cw = Math.max(0.2, Math.min(1.4, effWPx * this.s * 0.78));
+        const cd = Math.max(0.2, Math.min(1.4, effHPx * this.s * 0.78));
+        const ch = getPillarHeightM(item);
 
-        const base = new THREE.Mesh(new RoundedBoxGeometry(cw * 1.18, 0.24, cd * 1.18, 2, 0.018), stoneMat);
-        base.position.set(0, 0.12, 0);
-        const dado = new THREE.Mesh(new RoundedBoxGeometry(cw * 1.04, 0.72, cd * 1.04, 2, 0.014), trimMat);
-        dado.position.set(0, 0.6, 0);
-        const shaft = new THREE.Mesh(new RoundedBoxGeometry(cw * 0.92, ch - 1.12, cd * 0.92, 2, 0.025), shaftMat);
-        shaft.position.set(0, 0.96 + (ch - 1.12) / 2, 0);
-        const capRing = new THREE.Mesh(new RoundedBoxGeometry(cw * 1.12, 0.1, cd * 1.12, 2, 0.014), trimMat);
-        capRing.position.set(0, ch - 0.18, 0);
-        const capital = new THREE.Mesh(new RoundedBoxGeometry(cw * 1.24, 0.16, cd * 1.24, 2, 0.018), stoneMat);
-        capital.position.set(0, ch - 0.06, 0);
+        const isLegacyCream = !item.color || item.color.toUpperCase() === '#EAE4D8';
+        const brickHex = isLegacyCream ? DEFAULT_PILLAR_BRICK_COLOR : item.color!;
+        const isLegacyWoodAccent = !item.accent || item.accent.toUpperCase() === '#8C6C4D';
+        const capHex = isLegacyWoodAccent ? '#CFC7BA' : item.accent!;
+
+        const plinthH = Math.min(0.22, ch * 0.2);
+        const capH = Math.min(0.09, ch * 0.08);
+        const neckH = Math.min(0.045, ch * 0.04);
+        const shaftH = Math.max(0.25, ch - plinthH - capH - neckH);
+
+        const repX = Math.max(0.28, cw / 1.05);
+        const repZ = Math.max(0.28, cd / 1.05);
+        const repY = Math.max(0.45, shaftH / 1.32);
+
+        const brickFaceX = this.makeBrickMaterial(brickHex, repZ, repY);
+        const brickFaceZ = this.makeBrickMaterial(brickHex, repX, repY);
+        const capInnerMat = std(brickHex, 0.92);
+        if (ghost) {
+          brickFaceX.transparent = true;
+          brickFaceX.opacity = 0.56;
+          brickFaceX.depthWrite = false;
+          brickFaceZ.transparent = true;
+          brickFaceZ.opacity = 0.56;
+          brickFaceZ.depthWrite = false;
+        }
+        const plinthMat = this.makeStoneMaterial('#A59E94', ghost, 0.9);
+        const capMat = this.makeStoneMaterial(capHex, ghost, 0.72);
+        const neckMat = this.makeStoneMaterial('#B6AEA1', ghost, 0.8);
+
+        // Grounded cement/stone plinth skirt (exact 0.22m match to brick school wall plinth)
+        const base = new THREE.Mesh(
+          new RoundedBoxGeometry(cw + 0.055, plinthH, cd + 0.055, 2, 0.01),
+          plinthMat,
+        );
+        base.position.set(0, plinthH / 2, 0);
+
+        // Slim dark drip reveal strip between stone plinth and terracotta brick shaft
+        const drip = new THREE.Mesh(
+          new THREE.BoxGeometry(cw + 0.025, 0.018, cd + 0.025),
+          std('#6F685F', 0.94),
+        );
+        drip.position.set(0, plinthH + 0.008, 0);
+
+        // Running-bond masonry brick shaft on all 4 vertical faces
+        const shaft = new THREE.Mesh(new THREE.BoxGeometry(cw, shaftH, cd), [
+          brickFaceX,
+          brickFaceX,
+          capInnerMat,
+          capInnerMat,
+          brickFaceZ,
+          brickFaceZ,
+        ]);
+        shaft.position.set(0, plinthH + shaftH / 2, 0);
+
+        // Subtle stone necking collar + chamfered overhanging cast-stone coping cap (matches brick wall cap!)
+        const neck = new THREE.Mesh(
+          new THREE.BoxGeometry(cw + 0.04, neckH, cd + 0.04),
+          neckMat,
+        );
+        neck.position.set(0, plinthH + shaftH + neckH / 2, 0);
+
+        const capital = new THREE.Mesh(
+          new RoundedBoxGeometry(cw + 0.095, capH, cd + 0.095, 2, 0.014),
+          capMat,
+        );
+        capital.position.set(0, ch - capH / 2, 0);
+
         base.castShadow = !ghost;
-        dado.castShadow = !ghost;
+        base.receiveShadow = !ghost;
         shaft.castShadow = !ghost;
         shaft.receiveShadow = !ghost;
+        neck.castShadow = !ghost;
         capital.castShadow = !ghost;
-        group.add(base, dado, shaft, capRing, capital);
+        capital.receiveShadow = !ghost;
+        group.add(base, drip, shaft, neck, capital);
         break;
       }
 
@@ -9376,6 +9618,23 @@ export class World3DEngine {
         tag.position.set(prevCx * this.s, ghost.position.y + riseH + 0.52, prevCy * this.s);
         this.previewGroup.add(tag);
       }
+      if (preview.item.kind === 'pillar') {
+        const ph = getPillarHeightM(preview.item);
+        const cw = Math.max(0.2, Math.min(1.4, preview.item.w * this.s * 0.78));
+        const cd = Math.max(0.2, Math.min(1.4, preview.item.h * this.s * 0.78));
+        const label =
+          locale === 'fa'
+            ? `🧱 ستون آجری · ${Math.round(cw * 100)}×${Math.round(cd * 100)}cm · ارتفاع ${ph.toFixed(2)}m`
+            : `🧱 Brick Pillar · ${Math.round(cw * 100)}×${Math.round(cd * 100)}cm · H ${ph.toFixed(2)}m`;
+        const tag = this.makePillSprite(label, locale, {
+          bg: 'rgba(138, 52, 34, 0.94)',
+          fg: '#FFF7F2',
+          border: '#F59E0B',
+          scale: 0.4,
+        });
+        tag.position.set(prevCx * this.s, ghost.position.y + ph + 0.48, prevCy * this.s);
+        this.previewGroup.add(tag);
+      }
       if (isDaisOrStageKind(preview.item.kind)) {
         const wM = (preview.item.w / this.ppm).toFixed(1);
         const hM = (preview.item.h / this.ppm).toFixed(1);
@@ -10021,6 +10280,17 @@ export class World3DEngine {
     if (key !== this.lastSelectKey) {
       this.lastSelectKey = key;
       this.clearGroup(this.selectionGroup);
+      const dragMatchesActive =
+        active && this.liveDragState && this.liveDragState.key === this.hitTargetKey(active);
+      if (dragMatchesActive && this.liveDragState) {
+        this.selectionGroup.position.set(
+          this.liveDragState.dxM,
+          this.liveDragState.dyM,
+          this.liveDragState.dzM,
+        );
+      } else {
+        this.selectionGroup.position.set(0, 0, 0);
+      }
       if (!active) return;
 
       const col = isErase ? '#DC2626' : '#E86B43';
@@ -10076,14 +10346,24 @@ export class World3DEngine {
       } else if (active.kind === 'floor') {
         const fl = map.floors[active.index];
         if (!fl) return;
-        const fy = (fl.level ?? 0) * LEVEL_HEIGHT_M;
-        addOutlinedBox(fl.w * this.s, 0.2, fl.h * this.s, (fl.x + fl.w / 2) * this.s, fy + 0.04, (fl.y + fl.h / 2) * this.s);
+        const fy = (fl.level ?? 0) * LEVEL_HEIGHT_M + (fl.elevM ?? 0);
+        addOutlinedBox(fl.w * this.s, 0.22, fl.h * this.s, (fl.x + fl.w / 2) * this.s, fy + 0.08, (fl.y + fl.h / 2) * this.s);
       } else {
         // Compute tight real 3D silhouette box from the actual rendered mesh!
-        const obj = this.targetObjectMap.get(this.hitTargetKey(active));
+        const activeKey = this.hitTargetKey(active);
+        const obj = this.targetObjectMap.get(activeKey);
         if (obj) {
           obj.updateWorldMatrix(true, true);
           const b = new THREE.Box3().setFromObject(obj);
+          if (this.liveDragState && this.liveDragState.key === activeKey) {
+            b.translate(
+              new THREE.Vector3(
+                -this.liveDragState.dxM,
+                -this.liveDragState.dyM,
+                -this.liveDragState.dzM,
+              ),
+            );
+          }
           if (!b.isEmpty()) {
             const sz = new THREE.Vector3();
             const ctr = new THREE.Vector3();
@@ -10219,30 +10499,40 @@ export class World3DEngine {
     repX: number,
     repY: number,
   ): THREE.MeshStandardMaterial {
-    const key = `brick:${color}`;
-    let pbr = this.pbrCache.get(key);
-    if (!pbr) {
-      pbr = buildBrickWallPBR(color, this.maxAniso);
-      this.pbrCache.set(key, pbr);
-    }
-    const map = pbr.map.clone();
-    map.needsUpdate = true;
-    map.repeat.set(repX, repY);
-    const bump = pbr.bumpMap?.clone();
-    if (bump) {
-      bump.needsUpdate = true;
-      bump.repeat.set(repX, repY);
-    }
-    const rough = pbr.roughnessMap?.clone();
-    if (rough) {
-      rough.needsUpdate = true;
-      rough.repeat.set(repX, repY);
+    const qx = Math.max(0.15, Math.round(repX * 8) / 8);
+    const qy = Math.max(0.15, Math.round(repY * 8) / 8);
+    const scaledKey = `brick:${color}:${qx}:${qy}`;
+    let scaled = this.scaledBrickPbrCache.get(scaledKey);
+    if (!scaled) {
+      const key = `brick:${color}`;
+      let pbr = this.pbrCache.get(key);
+      if (!pbr) {
+        pbr = buildBrickWallPBR(color, this.maxAniso);
+        this.pbrCache.set(key, pbr);
+      }
+      const map = pbr.map.clone();
+      map.needsUpdate = true;
+      map.repeat.set(qx, qy);
+      const bump = pbr.bumpMap?.clone();
+      if (bump) {
+        bump.needsUpdate = true;
+        bump.repeat.set(qx, qy);
+      }
+      const rough = pbr.roughnessMap?.clone();
+      if (rough) {
+        rough.needsUpdate = true;
+        rough.repeat.set(qx, qy);
+      }
+      scaled = { map, bumpMap: bump, roughnessMap: rough };
+      if (this.scaledBrickPbrCache.size < 220) {
+        this.scaledBrickPbrCache.set(scaledKey, scaled);
+      }
     }
     return new THREE.MeshStandardMaterial({
-      map,
-      bumpMap: bump,
+      map: scaled.map,
+      bumpMap: scaled.bumpMap,
       bumpScale: 0.042,
-      roughnessMap: rough,
+      roughnessMap: scaled.roughnessMap,
       roughness: 0.94,
       metalness: 0.02,
       envMapIntensity: 0.42,
@@ -10461,17 +10751,25 @@ export class World3DEngine {
       child.traverse((obj) => {
         if ((obj as THREE.Mesh).geometry) (obj as THREE.Mesh).geometry.dispose();
         const mat = (obj as THREE.Mesh).material;
-        if (Array.isArray(mat)) {
-          mat.forEach((m) => m.dispose());
-        } else if (mat) {
+        const disposeOneMat = (m: THREE.Material) => {
           // Dispose cloned per-mesh PBR textures while preserving shared cache textures
-          const sm = mat as THREE.MeshStandardMaterial;
+          const sm = m as THREE.MeshStandardMaterial;
           for (const t of [sm.map, sm.bumpMap, sm.roughnessMap]) {
             if (t && !this.isCachedTexture(t)) {
               t.dispose();
             }
           }
-          mat.dispose();
+          m.dispose();
+        };
+        if (Array.isArray(mat)) {
+          const seen = new Set<THREE.Material>();
+          for (const m of mat) {
+            if (!m || seen.has(m)) continue;
+            seen.add(m);
+            disposeOneMat(m);
+          }
+        } else if (mat) {
+          disposeOneMat(mat);
         }
       });
     }
@@ -10641,6 +10939,9 @@ export class World3DEngine {
     for (const s of this.pbrCache.values()) {
       if (s.map === tex || s.bumpMap === tex || s.roughnessMap === tex) return true;
     }
+    for (const s of this.scaledBrickPbrCache.values()) {
+      if (s.map === tex || s.bumpMap === tex || s.roughnessMap === tex) return true;
+    }
     return false;
   }
 
@@ -10674,6 +10975,12 @@ export class World3DEngine {
       s.roughnessMap?.dispose();
     }
     this.pbrCache.clear();
+    for (const s of this.scaledBrickPbrCache.values()) {
+      s.map.dispose();
+      s.bumpMap?.dispose();
+      s.roughnessMap?.dispose();
+    }
+    this.scaledBrickPbrCache.clear();
     for (const t of this.labelTexCache.values()) t.dispose();
     this.labelTexCache.clear();
     this.envRT?.dispose();
