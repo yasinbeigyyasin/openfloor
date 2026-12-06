@@ -294,7 +294,11 @@ export function applyCustomMapPatch(patch: CustomMapPatch): MapDefinition {
     y2: clamp(w.y2, 0, base.height),
     thickness: clamp(w.thickness, 6, 40),
     material:
-      w.material === 'brick' || w.material === 'glass' || w.material === 'hedge' || w.material === 'half'
+      w.material === 'brick' ||
+      w.material === 'cement' ||
+      w.material === 'glass' ||
+      w.material === 'hedge' ||
+      w.material === 'half'
         ? w.material
         : 'solid',
     occlusionHz: clamp(w.occlusionHz, 260, 12000),
@@ -345,7 +349,7 @@ export function applyCustomMapPatch(patch: CustomMapPatch): MapDefinition {
     ...(typeof w.winHeightM === 'number' && Number.isFinite(w.winHeightM)
       ? { winHeightM: Number(clamp(w.winHeightM, 0.25, 5.5).toFixed(2)) }
       : {}),
-    ...(w.winBaseMaterial === 'brick' || w.winBaseMaterial === 'solid'
+    ...(w.winBaseMaterial === 'brick' || w.winBaseMaterial === 'cement' || w.winBaseMaterial === 'solid'
       ? { winBaseMaterial: w.winBaseMaterial }
       : {}),
     ...(typeof w.winFrameColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(w.winFrameColor.trim())

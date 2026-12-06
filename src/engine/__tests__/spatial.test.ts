@@ -72,7 +72,9 @@ import {
   isUpperLevelRoomSupported,
   isUpperLevelWallSupported,
   isUpperLevelZoneSupported,
+  isWallPlasterable,
   isWallWindowTarget,
+  WALL_PRESETS,
   hasUpperLevelStructureAt,
   hasUpperLevelSurfaceAt,
   mergeRoomWalls,
@@ -3522,5 +3524,67 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     // Ground floor (level 0) is always unrestricted
     expect(isUpperLevelWallSupported(m, 1200, 1200, 1500, 1200, 0)).toBe(true);
     expect(isUpperLevelPointSupported(m, 1200, 1200, 0)).toBe(true);
+  });
+
+  it('supports rendered cement walls (doors, windows, plaster, lintels, stacking, round-trip) and uniform semi-dark cement_tile presets', () => {
+    const cementPreset = WALL_PRESETS.find((w) => w.material === 'cement');
+    expect(cementPreset).toBeDefined();
+    expect(cementPreset?.thickness).toBe(19);
+    expect(cementPreset?.occlusionHz).toBe(310);
+    expect(cementPreset?.attenuation).toBe(0.14);
+
+    // Build a full cement-walled room & cut doorway + free window
+    const room = buildRoomElements({
+      x: 200,
+      y: 200,
+      w: 440,
+      h: 320,
+      wallMaterial: 'cement',
+      wallHeightM: 3.4,
+      floorPresetIdx: 0,
+      doorSide: 'south',
+      withDoorFrame: true,
+      withWindows: false,
+      withPrivateZone: false,
+      roomName: 'Cement Hall',
+      level: 0,
+    });
+    expect(room.walls.length).toBeGreaterThanOrEqual(4);
+    expect(room.walls.every((w) => w.material === 'cement')).toBe(true);
+    expect(isWallWindowTarget(room.walls[0])).toBe(true);
+    expect(isWallPlasterable(room.walls[0])).toBe(true);
+
+    // Door lintel preserves 'cement' material from flanking walls
+    const m = cloneMap(getMap('blank'));
+    m.walls = [...room.walls];
+    const door = room.doorway!;
+    const lintel = findDoorFlankingWallLintel(m.walls, door, 0, (wl) => getWallBaseElevation(m, wl));
+    expect(lintel?.material).toBe('cement');
+
+    // Free window cut into north cement wall preserves winBaseMaterial: 'cement' & resizes with cement filler stubs
+    const north = m.walls.find((w) => w.y1 === 200 && w.y2 === 200)!;
+    const winCut = insertFreeWallWindow(m.walls, north.id, 120, 240, { winSillM: 0.9, winHeightM: 1.35 });
+    const winSeg = winCut.walls.find((w) => w.id.startsWith('win_u_'))!;
+    expect(winSeg).toBeDefined();
+    expect(winSeg.winBaseMaterial).toBe('cement');
+    const shrunk = resizeWindowWallWidth(winCut.walls, winSeg.id, 80, 120);
+    expect(shrunk.some((w) => w.material === 'cement' && w.id !== north.id)).toBe(true);
+
+    // Dynamic Floor 2 base adapts to 3.40m cement walls & allows stacking Floor 2 walls atop
+    m.walls = winCut.walls;
+    expect(getStoryBaseY(m, 1)).toBeCloseTo(3.4, 3);
+    expect(isUpperLevelWallSupported(m, 200, 200, 640, 200, 1)).toBe(true);
+
+    // File export/import round-trip keeps both material: 'cement' and winBaseMaterial: 'cement'
+    const rt = applyCustomMapPatch(parseMapFile(serializeMapFile(m))!.patch);
+    expect(rt.walls.some((w) => w.material === 'cement')).toBe(true);
+    expect(rt.walls.find((w) => w.id.startsWith('win_u_'))?.winBaseMaterial).toBe('cement');
+
+    // Uniform semi-dark cement_tile presets are registered & default primary preset is semi-dark gray
+    const cementTiles = FLOOR_PRESETS.filter((f) => f.surface === 'cement_tile');
+    expect(cementTiles.length).toBeGreaterThanOrEqual(3);
+    expect(cementTiles[0].color).toBe('#6E747A');
+    expect(cementTiles[0].accentColor).toBe('#484E54');
+    expect(isOutdoorGroundSurface('cement_tile')).toBe(true);
   });
 });

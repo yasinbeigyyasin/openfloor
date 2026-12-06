@@ -97,7 +97,7 @@ export function getWallEffectiveHeightM(
   if (wall.material === 'half') return 1.08;
   if (wall.material === 'hedge') return 1.4;
   if (wall.material === 'glass') return 2.55;
-  if (wall.material === 'brick') return 2.92;
+  if (wall.material === 'brick' || wall.material === 'cement') return 2.92;
   if (wall.id.startsWith('cls_wall_')) return 2.92;
   if (wall.id.includes('outer_')) return 2.45;
   return 2.15;

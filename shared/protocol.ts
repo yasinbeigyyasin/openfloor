@@ -46,7 +46,7 @@ export interface CustomMapPatch {
     x2: number;
     y2: number;
     thickness: number;
-    material: 'solid' | 'brick' | 'glass' | 'hedge' | 'half';
+    material: 'solid' | 'brick' | 'cement' | 'glass' | 'hedge' | 'half';
     occlusionHz: number;
     attenuation: number;
     color?: string;
@@ -63,7 +63,7 @@ export interface CustomMapPatch {
     }>;
     winSillM?: number;
     winHeightM?: number;
-    winBaseMaterial?: 'solid' | 'brick';
+    winBaseMaterial?: 'solid' | 'brick' | 'cement';
     winFrameColor?: string;
     baseElevM?: number;
   }>;

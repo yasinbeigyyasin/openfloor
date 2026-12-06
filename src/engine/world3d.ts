@@ -63,6 +63,7 @@ import {
   buildBarkPBR,
   buildBrickWallPBR,
   buildCeilingTilePBR,
+  buildCementWallPBR,
   buildClockFaceTexture,
   buildCloudPuffTexture,
   buildCorkTexture,
@@ -1877,6 +1878,28 @@ export class World3DEngine {
             lCoping.castShadow = true;
             lCoping.receiveShadow = true;
             obj.add(lBody, lCoping);
+          } else if (lintel.material === 'cement') {
+            const cementHex =
+              lintel.color && /^#[0-9a-fA-F]{6}$/.test(lintel.color) ? lintel.color : '#8B9094';
+            const repY = Math.max(0.22, lH / 1.8);
+            const faceMat = this.makeCementMaterial(cementHex, Math.max(0.25, lLen / 1.8), repY);
+            const sideMat = this.makeCementMaterial(cementHex, Math.max(0.15, lThick / 1.8), repY);
+            const capInnerMat = new THREE.MeshStandardMaterial({ color: '#787E84', roughness: 0.92 });
+            const lBody = new THREE.Mesh(
+              new THREE.BoxGeometry(lLen, lH, lThick),
+              [sideMat, sideMat, capInnerMat, capInnerMat, faceMat, faceMat],
+            );
+            lBody.position.set(lCx, lCy, lCz);
+            lBody.castShadow = true;
+            lBody.receiveShadow = true;
+            const lCoping = new THREE.Mesh(
+              new RoundedBoxGeometry(lLen + 0.012, 0.075, lThick + 0.056, 2, 0.012),
+              new THREE.MeshStandardMaterial({ color: '#70767B', roughness: 0.85 }),
+            );
+            lCoping.position.set(lCx, lintel.topYRelM + 0.035, lCz);
+            lCoping.castShadow = true;
+            lCoping.receiveShadow = true;
+            obj.add(lBody, lCoping);
           } else {
             const wallHex =
               lintel.color && /^#[0-9a-fA-F]{6}$/.test(lintel.color)
@@ -2704,10 +2727,95 @@ export class World3DEngine {
           }
         }
       }
+    } else if (wall.material === 'cement') {
+      const h =
+        typeof wall.heightM === 'number' && Number.isFinite(wall.heightM)
+          ? Math.max(0.8, Math.min(6.5, wall.heightM))
+          : 2.92;
+      const cementHex =
+        wall.color && /^#[0-9a-fA-F]{6}$/.test(wall.color) ? wall.color : '#8B9094';
+      if (ghost) {
+        const ghostBody = new THREE.Mesh(
+          new THREE.BoxGeometry(len, h, thick),
+          new THREE.MeshStandardMaterial({
+            color: cementHex,
+            roughness: 0.92,
+            transparent: true,
+            opacity: 0.62,
+          }),
+        );
+        ghostBody.position.y = h / 2;
+        group.add(ghostBody);
+      } else {
+        // Real-world meter-proportioned seamless rendered cement on faces & ends (zero stretching!)
+        const repY = Math.max(0.4, h / 1.8);
+        const faceMat = this.makeCementMaterial(cementHex, Math.max(0.35, len / 1.8), repY);
+        const sideMat = this.makeCementMaterial(cementHex, Math.max(0.15, thick / 1.8), repY);
+        const capInnerMat = new THREE.MeshStandardMaterial({ color: '#787E84', roughness: 0.92 });
+        const body = new THREE.Mesh(
+          new THREE.BoxGeometry(len, h, thick),
+          [sideMat, sideMat, capInnerMat, capInnerMat, faceMat, faceMat],
+        );
+        body.position.y = h / 2;
+        body.castShadow = true;
+        body.receiveShadow = true;
+        group.add(body);
+
+        if (!suppressCap) {
+          // Subtle beveled cast-concrete top coping (suppressed when an upper-story wall stacks on top)
+          const copT = trimSpan(0.028, 0.018);
+          const coping = new THREE.Mesh(
+            new RoundedBoxGeometry(copT.tLen, 0.075, thick + 0.056, 2, 0.012),
+            new THREE.MeshStandardMaterial({ color: '#70767B', roughness: 0.85 }),
+          );
+          coping.position.set(copT.tX, h + (isButted ? 0.034 : 0.035), 0);
+          coping.castShadow = true;
+          coping.receiveShadow = true;
+          group.add(coping);
+        }
+
+        if (stackedOnLower) {
+          // Flush architectural reveal band joining stacked cement walls cleanly across stories
+          const bandT = trimSpan(0.006, 0.006);
+          const tieBand = new THREE.Mesh(
+            new THREE.BoxGeometry(bandT.tLen, 0.055, thick + 0.018),
+            new THREE.MeshStandardMaterial({ color: '#696F74', roughness: 0.9 }),
+          );
+          tieBand.position.set(bandT.tX, 0.0, 0);
+          tieBand.receiveShadow = true;
+          group.add(tieBand);
+        } else {
+          // Clean dark-gray cement plinth / moisture skirt along the floor contact line
+          const plinthH = Math.min(0.18, h * 0.2);
+          const plT = trimSpan(0.016, 0.016);
+          const plinth = new THREE.Mesh(
+            new THREE.BoxGeometry(plT.tLen, plinthH, thick + 0.032),
+            new THREE.MeshStandardMaterial({ color: '#6C7278', roughness: 0.92 }),
+          );
+          plinth.position.set(plT.tX, plinthH / 2, 0);
+          plinth.receiveShadow = true;
+          group.add(plinth);
+
+          // Soft contact AO strip meeting the yard/floor surface
+          const aoMat = new THREE.MeshBasicMaterial({
+            color: '#1A1E22',
+            transparent: true,
+            opacity: 0.14,
+            depthWrite: false,
+          });
+          for (const side of [-1, 1]) {
+            const strip = new THREE.Mesh(new THREE.PlaneGeometry(len, 0.22), aoMat);
+            strip.rotation.x = -Math.PI / 2;
+            strip.position.set(0, 0.015, side * (thick / 2 + 0.11));
+            group.add(strip);
+          }
+        }
+      }
     } else if (wall.material === 'glass') {
       const isFramedWindow = wall.id.startsWith('win_');
       const isUserWindow = wall.id.startsWith('win_u_');
       const isBrickBase = isFramedWindow && wall.winBaseMaterial === 'brick';
+      const isCementBase = isFramedWindow && wall.winBaseMaterial === 'cement';
       const defaultH = isFramedWindow ? 2.92 : 2.15;
       const h =
         typeof wall.heightM === 'number' && Number.isFinite(wall.heightM)
@@ -2718,7 +2826,9 @@ export class World3DEngine {
           ? wall.color
           : isBrickBase
             ? '#A84E3A'
-            : '#F4EFE6';
+            : isCementBase
+              ? '#8B9094'
+              : '#F4EFE6';
       const defaultSill = Math.min(0.86, h * 0.3);
       const sillY = isFramedWindow
         ? typeof wall.winSillM === 'number' && Number.isFinite(wall.winSillM)
@@ -2757,6 +2867,13 @@ export class World3DEngine {
             const topB = new THREE.MeshStandardMaterial({ color: '#9E9488', roughness: 0.9 });
             return [side, side, topB, topB, face, face];
           }
+          if (isCementBase) {
+            const repY = Math.max(0.2, segH / 1.8);
+            const face = this.makeCementMaterial(customWallHex, Math.max(0.25, len / 1.8), repY);
+            const side = this.makeCementMaterial(customWallHex, Math.max(0.15, thick / 1.8), repY);
+            const topC = new THREE.MeshStandardMaterial({ color: '#787E84', roughness: 0.92 });
+            return [side, side, topC, topC, face, face];
+          }
           return this.makePlasterMaterial(wall.color ? customWallHex : '#ECE4D7', Math.max(0.35, len));
         };
 
@@ -2768,11 +2885,14 @@ export class World3DEngine {
           group.add(knee);
 
           if (!ghost) {
-            if (isBrickBase) {
-              const plinthH = Math.min(0.22, sillY * 0.65);
+            if (isBrickBase || isCementBase) {
+              const plinthH = Math.min(isCementBase ? 0.18 : 0.22, sillY * 0.65);
               const plinth = new THREE.Mesh(
-                new THREE.BoxGeometry(len + 0.02, plinthH, thick + 0.044),
-                new THREE.MeshStandardMaterial({ color: '#A59E94', roughness: 0.88 }),
+                new THREE.BoxGeometry(len + 0.02, plinthH, thick + (isCementBase ? 0.032 : 0.044)),
+                new THREE.MeshStandardMaterial({
+                  color: isCementBase ? '#6C7278' : '#A59E94',
+                  roughness: isCementBase ? 0.92 : 0.88,
+                }),
               );
               plinth.position.y = plinthH / 2;
               plinth.receiveShadow = true;
@@ -2817,7 +2937,11 @@ export class World3DEngine {
 
         // Preserve any remapped one-sided plaster or independent brick-color patches on knee & header!
         if (!ghost && wall.plasters && wall.plasters.length > 0) {
-          const baseMin = isBrickBase ? Math.min(0.22, h * 0.22) : Math.min(0.14, h * 0.16);
+          const baseMin = isBrickBase
+            ? Math.min(0.22, h * 0.22)
+            : isCementBase
+              ? Math.min(0.18, h * 0.2)
+              : Math.min(0.14, h * 0.16);
           const shaftH = Math.max(0.08, h - baseMin);
           const bands: Array<{ y0: number; y1: number }> = [];
           if (sillY - baseMin > 0.04) bands.push({ y0: baseMin, y1: sillY });
@@ -2855,13 +2979,17 @@ export class World3DEngine {
 
         if (!ghost) {
           const cap = new THREE.Mesh(
-            new THREE.BoxGeometry(len + 0.04, isBrickBase ? 0.095 : 0.09, thick + (isBrickBase ? 0.075 : 0.06)),
+            new THREE.BoxGeometry(
+              len + 0.04,
+              isBrickBase ? 0.095 : isCementBase ? 0.075 : 0.09,
+              thick + (isBrickBase ? 0.075 : isCementBase ? 0.056 : 0.06),
+            ),
             new THREE.MeshStandardMaterial({
-              color: isBrickBase ? '#CFC7BA' : '#403831',
-              roughness: isBrickBase ? 0.78 : 0.5,
+              color: isBrickBase ? '#CFC7BA' : isCementBase ? '#70767B' : '#403831',
+              roughness: isBrickBase ? 0.78 : isCementBase ? 0.85 : 0.5,
             }),
           );
-          cap.position.y = h + (isBrickBase ? 0.044 : 0.04);
+          cap.position.y = h + (isBrickBase ? 0.044 : isCementBase ? 0.035 : 0.04);
           group.add(cap);
 
           // Decorative linen blind & potted succulent on preset classroom windows (not user free-size windows)
@@ -3131,6 +3259,26 @@ export class World3DEngine {
       const plinth = new THREE.Mesh(
         new THREE.CylinderGeometry(r + 0.0225, r + 0.0225, plinthH, 16),
         new THREE.MeshStandardMaterial({ color: '#A59E94', roughness: 0.88 }),
+      );
+      plinth.position.y = plinthH / 2;
+      group.add(cyl, cap, plinth);
+    } else if (post.material === 'cement') {
+      const hex = post.color && /^#[0-9a-fA-F]{6}$/.test(post.color) ? post.color : '#8B9094';
+      const mat = this.makeCementMaterial(hex, Math.max(0.4, (Math.PI * thick) / 1.8), Math.max(0.4, h / 1.8));
+      const cyl = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 16), mat);
+      cyl.position.y = h / 2;
+      cyl.castShadow = true;
+      cyl.receiveShadow = true;
+      const cap = new THREE.Mesh(
+        new THREE.CylinderGeometry(r + 0.028, r + 0.028, 0.075, 16),
+        new THREE.MeshStandardMaterial({ color: '#70767B', roughness: 0.85 }),
+      );
+      cap.position.y = h + 0.035;
+      cap.castShadow = true;
+      const plinthH = Math.min(0.18, h * 0.2);
+      const plinth = new THREE.Mesh(
+        new THREE.CylinderGeometry(r + 0.016, r + 0.016, plinthH, 16),
+        new THREE.MeshStandardMaterial({ color: '#6C7278', roughness: 0.92 }),
       );
       plinth.position.y = plinthH / 2;
       group.add(cyl, cap, plinth);
@@ -9964,7 +10112,14 @@ export class World3DEngine {
 
       const previewWalls: WallSegment[] = [];
       let previewDoorBar: { cx: number; cy: number; gap: number; isVert: boolean } | null = null;
-      const baseThick = preview.wallMaterial === 'brick' ? 20 : preview.wallMaterial === 'glass' ? 12 : 16;
+      const baseThick =
+        preview.wallMaterial === 'brick'
+          ? 20
+          : preview.wallMaterial === 'cement'
+            ? 19
+            : preview.wallMaterial === 'glass'
+              ? 12
+              : 16;
 
       const pushWallSeg = (x1: number, y1: number, x2: number, y2: number, mat: WallMaterial) => {
         if (Math.hypot(x2 - x1, y2 - y1) < 12) return;
@@ -9979,8 +10134,8 @@ export class World3DEngine {
           color: preview.wallColor,
           heightM: preview.wallHeightM,
           level: preview.level,
-          occlusionHz: mat === 'brick' ? 280 : 520,
-          attenuation: mat === 'brick' ? 0.1 : 0.34,
+          occlusionHz: mat === 'brick' ? 280 : mat === 'cement' ? 310 : 520,
+          attenuation: mat === 'brick' ? 0.1 : mat === 'cement' ? 0.14 : 0.34,
         });
       };
 
@@ -10704,6 +10859,51 @@ export class World3DEngine {
       roughness: 0.94,
       metalness: 0.02,
       envMapIntensity: 0.42,
+    });
+  }
+
+  private makeCementMaterial(
+    color: string,
+    repX: number,
+    repY: number,
+  ): THREE.MeshStandardMaterial {
+    const qx = Math.max(0.15, Math.round(repX * 8) / 8);
+    const qy = Math.max(0.15, Math.round(repY * 8) / 8);
+    const scaledKey = `cement:${color}:${qx}:${qy}`;
+    let scaled = this.scaledBrickPbrCache.get(scaledKey);
+    if (!scaled) {
+      const key = `cement:${color}`;
+      let pbr = this.pbrCache.get(key);
+      if (!pbr) {
+        pbr = buildCementWallPBR(color, this.maxAniso);
+        this.pbrCache.set(key, pbr);
+      }
+      const map = pbr.map.clone();
+      map.needsUpdate = true;
+      map.repeat.set(qx, qy);
+      const bump = pbr.bumpMap?.clone();
+      if (bump) {
+        bump.needsUpdate = true;
+        bump.repeat.set(qx, qy);
+      }
+      const rough = pbr.roughnessMap?.clone();
+      if (rough) {
+        rough.needsUpdate = true;
+        rough.repeat.set(qx, qy);
+      }
+      scaled = { map, bumpMap: bump, roughnessMap: rough };
+      if (this.scaledBrickPbrCache.size < 260) {
+        this.scaledBrickPbrCache.set(scaledKey, scaled);
+      }
+    }
+    return new THREE.MeshStandardMaterial({
+      map: scaled.map,
+      bumpMap: scaled.bumpMap,
+      bumpScale: 0.032,
+      roughnessMap: scaled.roughnessMap,
+      roughness: 0.95,
+      metalness: 0.01,
+      envMapIntensity: 0.36,
     });
   }
 

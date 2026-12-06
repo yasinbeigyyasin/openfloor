@@ -1217,7 +1217,7 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                         type="button"
                         onClick={() => onChangeSelectedWallMaterial(wp.material, false)}
                         className={`flex items-center gap-1.5 rounded-lg border border-[var(--color-border)] bg-white px-2 py-1 text-[10px] font-medium hover:bg-black/5 cursor-pointer ${
-                          wp.material === 'brick' ? 'col-span-2 justify-center font-semibold' : ''
+                          wp.material === 'brick' || wp.material === 'cement' ? 'font-semibold' : ''
                         }`}
                       >
                         <span
@@ -1229,7 +1229,14 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                                   backgroundImage:
                                     'repeating-linear-gradient(0deg, transparent 0 3px, rgba(235,225,212,0.7) 3px 4px)',
                                 }
-                              : { backgroundColor: wp.swatch }
+                              : wp.material === 'cement'
+                                ? {
+                                    backgroundColor: wp.swatch,
+                                    backgroundImage:
+                                      'radial-gradient(rgba(40,44,48,0.28) 0.7px, transparent 0.7px), linear-gradient(135deg, rgba(255,255,255,0.12), rgba(0,0,0,0.12))',
+                                    backgroundSize: '4px 4px, 100% 100%',
+                                  }
+                                : { backgroundColor: wp.swatch }
                           }
                         />
                         <span className="truncate">{locale === 'fa' ? wp.nameFa : wp.nameEn}</span>
@@ -1608,8 +1615,6 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                     type="button"
                     onClick={() => onChangeConfig({ wallMaterial: wp.material })}
                     className={`flex items-center gap-1.5 rounded-lg border px-2 py-1.5 text-start text-[10.5px] transition cursor-pointer ${
-                      wp.material === 'brick' ? 'col-span-2' : ''
-                    } ${
                       config.wallMaterial === wp.material
                         ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/12 font-semibold'
                         : 'border-[var(--color-border)] bg-white/80 hover:bg-white'
@@ -1624,7 +1629,14 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                               backgroundImage:
                                 'repeating-linear-gradient(0deg, transparent 0 3px, rgba(235,225,212,0.7) 3px 4px)',
                             }
-                          : { backgroundColor: wp.swatch }
+                          : wp.material === 'cement'
+                            ? {
+                                backgroundColor: wp.swatch,
+                                backgroundImage:
+                                  'radial-gradient(rgba(40,44,48,0.28) 0.7px, transparent 0.7px), linear-gradient(135deg, rgba(255,255,255,0.12), rgba(0,0,0,0.12))',
+                                backgroundSize: '4px 4px, 100% 100%',
+                              }
+                            : { backgroundColor: wp.swatch }
                       }
                     />
                     <span className="truncate">{locale === 'fa' ? wp.nameFa : wp.nameEn}</span>
@@ -1773,7 +1785,14 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                               backgroundImage:
                                 'repeating-linear-gradient(0deg, transparent 0 5px, rgba(235,225,212,0.72) 5px 6.5px), repeating-linear-gradient(90deg, transparent 0 11px, rgba(235,225,212,0.5) 11px 12.5px)',
                             }
-                          : { backgroundColor: wp.swatch }
+                          : wp.material === 'cement'
+                            ? {
+                                backgroundColor: wp.swatch,
+                                backgroundImage:
+                                  'linear-gradient(to right, rgba(45,50,55,0.28) 1px, transparent 1px), linear-gradient(to bottom, rgba(45,50,55,0.28) 1px, transparent 1px), radial-gradient(rgba(30,34,38,0.22) 0.8px, transparent 0.8px)',
+                                backgroundSize: '14px 14px, 14px 14px, 5px 5px',
+                              }
+                            : { backgroundColor: wp.swatch }
                       }
                     />
                     <div className="min-w-0 flex-1">

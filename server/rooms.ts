@@ -535,9 +535,13 @@ function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
         x2: clampFinite(w?.x2, 0, MAX_COORD_X, 200),
         y2: clampFinite(w?.y2, 0, MAX_COORD_Y, 64),
         thickness: clampFinite(w?.thickness, 6, 40, 14),
-        material: (w?.material === 'brick' || w?.material === 'glass' || w?.material === 'hedge' || w?.material === 'half'
+        material: (w?.material === 'brick' ||
+        w?.material === 'cement' ||
+        w?.material === 'glass' ||
+        w?.material === 'hedge' ||
+        w?.material === 'half'
           ? w.material
-          : 'solid') as 'solid' | 'brick' | 'glass' | 'hedge' | 'half',
+          : 'solid') as 'solid' | 'brick' | 'cement' | 'glass' | 'hedge' | 'half',
         occlusionHz: clampFinite(w?.occlusionHz, 260, 12000, 520),
         attenuation: clampFinite(w?.attenuation, 0.1, 1, 0.34),
         color:
@@ -586,8 +590,8 @@ function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
         ...(typeof w?.winHeightM === 'number' && Number.isFinite(w.winHeightM)
           ? { winHeightM: Number(clampFinite(w.winHeightM, 0.25, 5.5, 1.45).toFixed(2)) }
           : {}),
-        ...(w?.winBaseMaterial === 'brick' || w?.winBaseMaterial === 'solid'
-          ? { winBaseMaterial: w.winBaseMaterial as 'solid' | 'brick' }
+        ...(w?.winBaseMaterial === 'brick' || w?.winBaseMaterial === 'cement' || w?.winBaseMaterial === 'solid'
+          ? { winBaseMaterial: w.winBaseMaterial as 'solid' | 'brick' | 'cement' }
           : {}),
         ...(typeof w?.winFrameColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(w.winFrameColor.trim())
           ? { winFrameColor: w.winFrameColor.trim() }

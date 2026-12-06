@@ -4,7 +4,7 @@ export type StoryLevel = 0 | 1 | 2;
 
 export type LightingMood = 'day' | 'sunset' | 'night';
 
-export type WallMaterial = 'solid' | 'brick' | 'glass' | 'hedge' | 'half';
+export type WallMaterial = 'solid' | 'brick' | 'cement' | 'glass' | 'hedge' | 'half';
 
 export type WallPlasterSide = 'front' | 'back';
 
@@ -52,7 +52,7 @@ export interface WallSegment {
   /** For framed `win_*` segments: custom glass opening height in meters */
   winHeightM?: number;
   /** For framed `win_*` segments: parent wall material preserved on knee wall & header */
-  winBaseMaterial?: 'solid' | 'brick';
+  winBaseMaterial?: 'solid' | 'brick' | 'cement';
   /** For framed `win_*` segments: custom aluminum/uPVC/wood frame hex color */
   winFrameColor?: string;
 }

@@ -168,6 +168,17 @@ export const WALL_PRESETS: WallPreset[] = [
     swatch: '#A84E3A',
   },
   {
+    material: 'cement',
+    nameFa: 'دیوار سیمانی',
+    nameEn: 'Cement Wall',
+    thickness: 19,
+    occlusionHz: 310,
+    attenuation: 0.14,
+    descFa: 'نمای سیمانی مات · قطع ۸۶٪ صدا (310Hz)',
+    descEn: 'Matte rendered cement · cuts 86% sound (310Hz)',
+    swatch: '#8B9094',
+  },
+  {
     material: 'solid',
     nameFa: 'دیوار آکوستیک',
     nameEn: 'Solid Acoustic',
@@ -234,9 +245,9 @@ export const FLOOR_PRESETS: FloorPreset[] = [
   { surface: 'sport_court', category: 'yard', nameFa: 'زمین بسکتبال / والیبال', nameEn: 'Basketball / Sport Court', color: '#2D6DA3', accentColor: '#CE623B', badge: '🏀' },
   { surface: 'sport_court', category: 'yard', nameFa: 'زمین ورزش سبز/آجری', nameEn: 'Green / Clay Sport Court', color: '#2E8061', accentColor: '#BD5A3E', badge: '🏐' },
   { surface: 'asphalt', category: 'yard', nameFa: 'آسفالت حیاط مدرسه', nameEn: 'Schoolyard Asphalt', color: '#3E434A', accentColor: '#2B3036', badge: '🛣️' },
-  { surface: 'cement_tile', category: 'yard', nameFa: 'تایل سیمانی حیاط (طوسی)', nameEn: 'Schoolyard Cement Tile (Gray)', color: '#B4B9BD', accentColor: '#7F868C', badge: '⬜' },
-  { surface: 'cement_tile', category: 'yard', nameFa: 'تایل سیمانی حیاط (کرم/شنی)', nameEn: 'Schoolyard Cement Tile (Sand)', color: '#C8C1B3', accentColor: '#918A7D' },
-  { surface: 'cement_tile', category: 'yard', nameFa: 'تایل سیمانی شیاردار تیره', nameEn: 'Dark Grooved Cement Tile', color: '#8F959B', accentColor: '#60666C' },
+  { surface: 'cement_tile', category: 'yard', nameFa: 'تایل سیمانی نیمه‌تیره (یک‌رنگ)', nameEn: 'Semi-Dark Cement Tile (Uniform)', color: '#6E747A', accentColor: '#484E54', badge: '⬛' },
+  { surface: 'cement_tile', category: 'yard', nameFa: 'تایل سیمانی دودی تیره (یک‌رنگ)', nameEn: 'Dark Charcoal Cement Tile (Uniform)', color: '#575D63', accentColor: '#393E43' },
+  { surface: 'cement_tile', category: 'yard', nameFa: 'تایل سیمانی طوسی (یک‌رنگ)', nameEn: 'Medium Gray Cement Tile (Uniform)', color: '#82878D', accentColor: '#5B6066' },
   { surface: 'brick_paver', category: 'yard', nameFa: 'سنگ‌فرش آجری حیاط', nameEn: 'Terracotta Brick Paver', color: '#B36148', accentColor: '#86422F', badge: '🧱' },
   { surface: 'brick_paver', category: 'yard', nameFa: 'کفپوش بتنی / کوبیک', nameEn: 'Interlock Cobble Paver', color: '#8F8A81', accentColor: '#6C6760' },
   { surface: 'stone', category: 'yard', nameFa: 'سنگ حیاط و پیاده‌رو', nameEn: 'Courtyard Stone Slab', color: '#CFC6B6', accentColor: '#ACA18F' },
@@ -781,7 +792,7 @@ function defaultWallHeightM(w: WallSegment): number {
   if (typeof w.heightM === 'number' && Number.isFinite(w.heightM)) {
     return Math.max(0.6, Math.min(6.5, w.heightM));
   }
-  if (w.material === 'brick') return 2.92;
+  if (w.material === 'brick' || w.material === 'cement') return 2.92;
   if (w.material === 'solid') {
     return w.id.startsWith('cls_wall_') ? 2.92 : w.id.includes('outer_') ? 2.45 : 2.15;
   }
@@ -791,7 +802,8 @@ function defaultWallHeightM(w: WallSegment): number {
 }
 
 const MAT_JOIN_RANK: Record<WallMaterial, number> = {
-  brick: 4,
+  brick: 5,
+  cement: 4,
   solid: 3,
   hedge: 2,
   half: 1,
@@ -1182,7 +1194,10 @@ export function snapOpeningToWall(
 
 /** True when a wall segment can host a wall-only free-size window cutout (`solid` or `brick`). */
 export function isWallWindowTarget(wall: WallSegment): boolean {
-  return !wall.id.startsWith('win_') && (wall.material === 'solid' || wall.material === 'brick');
+  return (
+    !wall.id.startsWith('win_') &&
+    (wall.material === 'solid' || wall.material === 'brick' || wall.material === 'cement')
+  );
 }
 
 /**
@@ -1211,7 +1226,13 @@ export function snapWallMountToWall(
     if ((wl.level ?? 0) !== targetLvl) continue;
     const isWin = wl.id.startsWith('win_');
     if (isWin && !allowWindowWalls) continue;
-    if (!isWin && wl.material !== 'solid' && wl.material !== 'brick' && wl.material !== 'half') {
+    if (
+      !isWin &&
+      wl.material !== 'solid' &&
+      wl.material !== 'brick' &&
+      wl.material !== 'cement' &&
+      wl.material !== 'half'
+    ) {
       continue;
     }
     const dx = wl.x2 - wl.x1;
@@ -1634,7 +1655,7 @@ export interface DoorLintelSpec {
   spanPx: number;
   /** Wall thickness (map px) */
   thicknessPx: number;
-  material: 'solid' | 'brick';
+  material: 'solid' | 'brick' | 'cement';
   color?: string;
   isOuter: boolean;
   isClassPlaster: boolean;
@@ -1650,7 +1671,7 @@ function resolveEffectiveWallHeightM(wl: WallSegment): number {
   if (typeof wl.heightM === 'number' && Number.isFinite(wl.heightM)) {
     return Math.max(0.8, Math.min(6.5, wl.heightM));
   }
-  if (wl.material === 'brick') return 2.92;
+  if (wl.material === 'brick' || wl.material === 'cement') return 2.92;
   if (wl.id.startsWith('cls_wall_')) return 2.92;
   if (wl.id.includes('outer_')) return 2.45;
   return 2.15;
@@ -1686,7 +1707,7 @@ export function findDoorFlankingWallLintel(
     touchIsEnd: boolean; // true if wall's (x2,y2) is the edge facing the door
     dotSign: 1 | -1; // +1 if wall +X matches door +X
     perp: number;
-    mat: 'solid' | 'brick';
+    mat: 'solid' | 'brick' | 'cement';
     topAbsM: number;
   }
 
@@ -1697,10 +1718,14 @@ export function findDoorFlankingWallLintel(
     const wl = walls[i];
     const wlLvl: StoryLevel = wl.level === 2 ? 2 : wl.level === 1 ? 1 : 0;
     if (wlLvl !== lvl) continue;
-    let mat: 'solid' | 'brick' | null = null;
+    let mat: 'solid' | 'brick' | 'cement' | null = null;
     if (wl.material === 'brick') mat = 'brick';
+    else if (wl.material === 'cement') mat = 'cement';
     else if (wl.material === 'solid') mat = 'solid';
-    else if (wl.material === 'glass' && (wl.winBaseMaterial === 'brick' || wl.winBaseMaterial === 'solid')) {
+    else if (
+      wl.material === 'glass' &&
+      (wl.winBaseMaterial === 'brick' || wl.winBaseMaterial === 'cement' || wl.winBaseMaterial === 'solid')
+    ) {
       mat = wl.winBaseMaterial;
     }
     if (!mat) continue;
@@ -2102,7 +2127,12 @@ export const PLASTER_COLORS: WallPlasterColorPreset[] = [
 ];
 
 export function isWallPlasterable(wall: WallSegment): boolean {
-  return wall.material === 'brick' || wall.material === 'solid' || wall.material === 'half';
+  return (
+    wall.material === 'brick' ||
+    wall.material === 'cement' ||
+    wall.material === 'solid' ||
+    wall.material === 'half'
+  );
 }
 
 /**
@@ -2117,6 +2147,10 @@ export function getWallPlasterVerticalBounds(wall: WallSegment): {
   const wallH = defaultWallHeightM(wall);
   if (wall.material === 'brick') {
     const plinthH = Math.min(0.22, wallH * 0.22);
+    return { baseY: plinthH, topY: wallH, wallH };
+  }
+  if (wall.material === 'cement') {
+    const plinthH = Math.min(0.18, wallH * 0.2);
     return { baseY: plinthH, topY: wallH, wallH };
   }
   if (wall.material === 'solid') {
@@ -2629,7 +2663,7 @@ export function splitWallsForWindow(
     ...(wl.color ? { color: wl.color } : {}),
     ...(wl.heightM ? { heightM: wl.heightM } : {}),
     ...(wl.level === 1 || wl.level === 2 ? { level: wl.level } : {}),
-    ...(wl.material === 'brick' || wl.material === 'solid'
+    ...(wl.material === 'brick' || wl.material === 'cement' || wl.material === 'solid'
       ? { winBaseMaterial: wl.material }
       : {}),
     ...(winItem.color && /^#[0-9a-fA-F]{6}$/.test(winItem.color)
@@ -2748,7 +2782,8 @@ export function insertFreeWallWindow(
     attenuation: 0.52,
     winSillM,
     winHeightM,
-    winBaseMaterial: wl.material === 'brick' ? 'brick' : 'solid',
+    winBaseMaterial:
+      wl.material === 'brick' ? 'brick' : wl.material === 'cement' ? 'cement' : 'solid',
     winFrameColor: frameHex,
     ...(wl.color ? { color: wl.color } : {}),
     ...(wl.heightM ? { heightM: wl.heightM } : {}),
@@ -2860,7 +2895,12 @@ export function resizeWindowWallWidth(
   const ny2 = Math.round(win.y2 + uy * shiftR);
   if (Math.hypot(nx2 - nx1, ny2 - ny1) < minWidthPx * 0.85) return walls;
 
-  const baseMat: 'brick' | 'solid' = win.winBaseMaterial === 'brick' ? 'brick' : 'solid';
+  const baseMat: 'brick' | 'cement' | 'solid' =
+    win.winBaseMaterial === 'brick'
+      ? 'brick'
+      : win.winBaseMaterial === 'cement'
+        ? 'cement'
+        : 'solid';
   const makeFillerStub = (x1: number, y1: number, x2: number, y2: number): WallSegment => ({
     id: makeId('wall'),
     x1,
@@ -2869,8 +2909,8 @@ export function resizeWindowWallWidth(
     y2,
     thickness: win.thickness,
     material: baseMat,
-    occlusionHz: baseMat === 'brick' ? 280 : 520,
-    attenuation: baseMat === 'brick' ? 0.1 : 0.34,
+    occlusionHz: baseMat === 'brick' ? 280 : baseMat === 'cement' ? 310 : 520,
+    attenuation: baseMat === 'brick' ? 0.1 : baseMat === 'cement' ? 0.14 : 0.34,
     ...(win.color ? { color: win.color } : {}),
     ...(win.heightM ? { heightM: win.heightM } : {}),
     ...(win.level === 1 || win.level === 2 ? { level: win.level } : {}),

@@ -797,24 +797,12 @@ function drawFloorRegion(ctx: CanvasRenderingContext2D, region: FloorRegion) {
     }
 
     case 'cement_tile': {
-      // Classic schoolyard 40x40 pressed cement tiles with deep mortar seams & subtle 2x2 cross-grooves
+      // Uniform single-color pressed cement paving tiles with crisp dark mortar joints & 2x2 anti-slip grooves
       const tile = 26;
       for (let y = region.y; y < region.y + region.h; y += tile) {
-        const row = Math.floor((y - region.y) / tile);
         for (let x = region.x; x < region.x + region.w; x += tile) {
-          const col = Math.floor((x - region.x) / tile);
-          const hash = ((col * 73856093) ^ (row * 19349663)) >>> 0;
-          if (hash % 4 === 0) {
-            ctx.fillStyle = accent;
-            ctx.globalAlpha = 0.2;
-            ctx.fillRect(x, y, tile, tile);
-          } else if (hash % 5 === 0) {
-            ctx.fillStyle = 'rgba(255,255,255,0.16)';
-            ctx.globalAlpha = 1;
-            ctx.fillRect(x, y, tile, tile);
-          }
-          // Subtle inner 2x2 anti-slip cross groove
-          ctx.globalAlpha = 0.32;
+          // Subtle inner 2x2 anti-slip cross groove (identical tone across every tile)
+          ctx.globalAlpha = 0.3;
           ctx.strokeStyle = accent;
           ctx.lineWidth = 0.75;
           ctx.beginPath();
@@ -823,10 +811,10 @@ function drawFloorRegion(ctx: CanvasRenderingContext2D, region: FloorRegion) {
           ctx.moveTo(x + 2, y + tile / 2);
           ctx.lineTo(x + tile - 2, y + tile / 2);
           ctx.stroke();
-          // Deep outer mortar joint
-          ctx.globalAlpha = 0.78;
+          // Crisp outer mortar joint
+          ctx.globalAlpha = 0.82;
           ctx.strokeStyle = accent;
-          ctx.lineWidth = 1.2;
+          ctx.lineWidth = 1.25;
           ctx.strokeRect(x, y, tile, tile);
         }
       }
@@ -2378,6 +2366,46 @@ function drawWall(ctx: CanvasRenderingContext2D, rawW: WallSegment, join?: WallE
       ctx.stroke();
       ctx.setLineDash([]);
     }
+  } else if (w.material === 'cement') {
+    const cementCol =
+      w.color && /^#[0-9a-fA-F]{6}$/.test(w.color) ? w.color : '#8B9094';
+    ctx.shadowColor = 'rgba(18, 22, 26, 0.28)';
+    ctx.shadowBlur = 11;
+    ctx.shadowOffsetY = 4;
+    ctx.lineCap = 'butt';
+    ctx.strokeStyle = '#53585D';
+    ctx.lineWidth = w.thickness + 2;
+    ctx.beginPath();
+    ctx.moveTo(w.x1, w.y1);
+    ctx.lineTo(w.x2, w.y2);
+    ctx.stroke();
+
+    // Inner rendered cement body
+    ctx.shadowColor = 'transparent';
+    ctx.strokeStyle = cementCol;
+    ctx.lineWidth = Math.max(4, w.thickness - 3);
+    ctx.beginPath();
+    ctx.moveTo(w.x1, w.y1);
+    ctx.lineTo(w.x2, w.y2);
+    ctx.stroke();
+
+    // Subtle control-joint tick marks along cement wall
+    ctx.setLineDash([28, 2.5]);
+    ctx.strokeStyle = 'rgba(55, 60, 66, 0.35)';
+    ctx.lineWidth = Math.max(1.5, w.thickness * 0.22);
+    ctx.beginPath();
+    ctx.moveTo(w.x1, w.y1);
+    ctx.lineTo(w.x2, w.y2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    if (w.level === 1) {
+      ctx.setLineDash([8, 6]);
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.9)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
   } else if (w.material === 'glass') {
     const isFramedWin = w.id.startsWith('win_');
     if (isFramedWin) {
@@ -2458,7 +2486,7 @@ function drawWall(ctx: CanvasRenderingContext2D, rawW: WallSegment, join?: WallE
   if (
     rawW.plasters &&
     rawW.plasters.length > 0 &&
-    (w.material === 'brick' || w.material === 'solid' || w.material === 'half')
+    (w.material === 'brick' || w.material === 'cement' || w.material === 'solid' || w.material === 'half')
   ) {
     const edx = w.x2 - w.x1;
     const edy = w.y2 - w.y1;

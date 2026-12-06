@@ -684,16 +684,15 @@ export function buildFloorPBR(
       btx.stroke();
     }
   } else if (surface === 'cement_tile') {
-    // Classic Iranian schoolyard 40x40cm pressed cement paving tiles with deep mortar joints,
-    // chamfered edges, subtle 2x2 anti-slip grooves, weathered tonal variation & sandy grit!
-    rtx.fillStyle = '#DADADA';
-    rtx.fillRect(0, 0, size, size);
+    // Uniform single-color pressed cement paving tiles (40x40cm 4x4 grid):
+    // Every tile shares the exact same matte cement tone (no per-tile color variation),
+    // with crisp dark mortar seams, clean beveled rims, shallow 2x2 anti-slip grooves & fine sand grit.
     // Deep recessed mortar bed
-    ctx.fillStyle = shiftRgb(accRgb, -34);
+    ctx.fillStyle = shiftRgb(accRgb, -22);
     ctx.fillRect(0, 0, size, size);
-    btx.fillStyle = '#1C1C1C';
+    btx.fillStyle = '#202020';
     btx.fillRect(0, 0, size, size);
-    rtx.fillStyle = '#F2F2F2';
+    rtx.fillStyle = '#F0F0F0';
     rtx.fillRect(0, 0, size, size);
 
     const grid = 4;
@@ -706,45 +705,30 @@ export function buildFloorPBR(
         const ty = r * tile + gap / 2;
         const tw = tile - gap;
         const th = tile - gap;
-        const h1 = hash2(c + 3, r + 7, 733);
-        const h2 = hash2(c + 11, r + 5, 739);
-        const tone = (h1 - 0.5) * 26;
 
-        // Slightly alternating warm/cool weathered cement body per tile
-        const src = h2 > 0.7 ? accRgb : baseRgb;
-        const mixTone = h2 > 0.7 ? tone + 22 : tone;
-        ctx.fillStyle = shiftRgb(src, mixTone);
+        // Exact uniform base cement color across ALL tiles
+        ctx.fillStyle = shiftRgb(baseRgb, 0);
         ctx.fillRect(tx, ty, tw, th);
 
-        // Subtle weathering gradient across the pressed cement face
-        const g = ctx.createLinearGradient(tx, ty, tx + tw, ty + th);
-        g.addColorStop(0, 'rgba(255,255,255,0.08)');
-        g.addColorStop(0.5, 'rgba(0,0,0,0)');
-        g.addColorStop(1, 'rgba(25,28,32,0.09)');
-        ctx.fillStyle = g;
-        ctx.fillRect(tx, ty, tw, th);
-
-        // Raised cement body height in bump map + matte varied roughness
-        const bv = Math.round(176 + (h1 - 0.5) * 24);
-        btx.fillStyle = `rgb(${bv},${bv},${bv})`;
+        // Uniform raised tile height in bump map + consistent matte cement roughness
+        btx.fillStyle = 'rgb(178,178,178)';
         btx.fillRect(tx + 2, ty + 2, tw - 4, th - 4);
-        const rv = Math.round(206 + (h2 - 0.5) * 28);
-        rtx.fillStyle = `rgb(${rv},${rv},${rv})`;
+        rtx.fillStyle = 'rgb(224,224,224)';
         rtx.fillRect(tx, ty, tw, th);
 
-        // Chamfered perimeter bevel catch-light (top/left) & drop-edge (bottom/right)
-        ctx.fillStyle = 'rgba(255,255,255,0.28)';
-        ctx.fillRect(tx, ty, tw, 2.4);
-        ctx.fillRect(tx, ty, 2.4, th);
-        ctx.fillStyle = 'rgba(24,28,32,0.28)';
-        ctx.fillRect(tx, ty + th - 2.6, tw, 2.6);
-        ctx.fillRect(tx + tw - 2.6, ty, 2.6, th);
+        // Identical subtle chamfered bevel catch-light (top/left) & drop-edge (bottom/right)
+        ctx.fillStyle = 'rgba(255,255,255,0.14)';
+        ctx.fillRect(tx, ty, tw, 2.0);
+        ctx.fillRect(tx, ty, 2.0, th);
+        ctx.fillStyle = 'rgba(12,15,18,0.28)';
+        ctx.fillRect(tx, ty + th - 2.4, tw, 2.4);
+        ctx.fillRect(tx + tw - 2.4, ty, 2.4, th);
 
-        // Classic pressed schoolyard tile inset frame + 2x2 anti-slip shallow cross-grooves
+        // Clean pressed tile inset frame + 2x2 anti-slip shallow cross-grooves
         const inset = 11;
         const cxMid = tx + tw / 2;
         const cyMid = ty + th / 2;
-        ctx.strokeStyle = shiftRgb(accRgb, -24, 0.52);
+        ctx.strokeStyle = shiftRgb(accRgb, -18, 0.56);
         ctx.lineWidth = 2.0;
         ctx.strokeRect(tx + inset, ty + inset, tw - inset * 2, th - inset * 2);
 
@@ -755,19 +739,19 @@ export function buildFloorPBR(
         ctx.lineTo(tx + tw - 3, cyMid);
         ctx.stroke();
 
-        // Crisp micro highlight alongside the anti-slip grooves so sunlight catches them
-        ctx.strokeStyle = 'rgba(255,255,255,0.18)';
-        ctx.lineWidth = 1.1;
+        // Subtle micro catch-light beside grooves so tiles stay legible in semi-dark cement tones
+        ctx.strokeStyle = 'rgba(255,255,255,0.09)';
+        ctx.lineWidth = 1.0;
         ctx.beginPath();
-        ctx.moveTo(cxMid + 1.6, ty + 4);
-        ctx.lineTo(cxMid + 1.6, ty + th - 4);
-        ctx.moveTo(tx + 4, cyMid + 1.6);
-        ctx.lineTo(tx + tw - 4, cyMid + 1.6);
+        ctx.moveTo(cxMid + 1.5, ty + 4);
+        ctx.lineTo(cxMid + 1.5, ty + th - 4);
+        ctx.moveTo(tx + 4, cyMid + 1.5);
+        ctx.lineTo(tx + tw - 4, cyMid + 1.5);
         ctx.stroke();
 
         // Matching shallow groove channels in bump map
-        btx.strokeStyle = '#6C6C6C';
-        btx.lineWidth = 2.6;
+        btx.strokeStyle = '#6A6A6A';
+        btx.lineWidth = 2.5;
         btx.strokeRect(tx + inset, ty + inset, tw - inset * 2, th - inset * 2);
         btx.beginPath();
         btx.moveTo(cxMid, ty + 2);
@@ -778,32 +762,19 @@ export function buildFloorPBR(
       }
     }
 
-    // Fine pressed cement aggregate & mineral sand grit across all tiles
-    for (let i = 0; i < 3600; i++) {
+    // Even, ultra-fine pressed cement mineral grit (keeps every tile visually identical in color)
+    for (let i = 0; i < 3200; i++) {
       const x = hash2(i, 1, 751) * size;
       const y = hash2(i, 2, 751) * size;
-      const sz = 1 + hash2(i, 3, 751) * 1.9;
-      const d = (hash2(i, 4, 751) - 0.48) * 52;
-      ctx.fillStyle = shiftRgb(i % 4 === 0 ? accRgb : baseRgb, d, 0.48);
+      const sz = 1 + hash2(i, 3, 751) * 1.4;
+      const d = (hash2(i, 4, 751) - 0.5) * 26;
+      ctx.fillStyle = shiftRgb(baseRgb, d, 0.28);
       ctx.fillRect(x, y, sz, sz);
       if (i % 2 === 0) {
-        const bv = Math.round(Math.max(45, Math.min(235, 160 + d * 1.2)));
-        btx.fillStyle = `rgba(${bv},${bv},${bv},0.45)`;
+        const bv = Math.round(Math.max(60, Math.min(225, 174 + d * 1.3)));
+        btx.fillStyle = `rgba(${bv},${bv},${bv},0.38)`;
         btx.fillRect(x, y, sz, sz);
       }
-    }
-    // Soft yard foot-traffic / dust mottling patches
-    for (let i = 0; i < 18; i++) {
-      const x = hash2(i, 5, 761) * size;
-      const y = hash2(i, 6, 761) * size;
-      const rad = 26 + hash2(i, 7, 761) * 54;
-      const grad = ctx.createRadialGradient(x, y, 2, x, y, rad);
-      grad.addColorStop(0, i % 2 === 0 ? 'rgba(60, 56, 48, 0.08)' : 'rgba(240, 236, 228, 0.07)');
-      grad.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(x, y, rad, 0, Math.PI * 2);
-      ctx.fill();
     }
   } else if (surface === 'carpet') {
     // Tactile woven bouclé textile carpet
@@ -1257,6 +1228,142 @@ export function buildPlasterPBR(color: string, aniso: number): PBRTextureSet {
   map.wrapT = THREE.ClampToEdgeWrapping;
   const bumpMap = finalizeTex(cBump, false, aniso);
   return { map, bumpMap };
+}
+
+/**
+ * Seamless tileable troweled gray cement / rendered concrete wall PBR texture set.
+ * Wraps cleanly horizontally and vertically so tall & wide exterior/interior walls never stretch or show seams.
+ */
+export function buildCementWallPBR(color: string, aniso: number): PBRTextureSet {
+  const size = 512;
+  const [cCol, ctx] = makeCanvas(size, size);
+  const [cBump, btx] = makeCanvas(size, size);
+  const [cRough, rtx] = makeCanvas(size, size);
+  const rgb = parseHex(color);
+
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, size, size);
+  btx.fillStyle = '#848484';
+  btx.fillRect(0, 0, size, size);
+  rtx.fillStyle = '#E4E4E4';
+  rtx.fillRect(0, 0, size, size);
+
+  // Seamless wrap-around radial trowel & curing clouds (drawn across 3x3 torus offsets near edges)
+  const drawWrappedBlob = (
+    target: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    r: number,
+    inner: string,
+    outer: string,
+  ) => {
+    for (let ox = -1; ox <= 1; ox++) {
+      const bx = x + ox * size;
+      if (bx + r < 0 || bx - r > size) continue;
+      for (let oy = -1; oy <= 1; oy++) {
+        const by = y + oy * size;
+        if (by + r < 0 || by - r > size) continue;
+        const g = target.createRadialGradient(bx, by, 2, bx, by, r);
+        g.addColorStop(0, inner);
+        g.addColorStop(1, outer);
+        target.fillStyle = g;
+        target.beginPath();
+        target.arc(bx, by, r, 0, Math.PI * 2);
+        target.fill();
+      }
+    }
+  };
+
+  for (let i = 0; i < 85; i++) {
+    const x = hash2(i, 1, 821) * size;
+    const y = hash2(i, 2, 821) * size;
+    const r = 28 + hash2(i, 3, 821) * 76;
+    const d = (hash2(i, 4, 821) - 0.5) * 20;
+    drawWrappedBlob(ctx, x, y, r, shiftRgb(rgb, d, 0.22), 'rgba(0,0,0,0)');
+    const bv = Math.round(132 + d * 1.9);
+    drawWrappedBlob(btx, x, y, r * 0.72, `rgba(${bv},${bv},${bv},0.32)`, 'rgba(132,132,132,0)');
+    const rv = Math.round(Math.max(198, Math.min(248, 228 - d * 0.9)));
+    drawWrappedBlob(rtx, x, y, r * 0.85, `rgba(${rv},${rv},${rv},0.28)`, 'rgba(228,228,228,0)');
+  }
+
+  // Subtle horizontal float / steel-trowel sweep streaks (wrapped seamlessly in X)
+  for (let i = 0; i < 42; i++) {
+    const y = hash2(i, 1, 827) * size;
+    const x = hash2(i, 2, 827) * size;
+    const w = 55 + hash2(i, 3, 827) * 140;
+    const h = 4 + hash2(i, 4, 827) * 10;
+    const d = (hash2(i, 5, 827) - 0.5) * 16;
+    const col = shiftRgb(rgb, d, 0.14);
+    ctx.fillStyle = col;
+    ctx.fillRect(x, y, w, h);
+    if (x + w > size) ctx.fillRect(x - size, y, w, h);
+    const bv = Math.round(132 + d * 1.5);
+    btx.fillStyle = `rgba(${bv},${bv},${bv},0.18)`;
+    btx.fillRect(x, y, w, h * 0.7);
+    if (x + w > size) btx.fillRect(x - size, y, w, h * 0.7);
+  }
+
+  // Dense fine sand-cement aggregate & tiny concrete air-void pinholes
+  for (let i = 0; i < 4200; i++) {
+    const x = hash2(i, 5, 839) * size;
+    const y = hash2(i, 6, 839) * size;
+    const sz = i % 9 === 0 ? 2.2 : 1.3;
+    const d = (hash2(i, 7, 839) - 0.5) * 34;
+    ctx.fillStyle = shiftRgb(rgb, d, 0.34);
+    ctx.fillRect(x, y, sz, sz);
+    const bv = Math.round(Math.max(38, Math.min(230, 134 + d * 1.9)));
+    btx.fillStyle = `rgba(${bv},${bv},${bv},0.55)`;
+    btx.fillRect(x, y, sz, sz);
+  }
+
+  // Realistic small recessed concrete bug-holes / mineral pits
+  for (let i = 0; i < 95; i++) {
+    const x = hash2(i, 8, 853) * size;
+    const y = hash2(i, 9, 853) * size;
+    const r = 0.7 + hash2(i, 10, 853) * 1.35;
+    ctx.fillStyle = shiftRgb(rgb, -42, 0.42);
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+    btx.fillStyle = 'rgba(42,42,42,0.75)';
+    btx.beginPath();
+    btx.arc(x, y, r, 0, Math.PI * 2);
+    btx.fill();
+  }
+
+  // Subtle architectural cement render reveal / control joint seams (1 horizontal + 1 vertical per tile)
+  const seamPos = size / 2;
+  ctx.strokeStyle = shiftRgb(rgb, -34, 0.36);
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(0, seamPos);
+  ctx.lineTo(size, seamPos);
+  ctx.moveTo(seamPos, 0);
+  ctx.lineTo(seamPos, size);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.1)';
+  ctx.lineWidth = 0.9;
+  ctx.beginPath();
+  ctx.moveTo(0, seamPos + 1.5);
+  ctx.lineTo(size, seamPos + 1.5);
+  ctx.moveTo(seamPos + 1.5, 0);
+  ctx.lineTo(seamPos + 1.5, size);
+  ctx.stroke();
+
+  btx.strokeStyle = 'rgba(56,56,56,0.68)';
+  btx.lineWidth = 2.0;
+  btx.beginPath();
+  btx.moveTo(0, seamPos);
+  btx.lineTo(size, seamPos);
+  btx.moveTo(seamPos, 0);
+  btx.lineTo(seamPos, size);
+  btx.stroke();
+
+  const map = finalizeTex(cCol, true, aniso);
+  const bumpMap = finalizeTex(cBump, false, aniso);
+  const roughnessMap = finalizeTex(cRough, false, aniso);
+  return { map, bumpMap, roughnessMap };
 }
 
 /**
