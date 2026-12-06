@@ -2671,17 +2671,26 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(getFloorElevation(mResized, 520, 350, 0)).toBeCloseTo(0.22, 3);
   });
 
-  it('provides compact student tablet-arm chair (tablet_chair), slimmed single chairs, and narrower yet walkable single doors', () => {
+  it('provides full-size student tablet-arm chair (tablet_chair), slimmed single chairs, and narrower yet walkable single doors', () => {
     const tablet = FURNITURE_CATALOG.find((p) => p.kind === 'tablet_chair');
     expect(tablet).toBeDefined();
     expect(tablet!.category).toBe('school');
     expect(tablet!.solid).toBe(false);
     expect(tablet!.autoSeats).toBe(1);
-    expect(tablet!.w).toBeLessThanOrEqual(40);
-    expect(tablet!.h).toBeLessThanOrEqual(40);
+    expect(tablet!.w).toBeGreaterThanOrEqual(48);
+    expect(tablet!.h).toBeGreaterThanOrEqual(52);
+    expect(buildAutoSeatsForFurniture({
+      id: 'c_tablet_chair',
+      kind: 'tablet_chair',
+      x: 200,
+      y: 200,
+      w: tablet!.w,
+      h: tablet!.h,
+      solid: false,
+    }).length).toBe(1);
 
-    // All standalone chairs stay compact & proportional
-    for (const ck of ['single_chair', 'armchair', 'tufted_chair', 'tablet_chair'] as const) {
+    // Other standalone chairs stay compact & proportional
+    for (const ck of ['single_chair', 'armchair', 'tufted_chair'] as const) {
       const p = FURNITURE_CATALOG.find((it) => it.kind === ck)!;
       expect(p.w).toBeLessThanOrEqual(42);
       expect(p.h).toBeLessThanOrEqual(42);

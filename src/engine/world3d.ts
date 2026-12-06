@@ -4528,7 +4528,10 @@ export class World3DEngine {
       }
 
       case 'tablet_chair': {
-        // Classic compact Iranian student tablet-arm chair (wood seat/backrest/paddle tablet + royal blue steel tube frame!)
+        // Classic Iranian student tablet-arm chair (wood seat/backrest/paddle tablet + royal blue steel tube frame)
+        // Wrapped in chairRig so both legacy saved (36×38) & default (50×54) chairs render full-size (~0.68×0.89×0.94m)
+        // and respond cleanly to +/- resize controls in World Builder!
+        const chairRig = new THREE.Group();
         const frameHex = item.color ?? '#1648A0';
         const woodHex = item.accent ?? '#BE7F4C';
         const frameMat = std(frameHex, 0.34, 0.44);
@@ -4537,7 +4540,7 @@ export class World3DEngine {
         const rivetMat = std('#D6DCE2', 0.2, 0.9);
         const tubeR = 0.0108;
 
-        // Compact realistic adult-student chair dimensions (~0.40m wide × 0.78m tall)
+        // Unit dimensions scaled by chairRig below (~0.58m seat, ~0.68m w/ tablet, ~0.94m tall)
         const halfW = 0.195;
         const seatY = 0.42;
 
@@ -4573,7 +4576,7 @@ export class World3DEngine {
         seatMesh.position.set(0, seatY, 0.005);
         seatMesh.castShadow = !ghost;
         seatMesh.receiveShadow = !ghost;
-        group.add(seatMesh);
+        chairRig.add(seatMesh);
 
         // 2. Curved laminated beech plywood backrest with gently arched top/bottom edges & 4 tiny rivets
         const backPivot = new THREE.Group();
@@ -4609,7 +4612,7 @@ export class World3DEngine {
             backPivot.add(riv);
           }
         }
-        group.add(backPivot);
+        chairRig.add(backPivot);
 
         // 3. Continuous royal blue powder-coated steel tubular frame (front legs -> seat rails -> backrest uprights + rear legs!)
         for (const side of [-1, 1] as const) {
@@ -4627,7 +4630,7 @@ export class World3DEngine {
             frameMat,
           );
           mainRail.castShadow = !ghost;
-          group.add(mainRail);
+          chairRig.add(mainRail);
 
           // Slightly backward-splayed rear tubular leg welded at rear seat corner
           const rearLegCurve = new THREE.CatmullRomCurve3([
@@ -4640,7 +4643,7 @@ export class World3DEngine {
             frameMat,
           );
           rearLeg.castShadow = !ghost;
-          group.add(rearLeg);
+          chairRig.add(rearLeg);
 
           // Small weld collar plug + top backrest cap + black plastic foot glides
           const topCap = new THREE.Mesh(new THREE.CylinderGeometry(tubeR * 1.04, tubeR * 1.04, 0.012, 8), capMat);
@@ -4650,7 +4653,7 @@ export class World3DEngine {
           fFoot.position.set(sx, 0.009, 0.185);
           const rFoot = new THREE.Mesh(new THREE.CylinderGeometry(tubeR * 1.12, tubeR * 1.18, 0.018, 8), capMat);
           rFoot.position.set(sx + side * 0.004, 0.009, -0.232);
-          group.add(topCap, fFoot, rFoot);
+          chairRig.add(topCap, fFoot, rFoot);
         }
 
         // Dual under-seat steel crossbars
@@ -4661,7 +4664,7 @@ export class World3DEngine {
           );
           xBar.rotation.z = Math.PI / 2;
           xBar.position.set(0, seatY - 0.015, cz);
-          group.add(xBar);
+          chairRig.add(xBar);
         }
 
         // 4. Right-hand curved wooden paddle writing tablet (`دسته تحریر` on sitter's right = -X facing +Z!)
@@ -4691,7 +4694,7 @@ export class World3DEngine {
         padMesh.position.set(0, tabY, 0);
         padMesh.castShadow = !ghost;
         padMesh.receiveShadow = !ghost;
-        group.add(padMesh);
+        chairRig.add(padMesh);
 
         // Signature royal blue curved U-loop support tube bolted underneath the writing tablet (exact match to photo!)
         const uLoopCurve = new THREE.CatmullRomCurve3([
@@ -4707,7 +4710,7 @@ export class World3DEngine {
           frameMat,
         );
         uLoop.castShadow = !ghost;
-        group.add(uLoop);
+        chairRig.add(uLoop);
 
         // Vertical royal blue riser strut rising from front-right leg bend up to the writing tablet + gusset bracket
         const riser = new THREE.Mesh(
@@ -4725,7 +4728,16 @@ export class World3DEngine {
         );
         rearBr.rotation.x = Math.PI / 2;
         rearBr.position.set(-0.202, tabY - 0.014, -0.185);
-        group.add(riser, gusset, rearBr);
+        chairRig.add(riser, gusset, rearBr);
+
+        // Enlarge both legacy saved (36×38) and new default (50×54) tablet chairs uniformly,
+        // while honoring custom +/- resizing in World Builder!
+        const isLegacyTablet = Math.abs(item.w - 36) <= 1 && Math.abs(item.h - 38) <= 1;
+        const rw = isLegacyTablet ? 1 : Math.max(0.65, Math.min(2.4, item.w / 50));
+        const rd = isLegacyTablet ? 1 : Math.max(0.65, Math.min(2.4, item.h / 54));
+        const ry = Math.max(0.84, Math.min(1.85, (rw + rd) * 0.5));
+        chairRig.scale.set(1.44 * rw, 1.22 * ry, 1.44 * rd);
+        group.add(chairRig);
         break;
       }
 

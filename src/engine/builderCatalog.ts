@@ -82,7 +82,7 @@ export const FURNITURE_CATALOG: FurniturePreset[] = [
   // School & Classroom (incl. 5 Teacher Desk styles & sizes!)
   { kind: 'school_desk', nameFa: 'نیمکت دونفره + ۲ صندلی', nameEn: 'Double Desk + 2 Seats', category: 'school', w: 128, h: 48, solid: true, defaultColor: '#D8B68A', defaultAccent: '#5C646D', icon: '🏫', autoSeats: 2 },
   { kind: 'single_desk', nameFa: 'میز تک‌نفره + صندلی', nameEn: 'Single Desk + Seat', category: 'school', w: 68, h: 46, solid: true, defaultColor: '#D8B68A', defaultAccent: '#5C646D', icon: '📝', autoSeats: 1 },
-  { kind: 'tablet_chair', nameFa: 'صندلی دسته‌دار دانشجویی', nameEn: 'Student Tablet-Arm Chair', category: 'school', w: 36, h: 38, solid: false, defaultColor: '#1648A0', defaultAccent: '#BE7F4C', icon: '🪑', autoSeats: 1 },
+  { kind: 'tablet_chair', nameFa: 'صندلی دسته‌دار دانشجویی', nameEn: 'Student Tablet-Arm Chair', category: 'school', w: 50, h: 54, solid: false, defaultColor: '#1648A0', defaultAccent: '#BE7F4C', icon: '🪑', autoSeats: 1 },
   { kind: 'teacher_desk_sm', nameFa: 'میز معلم کوچک (جمع‌وجور)', nameEn: "Teacher Desk · Small", category: 'school', w: 108, h: 52, solid: true, defaultColor: '#C49A6C', defaultAccent: '#3E464E', icon: '📘', autoSeats: 1 },
   { kind: 'stone_dais', nameFa: 'نیم‌سن سنگی معلم (یک‌پله)', nameEn: 'Low Stone Teacher Dais (1-Step)', category: 'school', w: 224, h: 112, solid: false, defaultColor: '#C9C3B8', defaultAccent: '#5C574F', icon: '🪨' },
   { kind: 'teacher_desk', nameFa: 'میز معلم نیم‌گرد سنگی', nameEn: 'Stone Semi-Round Teacher Desk', category: 'school', w: 76, h: 38, solid: true, defaultColor: '#CEC8BD', defaultAccent: '#56524B', icon: '🪨', autoSeats: 1 },
