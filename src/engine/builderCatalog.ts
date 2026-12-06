@@ -71,7 +71,8 @@ export const FURNITURE_CATALOG: FurniturePreset[] = [
   { kind: 'tall_stairs', nameFa: 'پله سنگی یکسره (3.0m)', nameEn: 'Full-Story Stone Stairs (3.0m)', category: 'arch', w: 120, h: 192, solid: false, defaultColor: '#BEB8AE', defaultAccent: '#2F353B', icon: '🏗️' },
   { kind: 'step_stairs', nameFa: 'پله سنگی کوتاه ورودی', nameEn: 'Steep Stone Entry Steps', category: 'arch', w: 144, h: 48, solid: false, defaultColor: '#C5BFB5', defaultAccent: '#68635B', icon: '📶' },
   { kind: 'platform', nameFa: 'پاگرد / سکوی اتصالی (1.0m)', nameEn: 'Landing / Raised Deck (1.0m)', category: 'arch', w: 160, h: 128, solid: false, defaultColor: '#CEC8BE', defaultAccent: '#7C7468', icon: '🧱' },
-  { kind: 'roof_slab', nameFa: 'سقف و نورگیر کلاس', nameEn: 'Roof & Skylight Slab', category: 'arch', w: 320, h: 256, solid: false, defaultColor: '#E7E2D8', defaultAccent: '#474F58', icon: '🏠' },
+  { kind: 'roof_slab', nameFa: 'سقف و نورگیر کلاس (ابعاد آزاد)', nameEn: 'Roof & Skylight Slab (Free-Size)', category: 'arch', w: 320, h: 256, solid: false, defaultColor: '#E7E2D8', defaultAccent: '#474F58', icon: '🏠' },
+  { kind: 'brick_balcony', nameFa: 'بالکن آجری آزاد (تغییر سایز)', nameEn: 'Free-Size Brick Balcony', category: 'arch', w: 192, h: 112, solid: false, defaultColor: '#A84E3A', defaultAccent: '#6E747A', icon: '🧱' },
   { kind: 'rooftop_deck', nameFa: 'پشت‌بام آماده با جان‌پناه', nameEn: 'Walkable Rooftop Deck + Parapet', category: 'arch', w: 384, h: 288, solid: false, defaultColor: '#666E76', defaultAccent: '#C5BFB5', icon: '🌤️' },
   { kind: 'water_tank', nameFa: 'منبع آب پشت‌بام', nameEn: 'Rooftop Water Tank', category: 'arch', w: 72, h: 72, solid: true, defaultColor: '#DCE2E8', defaultAccent: '#46525E', icon: '🛢️' },
   { kind: 'ac_unit', nameFa: 'کولر آبی پشت‌بام', nameEn: 'Rooftop Evaporative Cooler', category: 'arch', w: 78, h: 78, solid: true, defaultColor: '#E2E5E8', defaultAccent: '#6A7A86', icon: '❄️' },
@@ -304,6 +305,27 @@ export function isDaisOrStageKind(kind: FurnitureKind | string): boolean {
   return kind === 'stone_dais' || kind === 'free_stage';
 }
 
+export function isBrickBalconyKind(kind: FurnitureKind | string): boolean {
+  return kind === 'brick_balcony';
+}
+
+export const BALCONY_PARAPET_PRESETS: Array<{ value: number; labelFa: string; labelEn: string }> = [
+  { value: 0.55, labelFa: '55cm کوتاه', labelEn: '0.55m Low' },
+  { value: 0.9, labelFa: '90cm استاندارد', labelEn: '0.90m Std' },
+  { value: 1.05, labelFa: '105cm مدرسه', labelEn: '1.05m School' },
+  { value: 1.25, labelFa: '125cm بلند', labelEn: '1.25m Tall' },
+  { value: 1.6, labelFa: '160cm محرم', labelEn: '1.60m High' },
+];
+
+export const BALCONY_FLOOR_COLORS: Array<{ hex: string; nameFa: string; nameEn: string }> = [
+  { hex: '#6E747A', nameFa: 'تایل سیمانی نیمه‌تیره', nameEn: 'Semi-Dark Cement Tile' },
+  { hex: '#575D63', nameFa: 'تایل دودی تیره', nameEn: 'Dark Charcoal Tile' },
+  { hex: '#82878D', nameFa: 'تایل طوسی', nameEn: 'Medium Gray Tile' },
+  { hex: '#CFC6B6', nameFa: 'سنگ حیاط کرم', nameEn: 'Cream Courtyard Stone' },
+  { hex: '#DDD5C7', nameFa: 'موزاییک روشن', nameEn: 'Light Terrazzo' },
+  { hex: '#A65C43', nameFa: 'آجرکف سنتی', nameEn: 'Terracotta Paver' },
+];
+
 export const STAGE_HEIGHT_PRESETS: Array<{ value: number; labelFa: string; labelEn: string }> = [
   { value: 0.15, labelFa: '۱ پله (15cm)', labelEn: '1 st · 15cm' },
   { value: 0.22, labelFa: 'نیم‌سن (22cm)', labelEn: 'Dais · 22cm' },
@@ -489,7 +511,7 @@ function isPointInFurniture(f: FurnitureItem, wx: number, wy: number): boolean {
   }
   const cx = f.x + f.w / 2;
   const cy = f.y + f.h / 2;
-  const rot = -(f.rotation ?? 0);
+  const rot = f.kind === 'brick_balcony' ? 0 : -(f.rotation ?? 0);
   const dx = wx - cx;
   const dy = wy - cy;
   const lx = dx * Math.cos(rot) - dy * Math.sin(rot);
@@ -504,6 +526,7 @@ const LOW_PRIORITY_FURNITURE = new Set<FurnitureKind>([
   'platform',
   'roof_slab',
   'rooftop_deck',
+  'brick_balcony',
   'canopy',
 ]);
 
@@ -3408,10 +3431,22 @@ export function resolveResizableBounds(
 
   if (target.kind === 'furniture') {
     const f = map.furniture.find((it) => it.id === target.id);
-    if (!f || !isDaisOrStageKind(f.kind)) return null;
-    const rot = Math.abs((((f.rotation ?? 0) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2));
-    const axisAligned = rot < 0.05 || Math.abs(rot - Math.PI) < 0.05 || Math.abs(rot - Math.PI * 2) < 0.05;
-    if (!axisAligned) return null;
+    if (
+      !f ||
+      (!isDaisOrStageKind(f.kind) &&
+        f.kind !== 'brick_balcony' &&
+        f.kind !== 'roof_slab' &&
+        f.kind !== 'rooftop_deck')
+    ) {
+      return null;
+    }
+    // `brick_balcony` keeps its (x, y, w, h) axis-aligned in all 4 open-side orientations!
+    if (f.kind !== 'brick_balcony') {
+      const rot = Math.abs((((f.rotation ?? 0) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2));
+      const axisAligned =
+        rot < 0.05 || Math.abs(rot - Math.PI) < 0.05 || Math.abs(rot - Math.PI * 2) < 0.05;
+      if (!axisAligned) return null;
+    }
     const fLvl: StoryLevel = f.level === 2 ? 2 : f.level === 1 ? 1 : 0;
     return {
       kind: 'floor',
@@ -4566,11 +4601,13 @@ export function hasUpperLevelSurfaceAt(
     if (
       itLvl === level &&
       (it.kind === 'rooftop_deck' ||
+        it.kind === 'brick_balcony' ||
         it.kind === 'free_stage' ||
         it.kind === 'stone_dais' ||
         it.kind === 'platform')
     ) {
-      if (isPointInsideRotatedRect(x, y, it, marginPx)) return true;
+      const checkRect = it.kind === 'brick_balcony' ? { ...it, rotation: 0 } : it;
+      if (isPointInsideRotatedRect(x, y, checkRect, marginPx)) return true;
     }
   }
   return false;
@@ -4794,6 +4831,11 @@ export function isUpperLevelItemSupported(
   const isCirc = isCircularFurniture(item as FurnitureItem);
   const cx = isCirc ? item.x : item.x + item.w / 2;
   const cy = isCirc ? item.y : item.y + item.h / 2;
+
+  // Free-size cantilevered brick balconies can be freely placed & extended over open air on any story!
+  if (item.kind === 'brick_balcony') {
+    return true;
+  }
 
   if (item.kind === 'roof_slab' || item.kind === 'rooftop_deck') {
     return isUpperLevelFloorSupported(map, item.x, item.y, item.w, item.h, lvl);

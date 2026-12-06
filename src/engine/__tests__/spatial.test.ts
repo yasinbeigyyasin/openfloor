@@ -9,6 +9,8 @@ import {
   elevationToStoryLevel,
   findSupportingLowerWallTopY,
   findZoneAt,
+  getBalconyOpenSide,
+  getBalconyParapetHeightM,
   getDaisHeightM,
   getDominantWallHeightM,
   getFloorElevation,
@@ -3586,5 +3588,98 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(cementTiles[0].color).toBe('#6E747A');
     expect(cementTiles[0].accentColor).toBe('#484E54');
     expect(isOutdoorGroundSurface('cement_tile')).toBe(true);
+  });
+
+  it('supports free-size cantilevered brick balconies (4-corner resize, walkable, all 4 open sides) and walkable top-flush roof_slab overlays', () => {
+    const preset = FURNITURE_CATALOG.find((f) => f.kind === 'brick_balcony');
+    expect(preset).toBeDefined();
+    expect(preset?.defaultColor).toBe('#A84E3A');
+    expect(preset?.defaultAccent).toBe('#6E747A');
+
+    expect(getBalconyOpenSide(0)).toBe('north');
+    expect(getBalconyOpenSide(Math.PI / 2)).toBe('east');
+    expect(getBalconyOpenSide(Math.PI)).toBe('south');
+    expect(getBalconyOpenSide((3 * Math.PI) / 2)).toBe('west');
+    expect(getBalconyParapetHeightM({})).toBeCloseTo(1.05, 3);
+    expect(getBalconyParapetHeightM({ heightM: 1.35 })).toBeCloseTo(1.35, 3);
+
+    // School map with 0.45m slab + 3.60m brick walls (story 1 = 4.05m)
+    const m = cloneMap(getMap('blank'));
+    m.walls.push(
+      { id: 'sn', x1: 200, y1: 200, x2: 600, y2: 200, thickness: 20, material: 'brick', baseElevM: 0.45, heightM: 3.6, occlusionHz: 280, attenuation: 0.1 },
+      { id: 'ss', x1: 200, y1: 500, x2: 600, y2: 500, thickness: 20, material: 'brick', baseElevM: 0.45, heightM: 3.6, occlusionHz: 280, attenuation: 0.1 },
+    );
+    expect(getStoryBaseY(m, 1)).toBeCloseTo(4.05, 3);
+
+    // 1) A roof_slab placed on Floor 1 becomes walkable on Floor 2 at 4.05m AND supports Floor 2 flooring directly atop it
+    const roof = {
+      id: 'rf_cls',
+      kind: 'roof_slab' as const,
+      x: 200,
+      y: 200,
+      w: 400,
+      h: 300,
+      color: '#E7E2D8',
+      accent: '#474F58',
+      solid: false,
+    };
+    m.furniture.push(roof);
+    expect(getFloorElevation(m, 400, 350, 4.05)).toBeCloseTo(4.05, 3);
+    expect(hasUpperLevelSurfaceAt(m, 400, 350, 1)).toBe(true);
+    expect(isUpperLevelFloorSupported(m, 220, 220, 360, 260, 1)).toBe(true);
+    // roof_slab itself is also 4-corner resizable!
+    expect(resolveResizableBounds(m, { kind: 'furniture', id: 'rf_cls' })?.rect).toMatchObject({
+      x: 200,
+      y: 200,
+      w: 400,
+      h: 300,
+    });
+
+    // 2) Cantilevered brick_balcony is ALWAYS allowed freely on Floor 2 even extending over open yard (mid-air)!
+    const balcony = {
+      id: 'bal_1',
+      kind: 'brick_balcony' as const,
+      x: 240,
+      y: 500,
+      w: 280,
+      h: 110,
+      rotation: Math.PI / 2, // open east — bounding box stays axis-aligned!
+      color: '#B46248',
+      accent: '#575D63',
+      heightM: 1.15,
+      solid: false,
+      level: 1 as const,
+    };
+    expect(isUpperLevelItemSupported(m, balcony, 1)).toBe(true);
+    expect(
+      isUpperLevelItemSupported(m, { kind: 'brick_balcony', x: 1800, y: 1800, w: 220, h: 120, level: 2 }, 2),
+    ).toBe(true);
+
+    m.furniture.push(balcony);
+    // Walkable at exact 4.05m dynamic story 1 level even far along the non-square x-axis (east openSide)
+    expect(getFloorElevation(m, 490, 555, 4.05)).toBeCloseTo(4.05, 3);
+    // Acts as a valid upper-story deck supporting seats, tables & extra floor overlays inside it
+    expect(hasUpperLevelSurfaceAt(m, 490, 555, 1)).toBe(true);
+    expect(isUpperLevelPointSupported(m, 490, 555, 1)).toBe(true);
+    expect(hitTestMapElement(m, 490, 555, 'furniture', 1)).toEqual({ kind: 'furniture', id: 'bal_1' });
+
+    // 4-corner resize works even when rotation = PI/2 (east open side)!
+    const bounds = resolveResizableBounds(m, { kind: 'furniture', id: 'bal_1' });
+    expect(bounds?.furnitureId).toBe('bal_1');
+    const snap = captureRoomResizeSnapshot(m, bounds!)!;
+    const grown = computeResizedRect(snap.origRect, 'se', 620, 680, { minW: 40, minH: 40 });
+    const resized = computeResizedRoomFromSnapshot(snap, grown);
+    const updatedBal = resized.furniture.find((f) => f.id === 'bal_1')!;
+    expect(updatedBal.w).toBe(380);
+    expect(updatedBal.h).toBe(180);
+
+    // Round-trip through `.openfloor.json` preserves kind, parapet height, brick/deck colors & level
+    const rt = applyCustomMapPatch(parseMapFile(serializeMapFile(m))!.patch);
+    const rtBal = rt.furniture.find((f) => f.id === 'bal_1');
+    expect(rtBal?.kind).toBe('brick_balcony');
+    expect(rtBal?.heightM).toBe(1.15);
+    expect(rtBal?.color).toBe('#B46248');
+    expect(rtBal?.accent).toBe('#575D63');
+    expect(rtBal?.level).toBe(1);
   });
 });

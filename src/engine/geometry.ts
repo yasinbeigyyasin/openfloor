@@ -77,6 +77,33 @@ export function getDominantWallHeightM(
   return bestH;
 }
 
+/** Default parapet wall height (meters) for `brick_balcony`. */
+export const DEFAULT_BALCONY_PARAPET_M = 1.05;
+
+export type BalconyOpenSide = 'north' | 'east' | 'south' | 'west';
+
+/** Resolves effective brick parapet height (meters) for `brick_balcony`. */
+export function getBalconyParapetHeightM(item: Pick<FurnitureItem, 'heightM'>): number {
+  if (typeof item.heightM === 'number' && Number.isFinite(item.heightM) && item.heightM >= 0.3) {
+    return Math.max(0.35, Math.min(2.2, item.heightM));
+  }
+  return DEFAULT_BALCONY_PARAPET_M;
+}
+
+/**
+ * Decodes which cardinal side of a `brick_balcony` is left open (connecting to the building/door).
+ * The balcony's bounding box `(x, y, w, h)` always remains axis-aligned so 4-corner resizing works identically in every orientation!
+ */
+export function getBalconyOpenSide(rotation?: number): BalconyOpenSide {
+  const raw = typeof rotation === 'number' && Number.isFinite(rotation) ? rotation : 0;
+  const norm = ((raw % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+  const quad = Math.round(norm / (Math.PI / 2)) % 4;
+  if (quad === 1) return 'east';
+  if (quad === 2) return 'south';
+  if (quad === 3) return 'west';
+  return 'north';
+}
+
 /** Resolves effective vertical height (meters) for `stone_dais` or `free_stage` (honoring custom `heightM`). */
 export function getDaisHeightM(item: Pick<FurnitureItem, 'kind' | 'heightM'>): number {
   if (typeof item.heightM === 'number' && Number.isFinite(item.heightM) && item.heightM > 0.05) {
@@ -476,12 +503,20 @@ export function getFloorElevation(
       it.kind !== 'step_stairs' &&
       it.kind !== 'stone_dais' &&
       it.kind !== 'free_stage' &&
-      it.kind !== 'rooftop_deck'
+      it.kind !== 'rooftop_deck' &&
+      it.kind !== 'brick_balcony' &&
+      it.kind !== 'roof_slab'
     ) {
       continue;
     }
     const itLvl: StoryLevel = it.level === 2 ? 2 : it.level === 1 ? 1 : 0;
-    if (targetLvl !== null && itLvl !== targetLvl && it.kind !== 'tall_stairs' && it.kind !== 'stairs') {
+    if (
+      targetLvl !== null &&
+      itLvl !== targetLvl &&
+      it.kind !== 'tall_stairs' &&
+      it.kind !== 'stairs' &&
+      !(it.kind === 'roof_slab' && itLvl + 1 === targetLvl)
+    ) {
       continue;
     }
 
@@ -489,7 +524,7 @@ export function getFloorElevation(
     const cy = it.y + it.h / 2;
     const dx = px - cx;
     const dy = py - cy;
-    const rot = -(it.rotation ?? 0);
+    const rot = it.kind === 'brick_balcony' || it.kind === 'roof_slab' ? 0 : -(it.rotation ?? 0);
     const cos = Math.cos(rot);
     const sin = Math.sin(rot);
     const lx = dx * cos - dy * sin;
@@ -501,7 +536,21 @@ export function getFloorElevation(
     const base = storyYOf(itLvl);
     const offset = typeof it.baseElevM === 'number' && Number.isFinite(it.baseElevM) ? it.baseElevM : 0;
 
-    if (it.kind === 'rooftop_deck') {
+    if (it.kind === 'roof_slab') {
+      // A roof slab placed on story L creates a walkable top ceiling deck right at story L + 1!
+      if (itLvl <= 1) {
+        const topLvl = (itLvl + 1) as StoryLevel;
+        const deckY = storyYOf(topLvl);
+        if (topLvl === 2) onRoofDeck = true;
+        else if (topLvl === 1) onFloor2Deck = true;
+        if (
+          targetLvl === topLvl ||
+          (currentElevM !== undefined && currentElevM >= deckY - 1.15 && currentElevM <= deckY + 0.9)
+        ) {
+          if (deckY > maxElev) maxElev = deckY;
+        }
+      }
+    } else if (it.kind === 'rooftop_deck' || it.kind === 'brick_balcony') {
       const deckSlab = getFloorSlabBaseElevation(map, cx, cy, itLvl, 16);
       const deckY = base + deckSlab;
       if (itLvl === 2) onRoofDeck = true;

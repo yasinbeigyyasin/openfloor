@@ -165,6 +165,7 @@ export type FurnitureKind =
   | 'platform'
   | 'roof_slab'
   | 'rooftop_deck'
+  | 'brick_balcony'
   | 'water_tank'
   | 'ac_unit'
   | 'canopy'

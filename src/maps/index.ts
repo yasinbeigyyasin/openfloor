@@ -234,7 +234,7 @@ const VALID_FURNITURE = new Set<FurnitureKind>([
   'doorway', 'single_door', 'double_door', 'iron_door', 'iron_double_door',
   'window_frame', 'wall_window', 'radiator_sm', 'radiator_md', 'radiator_lg',
   'stairs', 'tall_stairs', 'step_stairs', 'stone_dais', 'free_stage',
-  'platform', 'roof_slab', 'rooftop_deck', 'water_tank', 'ac_unit', 'canopy', 'pillar', 'railing',
+  'platform', 'roof_slab', 'rooftop_deck', 'brick_balcony', 'water_tank', 'ac_unit', 'canopy', 'pillar', 'railing',
   'basketball_hoop', 'soccer_goal', 'volleyball_net',
   'kitchen_counter', 'kitchen_sink', 'fridge', 'stove', 'samovar',
   'microwave', 'upper_cabinet', 'coffee_machine', 'dining_table',

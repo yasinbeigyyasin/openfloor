@@ -35,6 +35,7 @@ import {
 import type { LightingMood, MapId } from '../../shared/protocol';
 import type { Locale, Translations } from '../i18n/translations';
 import type { SavedLocalWorld } from '../maps';
+import { getBalconyOpenSide, type BalconyOpenSide } from '../engine/geometry';
 import type {
   FurnitureKind,
   SeatPoint,
@@ -43,6 +44,8 @@ import type {
   WallMaterial,
 } from '../maps/types';
 import {
+  BALCONY_FLOOR_COLORS,
+  BALCONY_PARAPET_PRESETS,
   BRICK_FACE_COLORS,
   BUILDER_COLORS,
   DOOR_COLORS,
@@ -152,6 +155,8 @@ export interface BuilderConfig {
   stageHeightM: number; // default height (0.10..1.5 m, default 0.45 = 3 steps) for free_stage
   daisHeightM: number; // default height (0.10..1.5 m, default 0.22) for stone_dais
   pillarHeightM: number; // default brick pillar height (0.8..6.5 m, synced with school walls)
+  balconyHeightM: number; // default brick balcony parapet height (0.35..2.2 m, default 1.05 m)
+  balconyFloorColor: string; // default brick balcony deck tile color (default #6E747A semi-dark cement tile)
   roomDoorSide: DoorSide;
   roomWithDoorFrame: boolean;
   roomWithWindows: boolean;
@@ -194,6 +199,14 @@ interface WorldBuilderPanelProps {
     depthM: number;
     color: string;
   } | null;
+  selectedBalconyInfo?: {
+    heightM: number;
+    widthM: number;
+    depthM: number;
+    openSide: BalconyOpenSide;
+    color: string;
+    floorColor: string;
+  } | null;
   selectedFloorSurface?: string | null;
   selectedFloorColor?: string | null;
   schoolWallHeightM?: number;
@@ -226,6 +239,14 @@ interface WorldBuilderPanelProps {
   onUpdateSelectedStepStairs?: (patch: { heightM?: number; widthM?: number; depthM?: number }) => void;
   onUpdateSelectedStage?: (patch: { heightM?: number; widthM?: number; depthM?: number }) => void;
   onUpdateSelectedPillar?: (patch: { heightM?: number; widthM?: number; depthM?: number; color?: string }) => void;
+  onUpdateSelectedBalcony?: (patch: {
+    heightM?: number;
+    widthM?: number;
+    depthM?: number;
+    openSide?: BalconyOpenSide;
+    color?: string;
+    floorColor?: string;
+  }) => void;
   onRaiseAllBuildingFloors?: (elevM: number) => void;
   onUpdateSelectedBoard?: (patch: { widthM?: number; heightM?: number; mountY?: number }) => void;
   onUpdateSelectedWindow?: (patch: {
@@ -273,6 +294,7 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
   selectedStepStairsInfo = null,
   selectedStageInfo = null,
   selectedPillarInfo = null,
+  selectedBalconyInfo = null,
   selectedFloorSurface = null,
   selectedFloorColor = null,
   schoolWallHeightM = 2.92,
@@ -298,6 +320,7 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
   onUpdateSelectedStepStairs,
   onUpdateSelectedStage,
   onUpdateSelectedPillar,
+  onUpdateSelectedBalcony,
   onRaiseAllBuildingFloors,
   onUpdateSelectedBoard,
   onUpdateSelectedWindow,
@@ -360,7 +383,12 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
     (it) =>
       it.category === furnCat ||
       (furnCat === 'seating' && it.kind === 'tablet_chair') ||
-      (furnCat === 'school' && (isRadiatorKind(it.kind) || it.kind === 'free_stage' || it.kind === 'pillar')) ||
+      (furnCat === 'school' &&
+        (isRadiatorKind(it.kind) ||
+          it.kind === 'free_stage' ||
+          it.kind === 'pillar' ||
+          it.kind === 'brick_balcony' ||
+          it.kind === 'roof_slab')) ||
       (furnCat === 'decor' && it.kind === 'free_whiteboard'),
   );
   const rotDeg = Math.round((((config.rotationRad * 180) / Math.PI) % 360 + 360) % 360);
@@ -1030,6 +1058,154 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                           }`}
                         />
                       ))}
+                    </div>
+                  </div>
+                )}
+                {selectedBalconyInfo && onUpdateSelectedBalcony && (
+                  <div className="col-span-2 space-y-2 rounded-xl border border-orange-300/90 bg-orange-50/90 p-2.5">
+                    <div className="flex items-center justify-between text-[10.5px] font-bold text-orange-950">
+                      <span>🧱 {locale === 'fa' ? 'تنظیمات بالکن آجری آزاد' : 'Brick Balcony Settings'}</span>
+                      <span className="font-mono tabular-nums">
+                        {selectedBalconyInfo.widthM.toFixed(1)}×{selectedBalconyInfo.depthM.toFixed(1)}m
+                      </span>
+                    </div>
+                    <div className="text-[9.5px] text-orange-900/80">
+                      {locale === 'fa'
+                        ? '💡 ۴ گوشه درخشان بالکن را برای تغییر ابعاد آزاد بکشید (یا با اسلایدر تنظیم کنید).'
+                        : '💡 Drag any of the 4 glowing corners to freely resize the balcony.'}
+                    </div>
+                    <div>
+                      <div className="mb-1 text-[9.5px] font-semibold text-orange-950">
+                        {locale === 'fa' ? 'سمت باز بالکن (متصل به دیوار/در):' : 'Open side (against wall/door):'}
+                      </div>
+                      <div className="grid grid-cols-4 gap-1">
+                        {(
+                          [
+                            ['north', 'شمال', 'N'],
+                            ['south', 'جنوب', 'S'],
+                            ['east', 'شرق', 'E'],
+                            ['west', 'غرب', 'W'],
+                          ] as const
+                        ).map(([side, fa, en]) => (
+                          <button
+                            key={side}
+                            type="button"
+                            onClick={() => onUpdateSelectedBalcony({ openSide: side })}
+                            className={`rounded-lg border px-1 py-1 text-[9.5px] font-semibold cursor-pointer ${
+                              selectedBalconyInfo.openSide === side
+                                ? 'border-emerald-700 bg-emerald-700 text-white'
+                                : 'border-orange-300/80 bg-white text-orange-950 hover:bg-orange-100/70'
+                            }`}
+                          >
+                            {locale === 'fa' ? fa : en}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="block space-y-0.5 text-[9.5px] text-orange-950">
+                        <div className="flex justify-between">
+                          <span>{locale === 'fa' ? 'عرض' : 'Width'}</span>
+                          <span className="font-mono font-semibold">{selectedBalconyInfo.widthM.toFixed(1)}m</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.9}
+                          max={24}
+                          step={0.1}
+                          value={Math.min(24, Math.max(0.9, selectedBalconyInfo.widthM))}
+                          onChange={(e) => onUpdateSelectedBalcony({ widthM: Number(e.target.value) })}
+                          className="w-full accent-orange-700 cursor-pointer"
+                        />
+                      </label>
+                      <label className="block space-y-0.5 text-[9.5px] text-orange-950">
+                        <div className="flex justify-between">
+                          <span>{locale === 'fa' ? 'عمق' : 'Depth'}</span>
+                          <span className="font-mono font-semibold">{selectedBalconyInfo.depthM.toFixed(1)}m</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.9}
+                          max={16}
+                          step={0.1}
+                          value={Math.min(16, Math.max(0.9, selectedBalconyInfo.depthM))}
+                          onChange={(e) => onUpdateSelectedBalcony({ depthM: Number(e.target.value) })}
+                          className="w-full accent-orange-700 cursor-pointer"
+                        />
+                      </label>
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-[9.5px] font-semibold text-orange-950">
+                        <span>{locale === 'fa' ? 'ارتفاع دیواره/جان‌پناه آجری' : 'Brick Parapet Height'}</span>
+                        <span className="font-mono">{Math.round(selectedBalconyInfo.heightM * 100)}cm</span>
+                      </div>
+                      <div className="grid grid-cols-5 gap-1">
+                        {BALCONY_PARAPET_PRESETS.map((bp) => (
+                          <button
+                            key={bp.value}
+                            type="button"
+                            onClick={() => onUpdateSelectedBalcony({ heightM: bp.value })}
+                            className={`rounded border px-0.5 py-0.5 text-[9px] font-semibold cursor-pointer ${
+                              Math.abs(selectedBalconyInfo.heightM - bp.value) < 0.04
+                                ? 'border-orange-700 bg-orange-700 text-white'
+                                : 'border-orange-300/80 bg-white text-orange-950 hover:bg-orange-100/70'
+                            }`}
+                          >
+                            {Math.round(bp.value * 100)}
+                          </button>
+                        ))}
+                      </div>
+                      <input
+                        type="range"
+                        min={0.35}
+                        max={2.2}
+                        step={0.05}
+                        value={selectedBalconyInfo.heightM}
+                        onChange={(e) => onUpdateSelectedBalcony({ heightM: Number(e.target.value) })}
+                        className="w-full accent-orange-700 cursor-pointer"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="text-[9.5px] font-semibold text-orange-950">
+                        {locale === 'fa' ? 'رنگ آجر بالکن:' : 'Brick Color:'}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {BRICK_FACE_COLORS.map((bc) => (
+                          <button
+                            key={`sel-bal-b-${bc.hex}`}
+                            type="button"
+                            title={locale === 'fa' ? bc.nameFa : bc.nameEn}
+                            onClick={() => onUpdateSelectedBalcony({ color: bc.hex })}
+                            style={{ backgroundColor: bc.hex }}
+                            className={`h-5 w-5 rounded-full border transition cursor-pointer ${
+                              selectedBalconyInfo.color.toUpperCase() === bc.hex.toUpperCase()
+                                ? 'scale-110 border-[var(--color-ink)] ring-2 ring-orange-600'
+                                : 'border-black/25 hover:scale-105'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                    <div className="space-y-1">
+                      <div className="text-[9.5px] font-semibold text-orange-950">
+                        {locale === 'fa' ? 'رنگ کف تایل بالکن:' : 'Balcony Floor Tile:'}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {BALCONY_FLOOR_COLORS.map((fc) => (
+                          <button
+                            key={`sel-bal-f-${fc.hex}`}
+                            type="button"
+                            title={locale === 'fa' ? fc.nameFa : fc.nameEn}
+                            onClick={() => onUpdateSelectedBalcony({ floorColor: fc.hex })}
+                            style={{ backgroundColor: fc.hex }}
+                            className={`h-5 w-5 rounded-md border transition cursor-pointer ${
+                              selectedBalconyInfo.floorColor.toUpperCase() === fc.hex.toUpperCase()
+                                ? 'scale-110 border-[var(--color-ink)] ring-2 ring-slate-700'
+                                : 'border-black/25 hover:scale-105'
+                            }`}
+                          />
+                        ))}
+                      </div>
                     </div>
                   </div>
                 )}
@@ -2466,7 +2642,7 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                   />
                 </label>
                 <div className="flex flex-wrap gap-1.5">
-                  {BRICK_FACE_COLORS.map((bc) => (
+                    {BRICK_FACE_COLORS.map((bc) => (
                     <button
                       key={`pil-brick-${bc.hex}`}
                       type="button"
@@ -2483,6 +2659,120 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                 </div>
               </div>
             )}
+
+            {config.furnitureKind === 'brick_balcony' && (() => {
+              const curOpen = getBalconyOpenSide(config.rotationRad);
+              return (
+                <div className="space-y-2 rounded-xl border border-orange-300/90 bg-orange-50/90 p-2.5">
+                  <div className="flex items-center justify-between text-[10.5px] font-bold text-orange-950">
+                    <span>🧱 {locale === 'fa' ? 'بالکن آجری آزاد (بکشید!)' : 'Free-Size Brick Balcony'}</span>
+                    <span className="font-mono tabular-nums">{Math.round(config.balconyHeightM * 100)}cm</span>
+                  </div>
+                  <div className="text-[9.5px] leading-relaxed text-orange-900/85">
+                    {locale === 'fa'
+                      ? 'کلیک و درگ کنید تا به هر ابعادی (حتی بیرون‌زده روی هوا) ساخته شود. بعداً هم ۴ گوشه‌اش قابل تغییر سایز است.'
+                      : 'Click & drag to draw any size freely (even cantilevered over open air). Resize anytime from 4 corners.'}
+                  </div>
+                  <div>
+                    <div className="mb-1 text-[9.5px] font-semibold text-orange-950">
+                      {locale === 'fa' ? 'سمت باز (نوار سبز · کلید R):' : 'Open side (green bar · R key):'}
+                    </div>
+                    <div className="grid grid-cols-4 gap-1">
+                      {(
+                        [
+                          ['north', 0, 'شمال', 'N'],
+                          ['south', Math.PI, 'جنوب', 'S'],
+                          ['east', Math.PI / 2, 'شرق', 'E'],
+                          ['west', (3 * Math.PI) / 2, 'غرب', 'W'],
+                        ] as const
+                      ).map(([side, rad, fa, en]) => (
+                        <button
+                          key={`cfg-bal-${side}`}
+                          type="button"
+                          onClick={() => onChangeConfig({ rotationRad: rad })}
+                          className={`rounded-lg border px-1 py-1 text-[9.5px] font-semibold cursor-pointer ${
+                            curOpen === side
+                              ? 'border-emerald-700 bg-emerald-700 text-white'
+                              : 'border-orange-300/80 bg-white text-orange-950 hover:bg-orange-100/70'
+                          }`}
+                        >
+                          {locale === 'fa' ? fa : en}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="grid grid-cols-5 gap-1">
+                      {BALCONY_PARAPET_PRESETS.map((bp) => (
+                        <button
+                          key={`cfg-bh-${bp.value}`}
+                          type="button"
+                          onClick={() => onChangeConfig({ balconyHeightM: bp.value })}
+                          className={`rounded border px-0.5 py-0.5 text-[9px] font-semibold cursor-pointer ${
+                            Math.abs(config.balconyHeightM - bp.value) < 0.04
+                              ? 'border-orange-700 bg-orange-700 text-white'
+                              : 'border-orange-300/80 bg-white text-orange-950 hover:bg-orange-100/70'
+                          }`}
+                        >
+                          {Math.round(bp.value * 100)}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="range"
+                      min={0.35}
+                      max={2.2}
+                      step={0.05}
+                      value={config.balconyHeightM}
+                      onChange={(e) => onChangeConfig({ balconyHeightM: Number(e.target.value) })}
+                      className="w-full accent-orange-700 cursor-pointer"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="text-[9.5px] font-semibold text-orange-950">
+                      {locale === 'fa' ? 'رنگ آجر:' : 'Brick color:'}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {BRICK_FACE_COLORS.map((bc) => (
+                        <button
+                          key={`cfg-bal-b-${bc.hex}`}
+                          type="button"
+                          title={locale === 'fa' ? bc.nameFa : bc.nameEn}
+                          onClick={() => onChangeConfig({ color: bc.hex })}
+                          style={{ backgroundColor: bc.hex }}
+                          className={`h-5 w-5 rounded-full border shadow-xs transition cursor-pointer ${
+                            (config.color || '#A84E3A').toUpperCase() === bc.hex.toUpperCase()
+                              ? 'scale-110 border-[var(--color-ink)] ring-2 ring-orange-600'
+                              : 'border-black/25 hover:scale-105'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="text-[9.5px] font-semibold text-orange-950">
+                      {locale === 'fa' ? 'رنگ کف تایل (یک‌رنگ):' : 'Floor tile (uniform):'}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {BALCONY_FLOOR_COLORS.map((fc) => (
+                        <button
+                          key={`cfg-bal-f-${fc.hex}`}
+                          type="button"
+                          title={locale === 'fa' ? fc.nameFa : fc.nameEn}
+                          onClick={() => onChangeConfig({ balconyFloorColor: fc.hex })}
+                          style={{ backgroundColor: fc.hex }}
+                          className={`h-5 w-5 rounded-md border shadow-xs transition cursor-pointer ${
+                            config.balconyFloorColor.toUpperCase() === fc.hex.toUpperCase()
+                              ? 'scale-110 border-[var(--color-ink)] ring-2 ring-slate-700'
+                              : 'border-black/25 hover:scale-105'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
             {isRadiatorKind(config.furnitureKind) && (
               <div className="space-y-2 rounded-xl border border-slate-300/80 bg-slate-100/80 p-2">

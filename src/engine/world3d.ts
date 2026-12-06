@@ -20,6 +20,8 @@ import type {
 import {
   DEFAULT_PILLAR_BRICK_COLOR,
   findSupportingLowerWallTopY,
+  getBalconyOpenSide,
+  getBalconyParapetHeightM,
   getDaisHeightM,
   getFloorElevation,
   getFloorSlabBaseElevation,
@@ -1771,14 +1773,32 @@ export class World3DEngine {
     // 3D Furniture & Props (cap dynamic PointLights at 8 for silky FPS on all GPUs)
     let lampLightBudget = mood === 'day' ? 2 : 7;
     for (const item of map.furniture) {
-      const obj = this.buildFurnitureObject(item, false, mood, locale, () => {
-        if (lampLightBudget > 0) {
-          lampLightBudget--;
-          return true;
-        }
-        return false;
-      });
       const itemLvl: StoryLevel = item.level === 2 ? 2 : item.level === 1 ? 1 : 0;
+      const coveredByUpperFloor =
+        item.kind === 'roof_slab' &&
+        itemLvl <= 1 &&
+        map.floors.some((fl, fIdx) => {
+          if (fIdx === 0) return false;
+          const flLvl: StoryLevel = fl.level === 2 ? 2 : fl.level === 1 ? 1 : 0;
+          if (flLvl !== itemLvl + 1) return false;
+          const ox = Math.min(item.x + item.w, fl.x + fl.w) - Math.max(item.x, fl.x);
+          const oy = Math.min(item.y + item.h, fl.y + fl.h) - Math.max(item.y, fl.y);
+          return ox > 18 && oy > 18;
+        });
+      const obj = this.buildFurnitureObject(
+        item,
+        false,
+        mood,
+        locale,
+        () => {
+          if (lampLightBudget > 0) {
+            lampLightBudget--;
+            return true;
+          }
+          return false;
+        },
+        coveredByUpperFloor,
+      );
       const levelBaseY = this.getStoryY(itemLvl);
       const elevOff =
         typeof item.baseElevM === 'number' && Number.isFinite(item.baseElevM) ? item.baseElevM : 0;
@@ -1801,9 +1821,11 @@ export class World3DEngine {
         isDaisOrStageKind(item.kind) ||
         item.kind === 'roof_slab' ||
         item.kind === 'rooftop_deck' ||
+        item.kind === 'brick_balcony' ||
         item.kind === 'canopy'
       ) {
-        const slabY = getFloorSlabBaseElevation(map, itemCx, itemCy, itemLvl, 14);
+        const slabY =
+          item.kind === 'roof_slab' ? 0 : getFloorSlabBaseElevation(map, itemCx, itemCy, itemLvl, 14);
         obj.position.y = levelBaseY + slabY;
       } else if (
         item.kind === 'chalkboard' ||
@@ -1982,6 +2004,7 @@ export class World3DEngine {
         item.kind === 'platform' ||
         item.kind === 'roof_slab' ||
         item.kind === 'rooftop_deck' ||
+        item.kind === 'brick_balcony' ||
         item.kind === 'canopy';
       this.tagPickable(
         obj,
@@ -3475,6 +3498,7 @@ export class World3DEngine {
     mood: LightingMood = 'day',
     locale: Locale = 'fa',
     claimLight?: () => boolean,
+    coveredByUpperFloor = false,
   ): THREE.Object3D {
     const group = new THREE.Group();
     const isCirc = isCircularFurniture(item);
@@ -3484,7 +3508,8 @@ export class World3DEngine {
     const cz = isCirc ? item.y * this.s : (item.y + item.h / 2) * this.s;
 
     group.position.set(cx, 0, cz);
-    group.rotation.y = -(item.rotation ?? 0);
+    // `brick_balcony` keeps its (x, y, w, h) axis-aligned so 4-corner resizing works identically in all 4 orientations!
+    group.rotation.y = item.kind === 'brick_balcony' ? 0 : -(item.rotation ?? 0);
 
     const std = (color: string, roughness = 0.72, metalness = 0.04) =>
       new THREE.MeshStandardMaterial({
@@ -7627,9 +7652,262 @@ export class World3DEngine {
         break;
       }
 
+      case 'brick_balcony': {
+        // Free-size cantilevered brick balcony (walkable uniform cement-tile deck + 3-sided brick parapet + stone coping + under-slab console beams!)
+        const bw = Math.max(0.85, w);
+        const bd = Math.max(0.75, h);
+        const slabT = 0.22;
+        const pH = getBalconyParapetHeightM(item);
+        const pT = Math.max(0.14, Math.min(0.22, Math.min(bw, bd) * 0.16));
+        const openSide = getBalconyOpenSide(item.rotation);
+        const brickHex =
+          item.color && /^#[0-9a-fA-F]{6}$/.test(item.color) ? item.color : '#A84E3A';
+        const deckHex =
+          item.accent && /^#[0-9a-fA-F]{6}$/.test(item.accent) ? item.accent : '#6E747A';
+
+        // Derive darker mortar seam color directly from deckHex
+        const darkenHex = (hex: string, delta: number) => {
+          const n = parseInt(hex.slice(1), 16);
+          const r = Math.max(0, ((n >> 16) & 255) - delta);
+          const g = Math.max(0, ((n >> 8) & 255) - delta);
+          const b = Math.max(0, (n & 255) - delta);
+          return `#${((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1)}`;
+        };
+        const seamHex = darkenHex(deckHex, 36);
+
+        const mkBrick = (lenM: number, hM: number) => {
+          if (ghost) {
+            return new THREE.MeshStandardMaterial({
+              color: brickHex,
+              roughness: 0.88,
+              transparent: true,
+              opacity: 0.56,
+            });
+          }
+          return this.makeBrickMaterial(brickHex, Math.max(0.22, lenM / 1.12), Math.max(0.16, hM / 1.36));
+        };
+        const copingMat = new THREE.MeshStandardMaterial({
+          color: '#CFC7BA',
+          roughness: 0.76,
+          transparent: ghost,
+          opacity: ghost ? 0.6 : 1,
+        });
+        const soffitMat = new THREE.MeshStandardMaterial({
+          color: '#D5CFC5',
+          roughness: 0.88,
+          transparent: ghost,
+          opacity: ghost ? 0.45 : 1,
+        });
+        const innerCapMat = new THREE.MeshStandardMaterial({
+          color: '#9E9488',
+          roughness: 0.9,
+          transparent: ghost,
+          opacity: ghost ? 0.5 : 1,
+        });
+
+        // 1. Structural balcony slab core (top flush at y = 0 so avatars walk smoothly from floor to balcony!)
+        const edgeMatX = mkBrick(bw, slabT);
+        const edgeMatZ = mkBrick(bd, slabT);
+        const core = new THREE.Mesh(
+          new THREE.BoxGeometry(bw, slabT, bd),
+          [edgeMatZ, edgeMatZ, soffitMat, soffitMat, edgeMatX, edgeMatX],
+        );
+        core.position.set(0, -slabT / 2 - 0.002, 0);
+        core.castShadow = !ghost;
+        core.receiveShadow = !ghost;
+        group.add(core);
+
+        // Subtle protruding cast-stone drip-edge collar around slab perimeter
+        const collar = new THREE.Mesh(
+          new THREE.BoxGeometry(bw + 0.07, 0.055, bd + 0.07),
+          copingMat,
+        );
+        collar.position.set(0, -0.028, 0);
+        collar.receiveShadow = !ghost;
+        group.add(collar);
+
+        // 2. Walkable top floor surface using uniform single-color cement_tile PBR texture!
+        let topMat: THREE.MeshStandardMaterial;
+        if (ghost) {
+          topMat = new THREE.MeshStandardMaterial({
+            color: deckHex,
+            roughness: 0.89,
+            transparent: true,
+            opacity: 0.58,
+          });
+        } else {
+          const pbrKey = `floor:cement_tile:${deckHex}:${seamHex}`;
+          let pbr = this.pbrCache.get(pbrKey);
+          if (!pbr) {
+            pbr = buildFloorPBR('cement_tile', deckHex, seamHex, this.maxAniso);
+            this.pbrCache.set(pbrKey, pbr);
+          }
+          const rx = Math.max(0.6, bw / 1.65);
+          const ry = Math.max(0.6, bd / 1.65);
+          const mapTex = pbr.map.clone();
+          mapTex.needsUpdate = true;
+          mapTex.repeat.set(rx, ry);
+          const bumpTex = pbr.bumpMap?.clone();
+          if (bumpTex) {
+            bumpTex.needsUpdate = true;
+            bumpTex.repeat.set(rx, ry);
+          }
+          const roughTex = pbr.roughnessMap?.clone();
+          if (roughTex) {
+            roughTex.needsUpdate = true;
+            roughTex.repeat.set(rx, ry);
+          }
+          topMat = new THREE.MeshStandardMaterial({
+            map: mapTex,
+            bumpMap: bumpTex,
+            bumpScale: 0.038,
+            roughnessMap: roughTex,
+            roughness: 0.89,
+            metalness: 0.02,
+            envMapIntensity: 0.55,
+            polygonOffset: true,
+            polygonOffsetFactor: -4,
+            polygonOffsetUnits: -3,
+          });
+        }
+        const topMesh = new THREE.Mesh(new THREE.PlaneGeometry(bw - 0.01, bd - 0.01), topMat);
+        topMesh.rotation.x = -Math.PI / 2;
+        topMesh.position.y = 0.004;
+        topMesh.receiveShadow = !ghost;
+        group.add(topMesh);
+
+        // 3. Architectural cantilever concrete corbel / support beams underneath when viewed from yard!
+        if (!ghost) {
+          const beamMat = std('#B8B1A6', 0.88, 0.02);
+          const alongZ = openSide === 'north' || openSide === 'south';
+          const span = alongZ ? bw : bd;
+          const depth = alongZ ? bd : bw;
+          const beamCount = Math.max(2, Math.min(6, Math.round(span / 1.5) + 1));
+          const bLen = Math.max(0.35, depth * 0.78);
+          for (let i = 0; i < beamCount; i++) {
+            const frac = beamCount === 1 ? 0 : i / (beamCount - 1) - 0.5;
+            const offset = frac * Math.max(0.2, span - 0.48);
+            const sign = openSide === 'north' || openSide === 'west' ? -1 : 1;
+            const shift = sign * (depth / 2 - bLen / 2 - 0.04);
+            const beam = new THREE.Mesh(
+              new THREE.BoxGeometry(alongZ ? 0.16 : bLen, 0.15, alongZ ? bLen : 0.16),
+              beamMat,
+            );
+            beam.position.set(
+              alongZ ? offset : shift,
+              -slabT - 0.075,
+              alongZ ? shift : offset,
+            );
+            beam.castShadow = true;
+            beam.receiveShadow = true;
+            group.add(beam);
+          }
+        }
+
+        // 4. Three-sided fired-brick parapet walls with beveled stone coping (leaving `openSide` completely open!)
+        const addBrickParapet = (px: number, pz: number, pw: number, pd: number) => {
+          if (pw < 0.08 || pd < 0.08) return;
+          const isHoriz = pw >= pd;
+          const faceMat = mkBrick(isHoriz ? pw : pd, pH);
+          const endMat = mkBrick(isHoriz ? pd : pw, pH);
+          const mats = isHoriz
+            ? [endMat, endMat, innerCapMat, innerCapMat, faceMat, faceMat]
+            : [faceMat, faceMat, innerCapMat, innerCapMat, endMat, endMat];
+          const wall = new THREE.Mesh(new THREE.BoxGeometry(pw, pH, pd), mats);
+          wall.position.set(px, pH / 2, pz);
+          wall.castShadow = !ghost;
+          wall.receiveShadow = !ghost;
+          group.add(wall);
+
+          const cap = new THREE.Mesh(
+            new RoundedBoxGeometry(pw + 0.055, 0.07, pd + 0.055, 2, 0.012),
+            copingMat,
+          );
+          cap.position.set(px, pH + 0.032, pz);
+          cap.castShadow = !ghost;
+          cap.receiveShadow = !ghost;
+          group.add(cap);
+        };
+
+        const addCornerPier = (px: number, pz: number) => {
+          const pierW = pT + 0.05;
+          const pierH = pH + 0.04;
+          const pierMat = mkBrick(pierW, pierH);
+          const pier = new THREE.Mesh(
+            new THREE.BoxGeometry(pierW, pierH, pierW),
+            [pierMat, pierMat, innerCapMat, innerCapMat, pierMat, pierMat],
+          );
+          pier.position.set(px, pierH / 2, pz);
+          pier.castShadow = !ghost;
+          pier.receiveShadow = !ghost;
+          const cap = new THREE.Mesh(
+            new RoundedBoxGeometry(pierW + 0.065, 0.075, pierW + 0.065, 2, 0.014),
+            copingMat,
+          );
+          cap.position.set(px, pierH + 0.035, pz);
+          cap.castShadow = !ghost;
+          group.add(pier, cap);
+        };
+
+        if (openSide !== 'north') {
+          addBrickParapet(0, -bd / 2 + pT / 2, bw, pT);
+        }
+        if (openSide !== 'south') {
+          addBrickParapet(0, bd / 2 - pT / 2, bw, pT);
+        }
+        const sideStartZ = openSide === 'north' ? -bd / 2 : -bd / 2 + pT;
+        const sideEndZ = openSide === 'south' ? bd / 2 : bd / 2 - pT;
+        const sideLenZ = Math.max(0.08, sideEndZ - sideStartZ);
+        const sideMidZ = (sideStartZ + sideEndZ) / 2;
+        if (openSide !== 'west') {
+          addBrickParapet(-bw / 2 + pT / 2, sideMidZ, pT, sideLenZ);
+        }
+        if (openSide !== 'east') {
+          addBrickParapet(bw / 2 - pT / 2, sideMidZ, pT, sideLenZ);
+        }
+
+        // Crisp brick corner piers on the 2 outer corners (and subtle end caps on the open-side jambs)
+        const hx = bw / 2 - pT / 2;
+        const hz = bd / 2 - pT / 2;
+        if (openSide === 'north') {
+          addCornerPier(-hx, hz);
+          addCornerPier(hx, hz);
+        } else if (openSide === 'south') {
+          addCornerPier(-hx, -hz);
+          addCornerPier(hx, -hz);
+        } else if (openSide === 'west') {
+          addCornerPier(hx, -hz);
+          addCornerPier(hx, hz);
+        } else {
+          addCornerPier(-hx, -hz);
+          addCornerPier(-hx, hz);
+        }
+
+        // In ghost preview mode, draw a bright emerald threshold bar showing which side is OPEN toward the room/wall!
+        if (ghost) {
+          const openBarMat = new THREE.MeshBasicMaterial({
+            color: '#10B981',
+            transparent: true,
+            opacity: 0.9,
+          });
+          const isNS = openSide === 'north' || openSide === 'south';
+          const bar = new THREE.Mesh(
+            new THREE.BoxGeometry(isNS ? Math.max(0.4, bw - pT * 2) : 0.14, 0.08, isNS ? 0.14 : Math.max(0.4, bd - pT * 2)),
+            openBarMat,
+          );
+          bar.position.set(
+            openSide === 'west' ? -bw / 2 + 0.07 : openSide === 'east' ? bw / 2 - 0.07 : 0,
+            0.05,
+            openSide === 'north' ? -bd / 2 + 0.07 : openSide === 'south' ? bd / 2 - 0.07 : 0,
+          );
+          group.add(bar);
+        }
+        break;
+      }
+
       case 'roof_slab': {
-        const rw = Math.max(1.8, w);
-        const rd = Math.max(1.8, h);
+        const rw = Math.max(1.2, w);
+        const rd = Math.max(1.2, h);
         const roofY =
           item.level === 1
             ? Math.max(2.98, this.storyBaseY[2] - this.storyBaseY[1])
@@ -7650,28 +7928,33 @@ export class World3DEngine {
         if (!ghost) {
           this.roofMaterials.push(slabMat, fasciaMat);
         }
-        const deck = new THREE.Mesh(new THREE.BoxGeometry(rw, 0.18, rd), slabMat);
-        deck.position.set(0, roofY + 0.09, 0);
+        // Top-flush directly at `roofY` (= storyBaseY[level+1]) so users can place any Floor 2 flooring right on top with zero clipping!
+        const slabThick = 0.18;
+        const deckTopY = coveredByUpperFloor ? roofY - 0.006 : roofY;
+        const deck = new THREE.Mesh(new THREE.BoxGeometry(rw, slabThick, rd), slabMat);
+        deck.position.set(0, deckTopY - slabThick / 2, 0);
         deck.castShadow = !ghost;
         deck.receiveShadow = !ghost;
-        const fasciaN = new THREE.Mesh(new THREE.BoxGeometry(rw + 0.28, 0.26, 0.14), fasciaMat);
-        fasciaN.position.set(0, roofY + 0.12, -rd / 2 - 0.07);
+        const fasciaH = coveredByUpperFloor ? 0.18 : 0.22;
+        const fasciaY = coveredByUpperFloor ? deckTopY - fasciaH / 2 : roofY - 0.09;
+        const fasciaN = new THREE.Mesh(new THREE.BoxGeometry(rw + 0.2, fasciaH, 0.12), fasciaMat);
+        fasciaN.position.set(0, fasciaY, -rd / 2 - 0.06);
         const fasciaS = fasciaN.clone();
-        fasciaS.position.z = rd / 2 + 0.07;
-        const fasciaW = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.26, rd + 0.28), fasciaMat);
-        fasciaW.position.set(-rw / 2 - 0.07, roofY + 0.12, 0);
+        fasciaS.position.z = rd / 2 + 0.06;
+        const fasciaW = new THREE.Mesh(new THREE.BoxGeometry(0.12, fasciaH, rd + 0.2), fasciaMat);
+        fasciaW.position.set(-rw / 2 - 0.06, fasciaY, 0);
         const fasciaE = fasciaW.clone();
-        fasciaE.position.x = rw / 2 + 0.07;
+        fasciaE.position.x = rw / 2 + 0.06;
         group.add(deck, fasciaN, fasciaS, fasciaW, fasciaE);
 
-        // Central architectural skylight lantern on top + warm recessed LED strips underneath
+        // Hide raised skylight lantern automatically when an upper-story floor covers this roof slab!
         const skyW = Math.min(rw * 0.48, 3.2);
         const skyD = Math.min(rd * 0.42, 2.2);
-        if (skyW > 0.8 && skyD > 0.7) {
-          const curb = new THREE.Mesh(new THREE.BoxGeometry(skyW + 0.18, 0.16, skyD + 0.18), fasciaMat);
-          curb.position.set(0, roofY + 0.24, 0);
+        if (!coveredByUpperFloor && skyW > 0.8 && skyD > 0.7) {
+          const curb = new THREE.Mesh(new THREE.BoxGeometry(skyW + 0.18, 0.14, skyD + 0.18), fasciaMat);
+          curb.position.set(0, roofY + 0.07, 0);
           const glass = new THREE.Mesh(
-            new THREE.BoxGeometry(skyW, 0.05, skyD),
+            new THREE.BoxGeometry(skyW, 0.04, skyD),
             new THREE.MeshPhysicalMaterial({
               color: '#CFE8F7',
               transparent: true,
@@ -7680,7 +7963,7 @@ export class World3DEngine {
               clearcoat: ghost ? 0 : 0.8,
             }),
           );
-          glass.position.set(0, roofY + 0.31, 0);
+          glass.position.set(0, roofY + 0.14, 0);
           group.add(curb, glass);
         }
         if (!ghost) {
@@ -7692,7 +7975,7 @@ export class World3DEngine {
             const lx = countX === 1 ? 0 : -rw * 0.3 + (i / (countX - 1)) * rw * 0.6;
             const led = new THREE.Mesh(new THREE.PlaneGeometry(0.85, Math.min(1.4, rd * 0.48)), ledMat);
             led.rotation.x = Math.PI / 2;
-            led.position.set(lx, roofY - 0.004, 0);
+            led.position.set(lx, deckTopY - slabThick - 0.004, 0);
             group.add(led);
           }
         }
@@ -9830,9 +10113,10 @@ export class World3DEngine {
         isDaisOrStageKind(preview.item.kind) ||
         preview.item.kind === 'roof_slab' ||
         preview.item.kind === 'rooftop_deck' ||
+        preview.item.kind === 'brick_balcony' ||
         preview.item.kind === 'canopy'
       ) {
-        ghost.position.y = itStoryY + prevSlabY;
+        ghost.position.y = itStoryY + (preview.item.kind === 'roof_slab' ? 0 : prevSlabY);
       } else if (
         preview.item.kind === 'chalkboard' ||
         preview.item.kind === 'free_whiteboard' ||
@@ -9910,6 +10194,53 @@ export class World3DEngine {
           scale: 0.4,
         });
         tag.position.set(prevCx * this.s, ghost.position.y + ph + 0.48, prevCy * this.s);
+        this.previewGroup.add(tag);
+      }
+      if (preview.item.kind === 'brick_balcony') {
+        const wM = (preview.item.w / this.ppm).toFixed(1);
+        const hM = (preview.item.h / this.ppm).toFixed(1);
+        const ph = getBalconyParapetHeightM(preview.item);
+        const side = getBalconyOpenSide(preview.item.rotation);
+        const sideLabel =
+          locale === 'fa'
+            ? side === 'north'
+              ? 'شمال'
+              : side === 'south'
+                ? 'جنوب'
+                : side === 'east'
+                  ? 'شرق'
+                  : 'غرب'
+            : side.toUpperCase();
+        const tag = this.makePillSprite(
+          locale === 'fa'
+            ? `🧱 ${wM}×${hM}m · دیواره ${Math.round(ph * 100)}cm · باز: ${sideLabel}`
+            : `🧱 ${wM}×${hM}m · H ${ph.toFixed(2)}m · open ${sideLabel}`,
+          locale,
+          {
+            bg: 'rgba(124, 45, 18, 0.94)',
+            fg: '#FFF7ED',
+            border: '#FDBA74',
+            scale: 0.4,
+          },
+        );
+        tag.position.set(prevCx * this.s, ghost.position.y + ph + 0.55, prevCy * this.s);
+        this.previewGroup.add(tag);
+      } else if (preview.item.kind === 'roof_slab' && !preview.invalid) {
+        const wM = (preview.item.w / this.ppm).toFixed(1);
+        const hM = (preview.item.h / this.ppm).toFixed(1);
+        const roofTop =
+          itLvl === 1 ? this.storyBaseY[2] : this.storyBaseY[1];
+        const tag = this.makePillSprite(
+          locale === 'fa' ? `🏠 سقف ${wM}×${hM}m` : `🏠 Roof ${wM}×${hM}m`,
+          locale,
+          {
+            bg: 'rgba(30, 41, 59, 0.92)',
+            fg: '#F8FAFC',
+            border: '#94A3B8',
+            scale: 0.4,
+          },
+        );
+        tag.position.set(prevCx * this.s, roofTop + 0.55, prevCy * this.s);
         this.previewGroup.add(tag);
       }
       if (isDaisOrStageKind(preview.item.kind)) {
@@ -10361,14 +10692,26 @@ export class World3DEngine {
       : '';
     const rLvl = (r.level === 2 ? 2 : r.level === 1 ? 1 : 0) as StoryLevel;
     let slabElevM = getFloorSlabBaseElevation(map, r.x + r.w / 2, r.y + r.h / 2, rLvl, 0);
-    // If the resizable rectangle matches a placed `free_stage` or `stone_dais`, lift corner spheres to its top!
+    // If the resizable rectangle matches a placed `free_stage`, `stone_dais`, or `roof_slab`, lift corner spheres cleanly to its top!
     for (let fi = 0; fi < map.furniture.length; fi++) {
       const f = map.furniture[fi];
-      if (!isDaisOrStageKind(f.kind)) continue;
       if ((f.level ?? 0) !== rLvl) continue;
       if (Math.abs(f.x - r.x) < 2 && Math.abs(f.y - r.y) < 2 && Math.abs(f.w - r.w) < 2 && Math.abs(f.h - r.h) < 2) {
-        slabElevM += getDaisHeightM(f);
-        break;
+        if (isDaisOrStageKind(f.kind)) {
+          slabElevM += getDaisHeightM(f);
+          break;
+        }
+        if (f.kind === 'roof_slab') {
+          slabElevM =
+            rLvl === 1
+              ? Math.max(2.98, this.storyBaseY[2] - this.storyBaseY[1])
+              : Math.max(2.98, this.storyBaseY[1]);
+          break;
+        }
+        if (f.kind === 'brick_balcony') {
+          slabElevM += 0.04;
+          break;
+        }
       }
     }
     const key = `${bounds.kind}:${r.x},${r.y},${r.w},${r.h},${r.level},${slabElevM.toFixed(2)}:${hoveredCorner ?? ''}:${activeCorner ?? ''}:${scaleBucket}:${openKey}:${locale}`;

@@ -61,6 +61,8 @@ import {
   getStoryBaseY,
   getZoneById,
   getDaisHeightM,
+  getBalconyOpenSide,
+  getBalconyParapetHeightM,
   getWallBaseElevation,
   getWallWorldBaseY,
   isCircularFurniture,
@@ -269,6 +271,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     stageHeightM: 0.45,
     daisHeightM: 0.22,
     pillarHeightM: 2.92,
+    balconyHeightM: 1.05,
+    balconyFloorColor: '#6E747A',
     roomDoorSide: 'south',
     roomWithDoorFrame: true,
     roomWithWindows: true,
@@ -3065,6 +3069,15 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           heightM: ph,
         };
       }
+      if (preset.kind === 'brick_balcony') {
+        const bh = Number(Math.max(0.35, Math.min(2.2, cfg.balconyHeightM)).toFixed(2));
+        return {
+          ...temp,
+          color: cfg.color || preset.defaultColor,
+          accent: cfg.balconyFloorColor || preset.defaultAccent,
+          heightM: bh,
+        };
+      }
       return temp;
     },
     [snapWithCfg],
@@ -3650,34 +3663,52 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         return;
       }
 
-      if (cfg.tool === 'furniture' && isDaisOrStageKind(cfg.furnitureKind)) {
-        // Drag-to-draw free-size adjustable-height stage (`free_stage` default 0.45m = 3 steps) or `stone_dais`!
-        const kind = cfg.furnitureKind === 'free_stage' ? 'free_stage' : 'stone_dais';
+      if (
+        cfg.tool === 'furniture' &&
+        (isDaisOrStageKind(cfg.furnitureKind) ||
+          cfg.furnitureKind === 'brick_balcony' ||
+          cfg.furnitureKind === 'roof_slab')
+      ) {
+        // Drag-to-draw free-size stage (`free_stage` / `stone_dais`), cantilevered `brick_balcony`, or classroom `roof_slab`!
+        const kind = cfg.furnitureKind;
         const lineSnap = snapPointToWallLines(
           mapRef.current.walls,
           wClamped.x,
           wClamped.y,
-          18,
+          kind === 'brick_balcony' || kind === 'roof_slab' ? 24 : 18,
           cfg.buildLevel,
+          undefined,
+          cfg.buildLevel >= 1,
         );
         const startX = lineSnap.snappedX ? lineSnap.x : sx;
         const startY = lineSnap.snappedY ? lineSnap.y : sy;
         const preset =
           FURNITURE_CATALOG.find((p) => p.kind === kind) ?? FURNITURE_CATALOG[0];
-        const stageH = Number(
-          Math.max(0.08, Math.min(2.0, kind === 'free_stage' ? cfg.stageHeightM : cfg.daisHeightM)).toFixed(2),
-        );
+        const stageH =
+          kind === 'brick_balcony'
+            ? Number(Math.max(0.35, Math.min(2.2, cfg.balconyHeightM)).toFixed(2))
+            : kind === 'roof_slab'
+              ? undefined
+              : Number(
+                  Math.max(
+                    0.08,
+                    Math.min(2.0, kind === 'free_stage' ? cfg.stageHeightM : cfg.daisHeightM),
+                  ).toFixed(2),
+                );
         const ghostDais: FurnitureItem = {
           id: '__ghost__',
           kind,
           x: startX,
           y: startY,
-          w: 32,
-          h: 32,
-          rotation: 0,
+          w: kind === 'roof_slab' ? 64 : 44,
+          h: kind === 'roof_slab' ? 64 : 44,
+          rotation: kind === 'brick_balcony' ? cfg.rotationRad : 0,
           color: cfg.color || preset.defaultColor,
-          accent: preset.defaultAccent,
-          heightM: stageH,
+          accent:
+            kind === 'brick_balcony'
+              ? cfg.balconyFloorColor || preset.defaultAccent
+              : preset.defaultAccent,
+          ...(stageH !== undefined ? { heightM: stageH } : {}),
           solid: false,
           ...(cfg.buildLevel === 1 || cfg.buildLevel === 2 ? { level: cfg.buildLevel } : {}),
         };
@@ -3742,6 +3773,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             placed.kind === 'rug' ||
             isDaisOrStageKind(placed.kind) ||
             placed.kind === 'platform' ||
+            placed.kind === 'brick_balcony' ||
             placed.kind === 'rooftop_deck'
           ) {
             draft.furniture.unshift(placed);
@@ -4249,44 +4281,96 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         const pt = screenToWorld(e.clientX, e.clientY);
         const w = clampToFloor(pt.x, pt.y);
         const cfg = builderCfgRef.current;
-        const kind = cfg.furnitureKind === 'free_stage' ? 'free_stage' : 'stone_dais';
-        const lineSnap = snapPointToWallLines(mapRef.current.walls, w.x, w.y, 18, cfg.buildLevel);
+        const kind =
+          cfg.furnitureKind === 'brick_balcony'
+            ? 'brick_balcony'
+            : cfg.furnitureKind === 'roof_slab'
+              ? 'roof_slab'
+              : cfg.furnitureKind === 'free_stage'
+                ? 'free_stage'
+                : 'stone_dais';
+        const lineSnap = snapPointToWallLines(
+          mapRef.current.walls,
+          w.x,
+          w.y,
+          kind === 'brick_balcony' || kind === 'roof_slab' ? 24 : 18,
+          cfg.buildLevel,
+          undefined,
+          cfg.buildLevel >= 1,
+        );
         const ex = lineSnap.snappedX ? lineSnap.x : snapWithCfg(w.x, cfg);
         const ey = lineSnap.snappedY ? lineSnap.y : snapWithCfg(w.y, cfg);
         const rx = Math.min(d.worldStartX, ex);
         const ry = Math.min(d.worldStartY, ey);
-        const rw = Math.max(28, Math.min(2400, Math.abs(ex - d.worldStartX)));
-        const rh = Math.max(28, Math.min(2400, Math.abs(ey - d.worldStartY)));
+        const minSide = kind === 'roof_slab' ? 56 : kind === 'brick_balcony' ? 40 : 28;
+        const rw = Math.max(minSide, Math.min(2400, Math.abs(ex - d.worldStartX)));
+        const rh = Math.max(minSide, Math.min(2400, Math.abs(ey - d.worldStartY)));
         const preset =
           FURNITURE_CATALOG.find((p) => p.kind === kind) ?? FURNITURE_CATALOG[0];
-        const stageH = Number(
-          Math.max(0.08, Math.min(2.0, kind === 'free_stage' ? cfg.stageHeightM : cfg.daisHeightM)).toFixed(2),
-        );
+        const stageH =
+          kind === 'brick_balcony'
+            ? Number(Math.max(0.35, Math.min(2.2, cfg.balconyHeightM)).toFixed(2))
+            : Number(
+                Math.max(
+                  0.08,
+                  Math.min(2.0, kind === 'free_stage' ? cfg.stageHeightM : cfg.daisHeightM),
+                ).toFixed(2),
+              );
         const stCount = Math.max(1, Math.round(stageH / 0.15));
+        const draftItem: FurnitureItem = {
+          id: '__ghost__',
+          kind,
+          x: rx,
+          y: ry,
+          w: rw,
+          h: rh,
+          rotation: kind === 'brick_balcony' ? cfg.rotationRad : 0,
+          color: cfg.color || preset.defaultColor,
+          accent:
+            kind === 'brick_balcony'
+              ? cfg.balconyFloorColor || preset.defaultAccent
+              : preset.defaultAccent,
+          ...(kind === 'roof_slab' ? {} : { heightM: stageH }),
+          solid: false,
+          ...(cfg.buildLevel === 1 || cfg.buildLevel === 2 ? { level: cfg.buildLevel } : {}),
+        };
+        const isInv =
+          cfg.buildLevel >= 1 && !isUpperLevelItemSupported(mapRef.current, draftItem, cfg.buildLevel);
         builderPreviewRef.current = {
           kind: 'furniture',
-          item: {
-            id: '__ghost__',
-            kind,
-            x: rx,
-            y: ry,
-            w: rw,
-            h: rh,
-            rotation: 0,
-            color: cfg.color || preset.defaultColor,
-            accent: preset.defaultAccent,
-            heightM: stageH,
-            solid: false,
-            ...(cfg.buildLevel === 1 || cfg.buildLevel === 2 ? { level: cfg.buildLevel } : {}),
-          },
+          item: draftItem,
+          ...(isInv
+            ? {
+                invalid: true,
+                invalidReason:
+                  locale === 'fa' ? 'روی دیوارهای زیرین یا کف بکشید!' : 'Need wall or floor below!',
+              }
+            : {}),
         };
         const ppm = getMapPxPerMeter(mapRef.current);
+        const openSide = getBalconyOpenSide(cfg.rotationRad);
+        const openFa =
+          openSide === 'north'
+            ? 'شمال'
+            : openSide === 'south'
+              ? 'جنوب'
+              : openSide === 'east'
+                ? 'شرق'
+                : 'غرب';
         setRoomActionHint({
           label:
-            locale === 'fa'
-              ? `${kind === 'free_stage' ? '🎭 سن آزاد' : '🪨 نیم‌سن سنگی'}: ${(rw / ppm).toFixed(1)} × ${(rh / ppm).toFixed(1)} متر (+${Math.round(stageH * 100)}cm · ${stCount} پله)`
-              : `${kind === 'free_stage' ? '🎭 Free Stage' : '🪨 Stone Dais'}: ${(rw / ppm).toFixed(1)} × ${(rh / ppm).toFixed(1)} m (+${Math.round(stageH * 100)}cm · ${stCount} st)`,
-          tone: kind === 'free_stage' ? 'orange' : 'emerald',
+            kind === 'brick_balcony'
+              ? locale === 'fa'
+                ? `🧱 بالکن آجری: ${(rw / ppm).toFixed(1)} × ${(rh / ppm).toFixed(1)} متر · دیواره ${Math.round(stageH * 100)}cm · باز: ${openFa}`
+                : `🧱 Brick Balcony: ${(rw / ppm).toFixed(1)} × ${(rh / ppm).toFixed(1)} m · H ${stageH.toFixed(2)}m · open ${openSide}`
+              : kind === 'roof_slab'
+                ? locale === 'fa'
+                  ? `🏠 سقف کلاس: ${(rw / ppm).toFixed(1)} × ${(rh / ppm).toFixed(1)} متر`
+                  : `🏠 Roof Slab: ${(rw / ppm).toFixed(1)} × ${(rh / ppm).toFixed(1)} m`
+                : locale === 'fa'
+                  ? `${kind === 'free_stage' ? '🎭 سن آزاد' : '🪨 نیم‌سن سنگی'}: ${(rw / ppm).toFixed(1)} × ${(rh / ppm).toFixed(1)} متر (+${Math.round(stageH * 100)}cm · ${stCount} پله)`
+                  : `${kind === 'free_stage' ? '🎭 Free Stage' : '🪨 Stone Dais'}: ${(rw / ppm).toFixed(1)} × ${(rh / ppm).toFixed(1)} m (+${Math.round(stageH * 100)}cm · ${stCount} st)`,
+          tone: kind === 'stone_dais' || kind === 'roof_slab' ? 'emerald' : 'orange',
         });
         return;
       }
@@ -4587,11 +4671,14 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 f.kind === 'platform' ||
                 f.kind === 'roof_slab' ||
                 f.kind === 'rooftop_deck' ||
+                f.kind === 'brick_balcony' ||
                 f.kind === 'canopy'
               ) {
                 dyM =
-                  getFloorSlabBaseElevation(curMap, tx, ty, lvl, 16) -
-                  getFloorSlabBaseElevation(curMap, ox, oy, lvl, 16);
+                  f.kind === 'roof_slab'
+                    ? 0
+                    : getFloorSlabBaseElevation(curMap, tx, ty, lvl, 16) -
+                      getFloorSlabBaseElevation(curMap, ox, oy, lvl, 16);
               } else if (f.kind !== 'step_stairs') {
                 dyM =
                   getFloorElevation(curMap, tx, ty, undefined, lvl) -
@@ -5322,24 +5409,38 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       builderPreviewRef.current = { kind: 'none' };
       setRoomActionHint(null);
       const cfg = builderCfgRef.current;
-      const kind = cfg.furnitureKind === 'free_stage' ? 'free_stage' : 'stone_dais';
+      const kind =
+        cfg.furnitureKind === 'brick_balcony'
+          ? 'brick_balcony'
+          : cfg.furnitureKind === 'roof_slab'
+            ? 'roof_slab'
+            : cfg.furnitureKind === 'free_stage'
+              ? 'free_stage'
+              : 'stone_dais';
       const preset =
         FURNITURE_CATALOG.find((p) => p.kind === kind) ?? FURNITURE_CATALOG[0];
-      const stageH = Number(
-        Math.max(0.08, Math.min(2.0, kind === 'free_stage' ? cfg.stageHeightM : cfg.daisHeightM)).toFixed(2),
-      );
+      const stageH =
+        kind === 'brick_balcony'
+          ? Number(Math.max(0.35, Math.min(2.2, cfg.balconyHeightM)).toFixed(2))
+          : Number(
+              Math.max(
+                0.08,
+                Math.min(2.0, kind === 'free_stage' ? cfg.stageHeightM : cfg.daisHeightM),
+              ).toFixed(2),
+            );
+      const minSide = kind === 'roof_slab' ? 56 : kind === 'brick_balcony' ? 40 : 28;
       const useDragged =
         pv.kind === 'furniture' &&
-        isDaisOrStageKind(pv.item.kind) &&
+        pv.item.kind === kind &&
         wasMoved &&
-        (pv.item.w >= 36 || pv.item.h >= 36);
+        (pv.item.w >= minSide + 8 || pv.item.h >= minSide + 8);
       const placed: FurnitureItem = useDragged
         ? {
             ...pv.item,
             id: makeId('item'),
-            w: Math.max(28, pv.item.w),
-            h: Math.max(28, pv.item.h),
-            heightM: stageH,
+            w: Math.max(minSide, pv.item.w),
+            h: Math.max(minSide, pv.item.h),
+            ...(kind === 'roof_slab' ? {} : { heightM: stageH }),
           }
         : {
             id: makeId('item'),
@@ -5348,18 +5449,23 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             y: Math.round(dragRef.current.worldStartY - preset.h / 2),
             w: preset.w,
             h: preset.h,
-            rotation: cfg.rotationRad,
+            rotation: kind === 'roof_slab' ? 0 : cfg.rotationRad,
             color: cfg.color || preset.defaultColor,
-            accent: preset.defaultAccent,
-            heightM: stageH,
+            accent:
+              kind === 'brick_balcony'
+                ? cfg.balconyFloorColor || preset.defaultAccent
+                : preset.defaultAccent,
+            ...(kind === 'roof_slab' ? {} : { heightM: stageH }),
             solid: false,
             ...(cfg.buildLevel === 1 || cfg.buildLevel === 2 ? { level: cfg.buildLevel } : {}),
           };
       if (cfg.buildLevel >= 1 && !isUpperLevelItemSupported(mapRef.current, placed, cfg.buildLevel)) {
         pushToast(
           locale === 'fa'
-            ? '⛔ در طبقات بالا سن فقط روی کف یا سقف موجود قابل نصب است!'
-            : '⛔ Upper-story stages must rest on an existing floor or roof slab!',
+            ? kind === 'roof_slab'
+              ? '⛔ سقف در طبقات بالا باید روی دیوارها یا ستون‌های طبقه زیرین قرار بگیرد!'
+              : '⛔ در طبقات بالا سن فقط روی کف یا سقف موجود قابل نصب است!'
+            : '⛔ Must rest on lower walls or an existing floor slab!',
         );
         return;
       }
@@ -5370,9 +5476,17 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       const ppm = getMapPxPerMeter(mapRef.current);
       const stCount = Math.max(1, Math.round(stageH / 0.15));
       pushToast(
-        locale === 'fa'
-          ? `${kind === 'free_stage' ? '🎭 سن آزاد' : '🪨 نیم‌سن سنگی'} اضافه شد (${(placed.w / ppm).toFixed(1)} × ${(placed.h / ppm).toFixed(1)}m · +${Math.round(stageH * 100)}cm · ${stCount} پله)`
-          : `${kind === 'free_stage' ? '🎭 Free stage' : '🪨 Stone dais'} added (${(placed.w / ppm).toFixed(1)} × ${(placed.h / ppm).toFixed(1)}m · +${Math.round(stageH * 100)}cm)`,
+        kind === 'brick_balcony'
+          ? locale === 'fa'
+            ? `🧱 بالکن آجری اضافه شد (${(placed.w / ppm).toFixed(1)} × ${(placed.h / ppm).toFixed(1)}m · برای تغییر ابعاد ۴ گوشه را بکشید)`
+            : `🧱 Brick balcony added (${(placed.w / ppm).toFixed(1)} × ${(placed.h / ppm).toFixed(1)}m · drag 4 corners to resize)`
+          : kind === 'roof_slab'
+            ? locale === 'fa'
+              ? `🏠 سقف کلاس اضافه شد (${(placed.w / ppm).toFixed(1)} × ${(placed.h / ppm).toFixed(1)}m · از طبقه بالا می‌توانید رویش کف بکشید)`
+              : `🏠 Roof slab added (${(placed.w / ppm).toFixed(1)} × ${(placed.h / ppm).toFixed(1)}m)`
+            : locale === 'fa'
+              ? `${kind === 'free_stage' ? '🎭 سن آزاد' : '🪨 نیم‌سن سنگی'} اضافه شد (${(placed.w / ppm).toFixed(1)} × ${(placed.h / ppm).toFixed(1)}m · +${Math.round(stageH * 100)}cm · ${stCount} پله)`
+              : `${kind === 'free_stage' ? '🎭 Free stage' : '🪨 Stone dais'} added (${(placed.w / ppm).toFixed(1)} × ${(placed.h / ppm).toFixed(1)}m · +${Math.round(stageH * 100)}cm)`,
       );
       return;
     }
@@ -5992,6 +6106,17 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 depthM: Number((selFurn.h / ppm).toFixed(2)),
               }
             : null;
+        const selectedBalconyInfo =
+          selFurn && selFurn.kind === 'brick_balcony'
+            ? {
+                heightM: Number(getBalconyParapetHeightM(selFurn).toFixed(2)),
+                widthM: Number((selFurn.w / ppm).toFixed(2)),
+                depthM: Number((selFurn.h / ppm).toFixed(2)),
+                openSide: getBalconyOpenSide(selFurn.rotation),
+                color: selFurn.color || '#A84E3A',
+                floorColor: selFurn.accent || '#6E747A',
+              }
+            : null;
         const selectedPillarInfo =
           selFurn && selFurn.kind === 'pillar'
             ? (() => {
@@ -6064,6 +6189,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             selectedStepStairsInfo={selectedStepStairsInfo}
             selectedStageInfo={selectedStageInfo}
             selectedPillarInfo={selectedPillarInfo}
+            selectedBalconyInfo={selectedBalconyInfo}
             schoolWallHeightM={schoolWallHeightM}
             buildingFloorCount={buildingFloorCount}
             buildingCurrentElevM={buildingCurrentElevM}
@@ -6186,6 +6312,54 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                   ...prev,
                   stepStairsHeightM: Number(patch.heightM!.toFixed(2)),
                 }));
+              }
+            }}
+            onUpdateSelectedBalcony={(patch) => {
+              if (selectedTarget?.kind !== 'furniture') return;
+              const targetId = selectedTarget.id;
+              mutateMap((draft) => {
+                const it = draft.furniture.find((f) => f.id === targetId);
+                if (!it || it.kind !== 'brick_balcony') return;
+                if (typeof patch.heightM === 'number' && Number.isFinite(patch.heightM)) {
+                  it.heightM = Number(Math.max(0.35, Math.min(2.2, patch.heightM)).toFixed(2));
+                }
+                if (typeof patch.widthM === 'number' && Number.isFinite(patch.widthM)) {
+                  const curCx = it.x + it.w / 2;
+                  const nextW = Math.max(40, Math.min(2400, Math.round(patch.widthM * ppm)));
+                  it.w = nextW;
+                  it.x = Math.round(curCx - nextW / 2);
+                }
+                if (typeof patch.depthM === 'number' && Number.isFinite(patch.depthM)) {
+                  const curCy = it.y + it.h / 2;
+                  const nextH = Math.max(40, Math.min(2400, Math.round(patch.depthM * ppm)));
+                  it.h = nextH;
+                  it.y = Math.round(curCy - nextH / 2);
+                }
+                if (patch.openSide) {
+                  it.rotation =
+                    patch.openSide === 'east'
+                      ? Math.PI / 2
+                      : patch.openSide === 'south'
+                        ? Math.PI
+                        : patch.openSide === 'west'
+                          ? (3 * Math.PI) / 2
+                          : 0;
+                }
+                if (typeof patch.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(patch.color)) {
+                  it.color = patch.color;
+                }
+                if (typeof patch.floorColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(patch.floorColor)) {
+                  it.accent = patch.floorColor;
+                }
+              });
+              if (typeof patch.heightM === 'number' && Number.isFinite(patch.heightM)) {
+                setBuilderCfg((prev) => ({
+                  ...prev,
+                  balconyHeightM: Number(Math.max(0.35, Math.min(2.2, patch.heightM!)).toFixed(2)),
+                }));
+              }
+              if (typeof patch.floorColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(patch.floorColor)) {
+                setBuilderCfg((prev) => ({ ...prev, balconyFloorColor: patch.floorColor! }));
               }
             }}
             onUpdateSelectedPillar={(patch) => {

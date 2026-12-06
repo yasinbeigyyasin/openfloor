@@ -9,7 +9,7 @@ import type {
   SeatPoint,
   WallSegment,
 } from '../maps/types';
-import { AVATAR_RADIUS, type AcousticLink } from './geometry';
+import { AVATAR_RADIUS, getBalconyOpenSide, type AcousticLink } from './geometry';
 import type { Waypoint } from './pathfinding';
 import { computeWallCornerJoins, type WallEndJoin } from './builderCatalog';
 
@@ -1696,6 +1696,98 @@ function drawFurniture(ctx: CanvasRenderingContext2D, item: FurnitureItem) {
       ctx.beginPath();
       ctx.arc(0, 0, r * 0.34, 0, Math.PI * 2);
       ctx.fill();
+      break;
+    }
+
+    case 'brick_balcony': {
+      // Axis-aligned cantilevered brick balcony with uniform semi-dark cement tile deck & 3-sided brick parapet!
+      const bx = item.x;
+      const by = item.y;
+      const bw = item.w;
+      const bh = item.h;
+      const openSide = getBalconyOpenSide(item.rotation);
+      const brickCol =
+        item.color && /^#[0-9a-fA-F]{6}$/.test(item.color) ? item.color : '#A84E3A';
+      const deckCol =
+        item.accent && /^#[0-9a-fA-F]{6}$/.test(item.accent) ? item.accent : '#6E747A';
+      const pW = Math.max(6, Math.min(11, Math.min(bw, bh) * 0.14));
+
+      // Subtle cantilever drop shadow
+      ctx.shadowColor = 'rgba(15, 23, 42, 0.28)';
+      ctx.shadowBlur = 14;
+      ctx.shadowOffsetY = 5;
+      ctx.fillStyle = deckCol;
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.shadowColor = 'transparent';
+
+      // Uniform tile grid on balcony deck
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(bx, by, bw, bh);
+      ctx.clip();
+      const step = 22;
+      ctx.strokeStyle = 'rgba(22, 26, 30, 0.34)';
+      ctx.lineWidth = 1;
+      for (let gx = bx + step; gx < bx + bw; gx += step) {
+        ctx.beginPath();
+        ctx.moveTo(gx, by);
+        ctx.lineTo(gx, by + bh);
+        ctx.stroke();
+      }
+      for (let gy = by + step; gy < by + bh; gy += step) {
+        ctx.beginPath();
+        ctx.moveTo(bx, gy);
+        ctx.lineTo(bx + bw, gy);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Three-sided brick parapet walls with stone coping border
+      const drawBar = (rx: number, ry: number, rw: number, rh: number) => {
+        ctx.fillStyle = brickCol;
+        ctx.fillRect(rx, ry, rw, rh);
+        ctx.strokeStyle = '#6B3426';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(rx, ry, rw, rh);
+        ctx.strokeStyle = 'rgba(232, 222, 208, 0.6)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([8, 3]);
+        ctx.beginPath();
+        if (rw >= rh) {
+          ctx.moveTo(rx + 2, ry + rh / 2);
+          ctx.lineTo(rx + rw - 2, ry + rh / 2);
+        } else {
+          ctx.moveTo(rx + rw / 2, ry + 2);
+          ctx.lineTo(rx + rw / 2, ry + rh - 2);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+      };
+      if (openSide !== 'north') drawBar(bx, by, bw, pW);
+      if (openSide !== 'south') drawBar(bx, by + bh - pW, bw, pW);
+      if (openSide !== 'west') drawBar(bx, by, pW, bh);
+      if (openSide !== 'east') drawBar(bx + bw - pW, by, pW, bh);
+
+      // Dashed emerald threshold indicator on the open entry side
+      ctx.strokeStyle = 'rgba(16, 185, 129, 0.82)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      if (openSide === 'north') {
+        ctx.moveTo(bx + pW, by + 1.5);
+        ctx.lineTo(bx + bw - pW, by + 1.5);
+      } else if (openSide === 'south') {
+        ctx.moveTo(bx + pW, by + bh - 1.5);
+        ctx.lineTo(bx + bw - pW, by + bh - 1.5);
+      } else if (openSide === 'west') {
+        ctx.moveTo(bx + 1.5, by + pW);
+        ctx.lineTo(bx + 1.5, by + bh - pW);
+      } else {
+        ctx.moveTo(bx + bw - 1.5, by + pW);
+        ctx.lineTo(bx + bw - 1.5, by + bh - pW);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
       break;
     }
 
