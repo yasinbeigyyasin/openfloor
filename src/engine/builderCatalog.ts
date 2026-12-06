@@ -57,9 +57,9 @@ export interface FurniturePreset {
 
 export const FURNITURE_CATALOG: FurniturePreset[] = [
   // Architecture: Doors (Wood, Painted Single, Heavy Iron), Windows, Steep Stone Stairs, Platforms, Pillars, Railings
-  { kind: 'doorway', nameFa: 'درِ باز کلاس (چوبی)', nameEn: 'Open Class Door (Wood)', category: 'arch', w: 104, h: 20, solid: false, defaultColor: '#8A6340', icon: '🚪', autoCutWall: 'door' },
-  { kind: 'single_door', nameFa: 'تک‌درِ رنگی مدرن', nameEn: 'Single Painted Door', category: 'arch', w: 92, h: 20, solid: false, defaultColor: '#EFECE6', defaultAccent: '#46423D', icon: '🚪', autoCutWall: 'door' },
-  { kind: 'iron_door', nameFa: 'تک‌درِ آهنی سنگین', nameEn: 'Single Iron Door', category: 'arch', w: 96, h: 22, solid: false, defaultColor: '#3B424A', defaultAccent: '#9FB6C3', icon: '🛡️', autoCutWall: 'door' },
+  { kind: 'doorway', nameFa: 'درِ باز کلاس (چوبی)', nameEn: 'Open Class Door (Wood)', category: 'arch', w: 76, h: 20, solid: false, defaultColor: '#8A6340', icon: '🚪', autoCutWall: 'door' },
+  { kind: 'single_door', nameFa: 'تک‌درِ رنگی مدرن', nameEn: 'Single Painted Door', category: 'arch', w: 66, h: 20, solid: false, defaultColor: '#EFECE6', defaultAccent: '#46423D', icon: '🚪', autoCutWall: 'door' },
+  { kind: 'iron_door', nameFa: 'تک‌درِ آهنی سنگین', nameEn: 'Single Iron Door', category: 'arch', w: 70, h: 22, solid: false, defaultColor: '#3B424A', defaultAccent: '#9FB6C3', icon: '🛡️', autoCutWall: 'door' },
   { kind: 'iron_double_door', nameFa: 'درِ آهنی دولنگه ورودی', nameEn: 'Double Iron Gate Door', category: 'arch', w: 168, h: 24, solid: false, defaultColor: '#2E5A88', defaultAccent: '#1E242B', icon: '🔩', autoCutWall: 'door' },
   { kind: 'double_door', nameFa: 'درِ دوتکه چوبی ورودی', nameEn: 'Double Wood Entrance', category: 'arch', w: 156, h: 22, solid: false, defaultColor: '#7A5434', defaultAccent: '#B8D4DF', icon: '🏛️', autoCutWall: 'door' },
   { kind: 'window_frame', nameFa: 'پنجره قاب‌دار (برش دیوار)', nameEn: 'Framed Window (Auto-Cut)', category: 'arch', w: 168, h: 16, solid: false, defaultColor: '#F3EFE7', defaultAccent: '#8BBAC7', icon: '🪟', autoCutWall: 'window' },
@@ -78,6 +78,7 @@ export const FURNITURE_CATALOG: FurniturePreset[] = [
   // School & Classroom (incl. 5 Teacher Desk styles & sizes!)
   { kind: 'school_desk', nameFa: 'نیمکت دونفره + ۲ صندلی', nameEn: 'Double Desk + 2 Seats', category: 'school', w: 128, h: 48, solid: true, defaultColor: '#D8B68A', defaultAccent: '#5C646D', icon: '🏫', autoSeats: 2 },
   { kind: 'single_desk', nameFa: 'میز تک‌نفره + صندلی', nameEn: 'Single Desk + Seat', category: 'school', w: 68, h: 46, solid: true, defaultColor: '#D8B68A', defaultAccent: '#5C646D', icon: '📝', autoSeats: 1 },
+  { kind: 'tablet_chair', nameFa: 'صندلی دسته‌دار دانشجویی', nameEn: 'Student Tablet-Arm Chair', category: 'school', w: 36, h: 38, solid: false, defaultColor: '#1648A0', defaultAccent: '#BE7F4C', icon: '🪑', autoSeats: 1 },
   { kind: 'teacher_desk_sm', nameFa: 'میز معلم کوچک (جمع‌وجور)', nameEn: "Teacher Desk · Small", category: 'school', w: 108, h: 52, solid: true, defaultColor: '#C49A6C', defaultAccent: '#3E464E', icon: '📘', autoSeats: 1 },
   { kind: 'stone_dais', nameFa: 'نیم‌سن سنگی معلم (یک‌پله)', nameEn: 'Low Stone Teacher Dais (1-Step)', category: 'school', w: 224, h: 112, solid: false, defaultColor: '#C9C3B8', defaultAccent: '#5C574F', icon: '🪨' },
   { kind: 'teacher_desk', nameFa: 'میز معلم متوسط + کره', nameEn: "Teacher Desk · Medium", category: 'school', w: 148, h: 60, solid: true, defaultColor: '#9C714A', defaultAccent: '#3B6E8C', icon: '🌍', autoSeats: 1 },
@@ -102,10 +103,10 @@ export const FURNITURE_CATALOG: FurniturePreset[] = [
   { kind: 'counter', nameFa: 'کانتر کافه / بار', nameEn: 'Espresso Counter', category: 'tables', w: 72, h: 196, solid: true, defaultColor: '#7D5A44', defaultAccent: '#EFE6D9', icon: '☕' },
   { kind: 'podium', nameFa: 'تریبون ارائه', nameEn: 'Stage Podium', category: 'tables', w: 36, h: 52, solid: true, defaultColor: '#5E422E', defaultAccent: '#E8D5BC', icon: '🎙️' },
 
-  // Seating
-  { kind: 'single_chair', nameFa: 'صندلی تک‌نفره کلاسی', nameEn: 'Single Class Chair', category: 'seating', w: 44, h: 44, solid: false, defaultColor: '#A97F56', defaultAccent: '#383E45', icon: '🪑', autoSeats: 1 },
-  { kind: 'armchair', nameFa: 'صندلی تک‌نفره معلم / اداری', nameEn: 'Single Executive Chair', category: 'seating', w: 52, h: 52, solid: false, defaultColor: '#3B424A', defaultAccent: '#252A30', icon: '💺', autoSeats: 1 },
-  { kind: 'tufted_chair', nameFa: 'صندلی چرم لمسه پایه استیل', nameEn: 'Tufted Chrome Visitor Chair', category: 'seating', w: 54, h: 56, solid: false, defaultColor: '#1E2023', defaultAccent: '#DCE2E8', icon: '🪑', autoSeats: 1 },
+  // Seating (compact realistic classroom & visitor proportions)
+  { kind: 'single_chair', nameFa: 'صندلی تک‌نفره کلاسی', nameEn: 'Single Class Chair', category: 'seating', w: 34, h: 34, solid: false, defaultColor: '#A97F56', defaultAccent: '#383E45', icon: '🪑', autoSeats: 1 },
+  { kind: 'armchair', nameFa: 'صندلی تک‌نفره معلم / اداری', nameEn: 'Single Executive Chair', category: 'seating', w: 40, h: 40, solid: false, defaultColor: '#3B424A', defaultAccent: '#252A30', icon: '💺', autoSeats: 1 },
+  { kind: 'tufted_chair', nameFa: 'صندلی چرم لمسه پایه استیل', nameEn: 'Tufted Chrome Visitor Chair', category: 'seating', w: 40, h: 42, solid: false, defaultColor: '#1E2023', defaultAccent: '#DCE2E8', icon: '🪑', autoSeats: 1 },
 
   // Pantry & Kitchenette (آبدارخانه)
   { kind: 'kitchen_counter', nameFa: 'کابینت و کانتر آبدارخانه', nameEn: 'Pantry Counter & Cabinet', category: 'pantry', w: 128, h: 54, solid: true, defaultColor: '#ECE7DE', defaultAccent: '#524B44', icon: '🗄️' },
@@ -345,6 +346,9 @@ export function buildAutoSeatsForFurniture(
   }
   if (item.kind === 'tufted_chair') {
     return [place(0, 0, Math.PI / 2, 'office', item.color ?? '#1E2023')];
+  }
+  if (item.kind === 'tablet_chair') {
+    return [place(0, 0, Math.PI / 2, 'wood', item.accent ?? '#BE7F4C')];
   }
   if (item.kind === 'dining_table') {
     const sx = item.w / 2 + 24;

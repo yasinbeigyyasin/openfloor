@@ -220,7 +220,9 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                     ? t.builder.hintFloor
                     : t.builder.hintErase;
 
-  const filteredFurniture = FURNITURE_CATALOG.filter((it) => it.category === furnCat);
+  const filteredFurniture = FURNITURE_CATALOG.filter(
+    (it) => it.category === furnCat || (furnCat === 'seating' && it.kind === 'tablet_chair'),
+  );
   const rotDeg = Math.round((((config.rotationRad * 180) / Math.PI) % 360 + 360) % 360);
 
   return (

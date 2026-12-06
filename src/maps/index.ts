@@ -206,7 +206,7 @@ const VALID_FURNITURE = new Set<FurnitureKind>([
   'podium', 'umbrella_table', 'bench', 'planter', 'lamp',
   'school_desk', 'single_desk',
   'teacher_desk', 'teacher_desk_sm', 'teacher_desk_lg', 'teacher_desk_l', 'teacher_desk_lectern',
-  'single_chair', 'armchair', 'tufted_chair',
+  'single_chair', 'armchair', 'tufted_chair', 'tablet_chair',
   'chalkboard', 'locker',
   'noticeboard', 'lab_table', 'water_cooler', 'trash_bin',
   'doorway', 'single_door', 'double_door', 'iron_door', 'iron_double_door',

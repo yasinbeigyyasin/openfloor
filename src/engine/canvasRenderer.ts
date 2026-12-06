@@ -1381,6 +1381,44 @@ function drawFurniture(ctx: CanvasRenderingContext2D, item: FurnitureItem) {
       break;
     }
 
+    case 'tablet_chair': {
+      // Compact student tablet-arm chair (wood seat/backrest + blue tubular steel frame + right-hand paddle tablet)
+      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+      ctx.rotate(item.rotation ?? 0);
+      const sw = item.w * 0.62;
+      const sh = item.h * 0.58;
+      const frameHex = item.color ?? '#1648A0';
+      const woodHex = item.accent ?? '#BE7F4C';
+      // Wooden seat
+      ctx.fillStyle = woodHex;
+      roundRectPath(ctx, -sw / 2, -sh / 2, sw, sh, 5);
+      ctx.fill();
+      ctx.strokeStyle = frameHex;
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      // Curved wooden backrest along -Y edge
+      ctx.fillStyle = woodHex;
+      roundRectPath(ctx, -sw / 2, -sh / 2 - 5, sw, 6, 3);
+      ctx.fill();
+      ctx.strokeStyle = frameHex;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      // Right-hand (sitter's right = -X facing +Y) curved paddle writing tablet
+      ctx.fillStyle = woodHex;
+      ctx.strokeStyle = frameHex;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(-sw / 2 - 5, -sh * 0.42);
+      ctx.lineTo(-sw / 2 - 6, sh * 0.65);
+      ctx.quadraticCurveTo(-sw / 2 - 5, sh * 0.96, 2, sh * 0.88);
+      ctx.quadraticCurveTo(sw * 0.14, sh * 0.82, sw * 0.1, sh * 0.56);
+      ctx.quadraticCurveTo(-sw * 0.34, sh * 0.36, -sw / 2, -sh * 0.42);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      break;
+    }
+
     case 'rooftop_deck': {
       ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
       ctx.rotate(item.rotation ?? 0);

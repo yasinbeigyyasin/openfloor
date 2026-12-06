@@ -119,6 +119,7 @@ export type FurnitureKind =
   | 'single_chair'
   | 'armchair'
   | 'tufted_chair'
+  | 'tablet_chair'
   | 'chalkboard'
   | 'locker'
   | 'noticeboard'

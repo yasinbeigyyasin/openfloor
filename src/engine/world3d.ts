@@ -1646,7 +1646,10 @@ export class World3DEngine {
       const seatLvl: StoryLevel = seat.level === 2 ? 2 : seat.level === 1 ? 1 : 0;
       const coveredByFurnChair = map.furniture.some(
         (f) =>
-          (f.kind === 'single_chair' || f.kind === 'armchair' || f.kind === 'tufted_chair') &&
+          (f.kind === 'single_chair' ||
+            f.kind === 'armchair' ||
+            f.kind === 'tufted_chair' ||
+            f.kind === 'tablet_chair') &&
           (f.level === 2 ? 2 : f.level === 1 ? 1 : 0) === seatLvl &&
           Math.hypot(f.x + f.w / 2 - seat.x, f.y + f.h / 2 - seat.y) < 16,
       );
@@ -3933,9 +3936,9 @@ export class World3DEngine {
         const seatCol = item.color ?? '#A97F56';
         const seatMat = this.makeWoodMaterial(seatCol, ghost, 0.5);
         const steel = std(item.accent ?? '#383E45', 0.36, 0.72);
-        const seatY = 0.45;
-        const cw = Math.max(0.42, Math.min(0.62, w * 0.72));
-        const cd = Math.max(0.42, Math.min(0.6, h * 0.72));
+        const seatY = 0.43;
+        const cw = Math.max(0.38, Math.min(0.45, w * 0.56));
+        const cd = Math.max(0.37, Math.min(0.44, h * 0.56));
 
         const seatPan = new THREE.Mesh(new RoundedBoxGeometry(cw, 0.038, cd, 2, 0.014), seatMat);
         seatPan.position.set(0, seatY, 0);
@@ -3983,9 +3986,9 @@ export class World3DEngine {
         const rimCol = '#' + new THREE.Color(uphCol).lerp(new THREE.Color('#181A1E'), 0.28).getHexString();
         const darkMetal = std(item.accent ?? '#252A30', 0.3, 0.78);
         const chrome = std('#C8CFD6', 0.2, 0.88);
-        const seatY = 0.47;
-        const cw = Math.max(0.5, Math.min(0.72, w * 0.72));
-        const cd = Math.max(0.48, Math.min(0.68, h * 0.72));
+        const seatY = 0.44;
+        const cw = Math.max(0.44, Math.min(0.52, w * 0.56));
+        const cd = Math.max(0.42, Math.min(0.5, h * 0.56));
 
         // 5-star caster swivel base + pneumatic gas column
         const col = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.032, seatY - 0.09, 10), chrome);
@@ -4256,6 +4259,213 @@ export class World3DEngine {
           bar.position.set(0, seatH - seatT * 0.62, cz);
           group.add(bar);
         }
+        // Keep visitor chair compact & true-to-scale beside avatars & student desks (~0.49m wide × 0.86m tall)
+        const tuftRig = new THREE.Group();
+        while (group.children.length > 0) tuftRig.add(group.children[0]);
+        tuftRig.scale.set(0.76, 0.87, 0.78);
+        group.add(tuftRig);
+        break;
+      }
+
+      case 'tablet_chair': {
+        // Classic compact Iranian student tablet-arm chair (wood seat/backrest/paddle tablet + royal blue steel tube frame!)
+        const frameHex = item.color ?? '#1648A0';
+        const woodHex = item.accent ?? '#BE7F4C';
+        const frameMat = std(frameHex, 0.34, 0.44);
+        const woodMat = this.makeWoodMaterial(woodHex, ghost, 0.42);
+        const capMat = std('#181A1E', 0.88, 0.04);
+        const rivetMat = std('#D6DCE2', 0.2, 0.9);
+        const tubeR = 0.0108;
+
+        // Compact realistic adult-student chair dimensions (~0.40m wide × 0.78m tall)
+        const halfW = 0.195;
+        const seatY = 0.42;
+
+        // 1. Gently contoured laminated beech plywood seat (soft waterfall front + slight saddle dip)
+        const seatShape = new THREE.Shape();
+        seatShape.moveTo(-0.185, 0.165);
+        seatShape.quadraticCurveTo(0, 0.18, 0.185, 0.165);
+        seatShape.quadraticCurveTo(0.205, 0.16, 0.202, 0.0);
+        seatShape.quadraticCurveTo(0.198, -0.175, 0.145, -0.198);
+        seatShape.quadraticCurveTo(0, -0.228, -0.145, -0.198);
+        seatShape.quadraticCurveTo(-0.198, -0.175, -0.202, 0.0);
+        seatShape.quadraticCurveTo(-0.205, 0.16, -0.185, 0.165);
+        const seatGeo = new THREE.ExtrudeGeometry(seatShape, {
+          depth: 0.013,
+          bevelEnabled: true,
+          bevelThickness: 0.003,
+          bevelSize: 0.003,
+          bevelSegments: 2,
+          curveSegments: 14,
+        });
+        seatGeo.rotateX(-Math.PI / 2);
+        // Subtle ergonomic bucket curve along Z (dipped rear, gentle waterfall drop at front +Z)
+        const sPos = seatGeo.attributes.position;
+        for (let i = 0; i < sPos.count; i++) {
+          const pz = sPos.getZ(i);
+          const px = sPos.getX(i);
+          const sag = -0.014 * Math.max(0, 1 - (pz * 4.2) ** 2) + 0.022 * (px * px) * 14;
+          const drop = pz > 0.11 ? -0.095 * (pz - 0.11) : 0;
+          sPos.setY(i, sPos.getY(i) + sag + drop);
+        }
+        seatGeo.computeVertexNormals();
+        const seatMesh = new THREE.Mesh(seatGeo, woodMat);
+        seatMesh.position.set(0, seatY, 0.005);
+        seatMesh.castShadow = !ghost;
+        seatMesh.receiveShadow = !ghost;
+        group.add(seatMesh);
+
+        // 2. Curved laminated beech plywood backrest with gently arched top/bottom edges & 4 tiny rivets
+        const backPivot = new THREE.Group();
+        backPivot.position.set(0, 0.675, -0.246);
+        backPivot.rotation.x = -0.185;
+
+        const backW = 0.375;
+        const backH = 0.168;
+        const backGeo = new THREE.BoxGeometry(backW, backH, 0.014, 14, 4, 1);
+        const bPos = backGeo.attributes.position;
+        for (let i = 0; i < bPos.count; i++) {
+          const px = bPos.getX(i);
+          const py = bPos.getY(i);
+          const xn = px / (backW / 2);
+          // Concave wrap embracing the student's back (+Z toward front)
+          const curveZ = 0.036 * (xn * xn);
+          // Gently arched upper crown & softly tapered corners matching the photo
+          const crownY = py > 0 ? 0.014 * (1 - xn * xn) - 0.01 * Math.pow(Math.abs(xn), 4) : 0.006 * (1 - xn * xn);
+          bPos.setZ(i, bPos.getZ(i) + curveZ);
+          bPos.setY(i, py + crownY);
+        }
+        backGeo.computeVertexNormals();
+        const backMesh = new THREE.Mesh(backGeo, woodMat);
+        backMesh.castShadow = !ghost;
+        backMesh.receiveShadow = !ghost;
+        backPivot.add(backMesh);
+
+        // 4 subtle silver mounting rivets near left & right frame uprights
+        for (const rx of [-backW * 0.43, backW * 0.43]) {
+          for (const ry of [-0.042, 0.042]) {
+            const riv = new THREE.Mesh(new THREE.SphereGeometry(0.0042, 6, 6), rivetMat);
+            riv.position.set(rx, ry, 0.036);
+            backPivot.add(riv);
+          }
+        }
+        group.add(backPivot);
+
+        // 3. Continuous royal blue powder-coated steel tubular frame (front legs -> seat rails -> backrest uprights + rear legs!)
+        for (const side of [-1, 1] as const) {
+          const sx = side * halfW;
+          const mainRailCurve = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(sx, 0.01, 0.185),
+            new THREE.Vector3(sx, 0.34, 0.18),
+            new THREE.Vector3(sx, seatY - 0.012, 0.135),
+            new THREE.Vector3(sx, seatY - 0.012, -0.14),
+            new THREE.Vector3(sx, seatY + 0.035, -0.185),
+            new THREE.Vector3(sx, 0.768, -0.242),
+          ]);
+          const mainRail = new THREE.Mesh(
+            new THREE.TubeGeometry(mainRailCurve, 26, tubeR, 10, false),
+            frameMat,
+          );
+          mainRail.castShadow = !ghost;
+          group.add(mainRail);
+
+          // Slightly backward-splayed rear tubular leg welded at rear seat corner
+          const rearLegCurve = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(sx + side * 0.004, seatY - 0.008, -0.168),
+            new THREE.Vector3(sx + side * 0.004, 0.22, -0.205),
+            new THREE.Vector3(sx + side * 0.004, 0.01, -0.232),
+          ]);
+          const rearLeg = new THREE.Mesh(
+            new THREE.TubeGeometry(rearLegCurve, 10, tubeR * 0.96, 8, false),
+            frameMat,
+          );
+          rearLeg.castShadow = !ghost;
+          group.add(rearLeg);
+
+          // Small weld collar plug + top backrest cap + black plastic foot glides
+          const topCap = new THREE.Mesh(new THREE.CylinderGeometry(tubeR * 1.04, tubeR * 1.04, 0.012, 8), capMat);
+          topCap.rotation.x = -0.18;
+          topCap.position.set(sx, 0.77, -0.242);
+          const fFoot = new THREE.Mesh(new THREE.CylinderGeometry(tubeR * 1.15, tubeR * 1.2, 0.018, 8), capMat);
+          fFoot.position.set(sx, 0.009, 0.185);
+          const rFoot = new THREE.Mesh(new THREE.CylinderGeometry(tubeR * 1.12, tubeR * 1.18, 0.018, 8), capMat);
+          rFoot.position.set(sx + side * 0.004, 0.009, -0.232);
+          group.add(topCap, fFoot, rFoot);
+        }
+
+        // Dual under-seat steel crossbars
+        for (const cz of [0.1, -0.11]) {
+          const xBar = new THREE.Mesh(
+            new THREE.CylinderGeometry(tubeR * 0.78, tubeR * 0.78, halfW * 2, 8),
+            frameMat,
+          );
+          xBar.rotation.z = Math.PI / 2;
+          xBar.position.set(0, seatY - 0.015, cz);
+          group.add(xBar);
+        }
+
+        // 4. Right-hand curved wooden paddle writing tablet (`دسته تحریر` on sitter's right = -X facing +Z!)
+        const tabY = 0.635;
+        // Build in (x, -z) plane so rotateX(-PI/2) places extrusion upward (+Y) and front at +Z
+        const pad = new THREE.Shape();
+        pad.moveTo(-0.245, 0.155); // rear-outer near right backrest (z = -0.155)
+        pad.lineTo(-0.25, -0.05); // straight narrow outer armrest edge
+        pad.quadraticCurveTo(-0.268, -0.21, -0.225, -0.305); // bold rounded outer-front sweep
+        pad.quadraticCurveTo(-0.145, -0.372, -0.015, -0.352); // broad rounded front desk edge
+        pad.quadraticCurveTo(0.055, -0.338, 0.048, -0.255); // rounded inner tip (leaves open walk-in side!)
+        pad.quadraticCurveTo(0.038, -0.185, -0.06, -0.155); // concave inner return
+        pad.quadraticCurveTo(-0.155, -0.125, -0.162, -0.02); // graceful S-curve into armrest
+        pad.lineTo(-0.168, 0.148); // inner rear armrest edge
+        pad.quadraticCurveTo(-0.206, 0.172, -0.245, 0.155); // rounded rear tail
+
+        const padGeo = new THREE.ExtrudeGeometry(pad, {
+          depth: 0.014,
+          bevelEnabled: true,
+          bevelThickness: 0.003,
+          bevelSize: 0.003,
+          bevelSegments: 2,
+          curveSegments: 16,
+        });
+        padGeo.rotateX(-Math.PI / 2);
+        const padMesh = new THREE.Mesh(padGeo, woodMat);
+        padMesh.position.set(0, tabY, 0);
+        padMesh.castShadow = !ghost;
+        padMesh.receiveShadow = !ghost;
+        group.add(padMesh);
+
+        // Signature royal blue curved U-loop support tube bolted underneath the writing tablet (exact match to photo!)
+        const uLoopCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(-0.205, tabY - 0.011, -0.145),
+          new THREE.Vector3(-0.212, tabY - 0.011, 0.1),
+          new THREE.Vector3(-0.224, tabY - 0.011, 0.255),
+          new THREE.Vector3(-0.17, tabY - 0.011, 0.318),
+          new THREE.Vector3(-0.05, tabY - 0.011, 0.312),
+          new THREE.Vector3(0.008, tabY - 0.011, 0.265),
+        ]);
+        const uLoop = new THREE.Mesh(
+          new THREE.TubeGeometry(uLoopCurve, 24, tubeR * 0.88, 8, false),
+          frameMat,
+        );
+        uLoop.castShadow = !ghost;
+        group.add(uLoop);
+
+        // Vertical royal blue riser strut rising from front-right leg bend up to the writing tablet + gusset bracket
+        const riser = new THREE.Mesh(
+          new THREE.CylinderGeometry(tubeR * 0.92, tubeR * 0.96, tabY - seatY + 0.01, 8),
+          frameMat,
+        );
+        riser.position.set(-0.202, (tabY + seatY) / 2 - 0.005, 0.135);
+        riser.castShadow = !ghost;
+        const gusset = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.028, 0.042), frameMat);
+        gusset.position.set(-0.206, tabY - 0.022, 0.152);
+        // Rear horizontal steel mounting bracket attaching armrest rail to right backrest upright post
+        const rearBr = new THREE.Mesh(
+          new THREE.CylinderGeometry(tubeR * 0.72, tubeR * 0.72, 0.088, 8),
+          frameMat,
+        );
+        rearBr.rotation.x = Math.PI / 2;
+        rearBr.position.set(-0.202, tabY - 0.014, -0.185);
+        group.add(riser, gusset, rearBr);
         break;
       }
 
@@ -5506,10 +5716,10 @@ export class World3DEngine {
       }
 
       case 'doorway': {
-        const dw = Math.max(1.4, w);
-        const dh = 2.28;
+        const dw = Math.max(0.96, w);
+        const dh = 2.26;
         const wood = this.makeWoodMaterial(item.color ?? '#8A6340', ghost, 0.5);
-        const postT = 0.14;
+        const postT = 0.11;
         const postD = Math.max(0.52, h + 0.08);
         // Left & right jambs + top transom header (open walkthrough!)
         const postGeo = new RoundedBoxGeometry(postT, dh, postD, 2, 0.012);
@@ -5619,9 +5829,9 @@ export class World3DEngine {
       }
 
       case 'single_door': {
-        // Painted / modern single hinged door (honors any door color preset cleanly!)
-        const dw = Math.max(1.25, w);
-        const dh = 2.26;
+        // Painted / modern single hinged door (slim crisp proportion, honors any door color cleanly!)
+        const dw = Math.max(0.92, w);
+        const dh = 2.24;
         const leafHex = item.color ?? '#EFECE6';
         const frameHex =
           '#' + new THREE.Color(leafHex).lerp(new THREE.Color('#2D2A26'), 0.22).getHexString();
@@ -5631,7 +5841,7 @@ export class World3DEngine {
         const leafMat = std(leafHex, 0.38, 0.05);
         const panelMat = std(panelHex, 0.44, 0.04);
         const chrome = std('#D2D7DC', 0.18, 0.88);
-        const postT = 0.12;
+        const postT = 0.092;
         const postD = Math.max(0.52, h + 0.08);
 
         const lp = new THREE.Mesh(new RoundedBoxGeometry(postT, dh, postD, 2, 0.01), frameMat);
@@ -5695,9 +5905,9 @@ export class World3DEngine {
       }
 
       case 'iron_door': {
-        // Heavy welded single iron / steel school & security door (supports all custom steel colors!)
-        const dw = Math.max(1.3, w);
-        const dh = 2.3;
+        // Heavy welded single iron / steel school & security door (slim single proportion, supports all custom steel colors!)
+        const dw = Math.max(0.96, w);
+        const dh = 2.26;
         const steelHex = item.color ?? '#3B424A';
         const frameHex =
           '#' + new THREE.Color(steelHex).lerp(new THREE.Color('#14171A'), 0.34).getHexString();

@@ -2632,4 +2632,74 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(rt.furniture.find((f) => f.id === 'dais_f2')?.level).toBe(1);
     expect(rt.furniture.find((f) => f.id === 'dais_rf')?.level).toBe(2);
   });
+
+  it('provides compact student tablet-arm chair (tablet_chair), slimmed single chairs, and narrower yet walkable single doors', () => {
+    const tablet = FURNITURE_CATALOG.find((p) => p.kind === 'tablet_chair');
+    expect(tablet).toBeDefined();
+    expect(tablet!.category).toBe('school');
+    expect(tablet!.solid).toBe(false);
+    expect(tablet!.autoSeats).toBe(1);
+    expect(tablet!.w).toBeLessThanOrEqual(40);
+    expect(tablet!.h).toBeLessThanOrEqual(40);
+
+    // All standalone chairs stay compact & proportional
+    for (const ck of ['single_chair', 'armchair', 'tufted_chair', 'tablet_chair'] as const) {
+      const p = FURNITURE_CATALOG.find((it) => it.kind === ck)!;
+      expect(p.w).toBeLessThanOrEqual(42);
+      expect(p.h).toBeLessThanOrEqual(42);
+      const auto = buildAutoSeatsForFurniture({
+        id: `c_${ck}`,
+        kind: ck,
+        x: 200,
+        y: 200,
+        w: p.w,
+        h: p.h,
+        solid: false,
+      });
+      expect(auto.length).toBe(1);
+    }
+
+    // Single doors are noticeably slimmer while remaining smoothly walkable through a 20px brick wall
+    const singleDoor = FURNITURE_CATALOG.find((p) => p.kind === 'single_door')!;
+    const ironDoor = FURNITURE_CATALOG.find((p) => p.kind === 'iron_door')!;
+    const doorway = FURNITURE_CATALOG.find((p) => p.kind === 'doorway')!;
+    expect(singleDoor.w).toBeLessThan(72);
+    expect(ironDoor.w).toBeLessThan(75);
+    expect(doorway.w).toBeLessThan(82);
+
+    const wall = {
+      id: 'w_brick',
+      x1: 100,
+      y1: 300,
+      x2: 500,
+      y2: 300,
+      thickness: 20,
+      material: 'brick' as const,
+      occlusionHz: 280,
+      attenuation: 0.1,
+    };
+    const cut = splitWallsForDoorway([wall], {
+      id: 'd_slim',
+      kind: 'single_door',
+      x: 300 - singleDoor.w / 2,
+      y: 290,
+      w: singleDoor.w,
+      h: singleDoor.h,
+      solid: false,
+    });
+    expect(cut.didCut).toBe(true);
+    const m = cloneMap(studioMap);
+    m.walls = cut.walls;
+    m.furniture = [
+      cut.door,
+      { id: 'tc_1', kind: 'tablet_chair', x: 180, y: 180, w: tablet!.w, h: tablet!.h, color: '#1648A0', accent: '#BE7F4C', solid: false },
+    ];
+    // Avatar (default AVATAR_RADIUS = 20) walks cleanly right through the center of the slim single_door!
+    const pos = resolveCollisions(m, 300, 300);
+    expect(Math.hypot(pos.x - 300, pos.y - 300)).toBeLessThan(0.5);
+
+    // Round-trip tablet_chair in `.openfloor.json`
+    const rt = applyCustomMapPatch(parseMapFile(serializeMapFile(m))!.patch);
+    expect(rt.furniture.find((f) => f.id === 'tc_1')?.kind).toBe('tablet_chair');
+  });
 });
