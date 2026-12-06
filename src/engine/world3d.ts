@@ -28,6 +28,7 @@ import {
   computeWallCornerJoins,
   getRoomCornerPos,
   getWallPlasterVerticalBounds,
+  isDoorKind,
   isWallPlasterable,
   matchesEraseFilter,
   mergeRoomWalls,
@@ -1632,10 +1633,18 @@ export class World3DEngine {
     }
 
     // Chairs / Seats (elevate cleanly onto stage_wood, raised platform, or 2nd floor!)
+    // Skip duplicate seat mesh when a standalone single_chair / armchair furniture sits directly on top
     for (const seat of map.seats) {
       if (seat.style === 'lounge' || seat.style === 'cushion') continue;
-      const obj = this.buildSeatObject(seat);
       const seatLvl: 0 | 1 = seat.level === 1 ? 1 : 0;
+      const coveredByFurnChair = map.furniture.some(
+        (f) =>
+          (f.kind === 'single_chair' || f.kind === 'armchair') &&
+          (f.level === 1 ? 1 : 0) === seatLvl &&
+          Math.hypot(f.x + f.w / 2 - seat.x, f.y + f.h / 2 - seat.y) < 16,
+      );
+      if (coveredByFurnChair) continue;
+      const obj = this.buildSeatObject(seat);
       obj.position.y = getFloorElevation(map, seat.x, seat.y, undefined, seatLvl);
       this.tagPickable(obj, { kind: 'seat', id: seat.id }, -0.04);
       if (seatLvl === 1) this.upperFloorGroup.add(obj);
@@ -1672,8 +1681,7 @@ export class World3DEngine {
         obj.position.y = getFloorElevation(map, px, py, undefined, itemLvl);
       }
       const isWallMount =
-        item.kind === 'doorway' ||
-        item.kind === 'double_door' ||
+        isDoorKind(item.kind) ||
         item.kind === 'window_frame' ||
         item.kind === 'chalkboard' ||
         item.kind === 'noticeboard';
@@ -3526,6 +3534,475 @@ export class World3DEngine {
         break;
       }
 
+      case 'teacher_desk_sm': {
+        // Compact modern minimalist teacher desk (steel legs + right 3-drawer cabinet + notebooks & mug)
+        const baseHex = item.color ?? '#C49A6C';
+        const wood = this.makeWoodMaterial(baseHex, ghost, 0.46);
+        const steel = std(item.accent ?? '#3E464E', 0.36, 0.68);
+        const chrome = std('#CBD2D9', 0.22, 0.85);
+        const deskY = 0.75;
+        const top = new THREE.Mesh(new RoundedBoxGeometry(w, 0.056, h, 2, 0.012), wood);
+        top.position.set(0, deskY, 0);
+        top.castShadow = !ghost;
+        top.receiveShadow = !ghost;
+        group.add(top);
+
+        // Perforated-style front modesty panel facing students (+Z)
+        const mod = new THREE.Mesh(new THREE.BoxGeometry(w - 0.14, 0.42, 0.03), steel);
+        mod.position.set(0, deskY - 0.24, h / 2 - 0.06);
+        mod.castShadow = !ghost;
+        group.add(mod);
+
+        // Slim steel left frame legs
+        const lx = -w / 2 + 0.06;
+        for (const lz of [-h / 2 + 0.06, h / 2 - 0.06]) {
+          const leg = new THREE.Mesh(new THREE.BoxGeometry(0.048, deskY - 0.02, 0.048), steel);
+          leg.position.set(lx, (deskY - 0.02) / 2, lz);
+          leg.castShadow = !ghost;
+          group.add(leg);
+        }
+        const footBar = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.038, h - 0.08), steel);
+        footBar.position.set(lx, 0.02, 0);
+        group.add(footBar);
+
+        // Right single-pedestal 3-drawer unit
+        const pedW = Math.min(0.48, w * 0.3);
+        const pedH = deskY - 0.03;
+        const ped = new THREE.Mesh(new RoundedBoxGeometry(pedW, pedH, h * 0.86, 2, 0.01), wood);
+        ped.position.set(w / 2 - pedW / 2 - 0.03, pedH / 2, 0);
+        ped.castShadow = !ghost;
+        ped.receiveShadow = !ghost;
+        group.add(ped);
+        if (!ghost) {
+          for (let dr = 0; dr < 3; dr++) {
+            const dy = 0.16 + dr * 0.19;
+            const handle = new THREE.Mesh(new THREE.BoxGeometry(pedW * 0.36, 0.018, 0.026), chrome);
+            handle.position.set(w / 2 - pedW / 2 - 0.03, dy, -h * 0.43 - 0.012);
+            group.add(handle);
+          }
+          const sy = deskY + 0.028;
+          // Notebooks stack + pen holder + mug
+          const nbColors = ['#2E5A88', '#D97757', '#F4F0E6'];
+          nbColors.forEach((nc, idx) => {
+            const nb = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.022, 0.32), std(nc, 0.72));
+            nb.position.set(-w * 0.24 + idx * 0.01, sy + 0.011 + idx * 0.022, 0.03);
+            nb.rotation.y = (idx - 1) * 0.08;
+            group.add(nb);
+          });
+          const penCup = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.032, 0.09, 10), steel);
+          penCup.position.set(w * 0.28, sy + 0.045, h * 0.2);
+          const mug = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.034, 0.085, 12), std('#F5F2EB', 0.3));
+          mug.position.set(w * 0.14, sy + 0.042, -h * 0.14);
+          group.add(penCup, mug);
+        }
+        break;
+      }
+
+      case 'teacher_desk_lg': {
+        // Wide executive double-pedestal professor desk with leather blotter, laptop, brass lamp, globe & textbooks
+        const baseHex = item.color ?? '#7A5434';
+        const wood = this.makeWoodMaterial(baseHex, ghost, 0.42);
+        const darkHex = '#' + new THREE.Color(baseHex).lerp(new THREE.Color('#2B1E14'), 0.32).getHexString();
+        const darkWood = this.makeWoodMaterial(darkHex, ghost, 0.54);
+        const brass = std('#D4B06A', 0.22, 0.86);
+        const deskY = 0.77;
+        const topThick = 0.075;
+
+        const top = new THREE.Mesh(new RoundedBoxGeometry(w, topThick, h, 3, 0.018), wood);
+        top.position.set(0, deskY, 0);
+        top.castShadow = !ghost;
+        top.receiveShadow = !ghost;
+        group.add(top);
+
+        // Recessed front fluted modesty apron
+        const apronH = deskY - topThick * 0.5 - 0.06;
+        const apron = new THREE.Mesh(new THREE.BoxGeometry(w - 0.12, apronH, 0.06), darkWood);
+        apron.position.set(0, apronH / 2 + 0.06, h / 2 - 0.08);
+        apron.castShadow = !ghost;
+        group.add(apron);
+        if (!ghost) {
+          const slatCount = Math.max(8, Math.floor(w * 6));
+          for (let s = 0; s < slatCount; s++) {
+            const sx = -w * 0.42 + (s / (slatCount - 1)) * (w * 0.84);
+            const slat = new THREE.Mesh(new THREE.BoxGeometry(0.025, apronH - 0.08, 0.018), wood);
+            slat.position.set(sx, apronH / 2 + 0.06, h / 2 - 0.045);
+            group.add(slat);
+          }
+          const brassStrip = new THREE.Mesh(new THREE.BoxGeometry(w - 0.16, 0.016, 0.02), brass);
+          brassStrip.position.set(0, 0.1, h / 2 - 0.045);
+          group.add(brassStrip);
+        }
+
+        // Double locking pedestals
+        const pedW = Math.min(0.62, w * 0.22);
+        const pedH = deskY - topThick * 0.45;
+        for (const side of [-1, 1] as const) {
+          const px = side * (w / 2 - pedW / 2 - 0.04);
+          const ped = new THREE.Mesh(new RoundedBoxGeometry(pedW, pedH, h * 0.86, 2, 0.012), wood);
+          ped.position.set(px, pedH / 2, -0.02);
+          ped.castShadow = !ghost;
+          ped.receiveShadow = !ghost;
+          group.add(ped);
+          if (!ghost) {
+            for (let dr = 0; dr < 3; dr++) {
+              const dy = 0.16 + dr * 0.2;
+              const df = new THREE.Mesh(
+                new RoundedBoxGeometry(pedW * 0.86, 0.16, 0.02, 2, 0.005),
+                darkWood,
+              );
+              df.position.set(px, dy, -h * 0.45);
+              const pull = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.018, 0.028), brass);
+              pull.position.set(px, dy, -h * 0.45 - 0.016);
+              group.add(df, pull);
+            }
+          }
+        }
+
+        if (!ghost) {
+          const sy = deskY + topThick / 2;
+          // Leather blotter pad
+          const blotter = new THREE.Mesh(
+            new RoundedBoxGeometry(Math.min(1.0, w * 0.34), 0.008, h * 0.52, 2, 0.003),
+            std('#27292D', 0.62),
+          );
+          blotter.position.set(0, sy + 0.004, -h * 0.08);
+          group.add(blotter);
+
+          // Silver laptop
+          const alu = std('#C8CDD2', 0.24, 0.8);
+          const lapBase = new THREE.Mesh(new RoundedBoxGeometry(0.42, 0.016, 0.29, 2, 0.004), alu);
+          lapBase.position.set(-0.06, sy + 0.014, -h * 0.06);
+          const lapLid = new THREE.Mesh(new RoundedBoxGeometry(0.42, 0.27, 0.014, 2, 0.004), alu);
+          lapLid.position.set(-0.06, sy + 0.145, -h * 0.06 + 0.155);
+          lapLid.rotation.x = -0.24;
+          const scr = new THREE.Mesh(
+            new THREE.PlaneGeometry(0.38, 0.23),
+            new THREE.MeshStandardMaterial({
+              color: '#D8EAF6',
+              emissive: '#9BC4E2',
+              emissiveIntensity: mood === 'night' ? 0.8 : 0.32,
+              roughness: 0.14,
+            }),
+          );
+          scr.rotation.y = Math.PI;
+          scr.position.z = -0.008;
+          lapLid.add(scr);
+          group.add(lapBase, lapLid);
+
+          // Classic banker / architect brass desk lamp on left
+          const lampX = -w * 0.34;
+          const lampZ = h * 0.16;
+          const lBase = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.105, 0.028, 16), brass);
+          lBase.position.set(lampX, sy + 0.014, lampZ);
+          const lStem = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.016, 0.36, 10), brass);
+          lStem.position.set(lampX, sy + 0.19, lampZ);
+          const lShade = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.08, 0.13, 0.1, 16),
+            new THREE.MeshStandardMaterial({
+              color: '#2B5B44',
+              emissive: mood === 'night' ? '#3B7F5C' : '#000000',
+              emissiveIntensity: mood === 'night' ? 0.45 : 0,
+              roughness: 0.28,
+            }),
+          );
+          lShade.position.set(lampX + 0.04, sy + 0.38, lampZ - 0.03);
+          lShade.rotation.z = -0.25;
+          group.add(lBase, lStem, lShade);
+
+          // Miniature globe on right
+          const gx = w * 0.33;
+          const gz = h * 0.14;
+          const gStand = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.09, 0.03, 14), brass);
+          gStand.position.set(gx, sy + 0.015, gz);
+          const gRod = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.24, 8), brass);
+          gRod.position.set(gx, sy + 0.14, gz);
+          const gBall = new THREE.Mesh(
+            new THREE.SphereGeometry(0.14, 18, 14),
+            std(item.accent ?? '#2E5A88', 0.48),
+          );
+          gBall.position.set(gx, sy + 0.27, gz);
+          group.add(gStand, gRod, gBall);
+
+          // Hardcover textbooks stack
+          const books = ['#8B2E2E', '#264E3B', '#2E5A88', '#C48B3F'];
+          books.forEach((bc, bi) => {
+            const bk = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.032, 0.22), std(bc, 0.72));
+            bk.position.set(w * 0.21, sy + 0.016 + bi * 0.032, -h * 0.12);
+            bk.rotation.y = (bi % 2 === 0 ? 1 : -1) * 0.07;
+            group.add(bk);
+          });
+        }
+        break;
+      }
+
+      case 'teacher_desk_l': {
+        // Grand L-shaped principal / professor corner desk with perpendicular side return cabinet
+        const baseHex = item.color ?? '#6B4E34';
+        const wood = this.makeWoodMaterial(baseHex, ghost, 0.44);
+        const steel = std(item.accent ?? '#38414B', 0.38, 0.65);
+        const brass = std('#D4B06A', 0.24, 0.84);
+        const deskY = 0.76;
+        const mainD = Math.min(h * 0.48, 1.38);
+        const retW = Math.min(w * 0.34, 1.28);
+        const mainZ = h / 2 - mainD / 2;
+
+        // Primary front desktop span
+        const mainTop = new THREE.Mesh(new RoundedBoxGeometry(w, 0.068, mainD, 2, 0.015), wood);
+        mainTop.position.set(0, deskY, mainZ);
+        mainTop.castShadow = !ghost;
+        mainTop.receiveShadow = !ghost;
+        group.add(mainTop);
+
+        // Front modesty apron
+        const frontApron = new THREE.Mesh(new THREE.BoxGeometry(w - 0.1, deskY - 0.12, 0.05), steel);
+        frontApron.position.set(0, (deskY - 0.12) / 2 + 0.06, h / 2 - 0.06);
+        frontApron.castShadow = !ghost;
+        group.add(frontApron);
+
+        // Left structural leg frame
+        const leftPanel = new THREE.Mesh(new RoundedBoxGeometry(0.09, deskY - 0.03, mainD - 0.08, 2, 0.01), wood);
+        leftPanel.position.set(-w / 2 + 0.08, (deskY - 0.03) / 2, mainZ);
+        leftPanel.castShadow = !ghost;
+        group.add(leftPanel);
+
+        // Right perpendicular return wing + storage credenza
+        const retD = Math.max(0.4, h - mainD + 0.04);
+        const retX = w / 2 - retW / 2;
+        const retZ = -h / 2 + retD / 2;
+        const retTop = new THREE.Mesh(new RoundedBoxGeometry(retW, 0.062, retD, 2, 0.014), wood);
+        retTop.position.set(retX, deskY - 0.004, retZ);
+        retTop.castShadow = !ghost;
+        retTop.receiveShadow = !ghost;
+        const cred = new THREE.Mesh(
+          new RoundedBoxGeometry(retW - 0.06, deskY - 0.05, retD - 0.08, 2, 0.012),
+          steel,
+        );
+        cred.position.set(retX, (deskY - 0.05) / 2, retZ);
+        cred.castShadow = !ghost;
+        cred.receiveShadow = !ghost;
+        group.add(retTop, cred);
+
+        if (!ghost) {
+          const sy = deskY + 0.034;
+          // Drawer pulls on credenza facing teacher (-X)
+          for (let d = 0; d < 3; d++) {
+            const dz = retZ - retD * 0.28 + d * (retD * 0.28);
+            const pull = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.02, 0.14), brass);
+            pull.position.set(retX - retW / 2 + 0.02, deskY * 0.62, dz);
+            group.add(pull);
+          }
+          // Wide curved-style desktop monitor on main span
+          const mx = -w * 0.14;
+          const mz = mainZ + mainD * 0.12;
+          const mStand = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.018, 0.18), steel);
+          mStand.position.set(mx, sy + 0.009, mz);
+          const mNeck = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.24, 0.035), steel);
+          mNeck.position.set(mx, sy + 0.13, mz + 0.04);
+          const mBody = new THREE.Mesh(new RoundedBoxGeometry(0.76, 0.4, 0.026, 2, 0.006), std('#1F2328', 0.45));
+          mBody.position.set(mx, sy + 0.34, mz + 0.02);
+          const mScr = new THREE.Mesh(
+            new THREE.PlaneGeometry(0.71, 0.35),
+            new THREE.MeshStandardMaterial({
+              color: '#CFE4F5',
+              emissive: '#8DBBE0',
+              emissiveIntensity: mood === 'night' ? 0.85 : 0.32,
+              roughness: 0.15,
+            }),
+          );
+          mScr.rotation.y = Math.PI;
+          mScr.position.z = -0.015;
+          mBody.add(mScr);
+          const kb = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.014, 0.14), std('#2A2E34', 0.65));
+          kb.position.set(mx, sy + 0.007, mz - 0.26);
+          group.add(mStand, mNeck, mBody, kb);
+
+          // Ring binder files lined up on the return wing
+          const bCols = ['#2E5A88', '#8B2E2E', '#264E3B', '#C48B3F', '#48525C'];
+          bCols.forEach((bc, bi) => {
+            const b = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.3, 0.065), std(bc, 0.68));
+            b.position.set(retX + retW * 0.16, sy + 0.145, retZ - retD * 0.22 + bi * 0.075);
+            group.add(b);
+          });
+
+          // Warm ceramic coffee mug
+          const mug = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.036, 0.09, 12), std('#EFECE6', 0.3));
+          mug.position.set(w * 0.14, sy + 0.045, mainZ - mainD * 0.14);
+          group.add(mug);
+        }
+        break;
+      }
+
+      case 'teacher_desk_lectern': {
+        // Lecture / teaching desk with angled bookstand lectern, open pages, marker tray & lower book shelf
+        const baseHex = item.color ?? '#A97B50';
+        const wood = this.makeWoodMaterial(baseHex, ghost, 0.48);
+        const steel = std(item.accent ?? '#48525C', 0.38, 0.66);
+        const deskY = 0.84;
+
+        const top = new THREE.Mesh(new RoundedBoxGeometry(w, 0.058, h, 2, 0.012), wood);
+        top.position.set(0, deskY, 0);
+        top.castShadow = !ghost;
+        top.receiveShadow = !ghost;
+        const frontPanel = new THREE.Mesh(new THREE.BoxGeometry(w - 0.12, deskY - 0.08, 0.045), wood);
+        frontPanel.position.set(0, (deskY - 0.08) / 2 + 0.04, h / 2 - 0.06);
+        frontPanel.castShadow = !ghost;
+        const shelf = new THREE.Mesh(new THREE.BoxGeometry(w - 0.18, 0.036, h * 0.56), wood);
+        shelf.position.set(0, 0.32, h * 0.1);
+        group.add(top, frontPanel, shelf);
+
+        for (const side of [-1, 1] as const) {
+          const sideLeg = new THREE.Mesh(new RoundedBoxGeometry(0.06, deskY - 0.02, h - 0.08, 2, 0.01), steel);
+          sideLeg.position.set(side * (w / 2 - 0.06), (deskY - 0.02) / 2, 0);
+          sideLeg.castShadow = !ghost;
+          group.add(sideLeg);
+        }
+
+        // Raised angled oak book lectern riser on top
+        const lecW = Math.min(0.68, w * 0.42);
+        const lecD = Math.min(0.46, h * 0.62);
+        const lecBase = new THREE.Mesh(new THREE.BoxGeometry(lecW * 0.82, 0.22, 0.05), wood);
+        lecBase.position.set(0, deskY + 0.12, h * 0.12);
+        const lecSlope = new THREE.Mesh(new RoundedBoxGeometry(lecW, 0.03, lecD, 2, 0.006), wood);
+        lecSlope.position.set(0, deskY + 0.24, 0.02);
+        lecSlope.rotation.x = 0.36;
+        lecSlope.castShadow = !ghost;
+        const lip = new THREE.Mesh(new THREE.BoxGeometry(lecW, 0.032, 0.022), steel);
+        lip.position.set(0, deskY + 0.175, -lecD * 0.46 + 0.02);
+        lip.rotation.x = 0.36;
+        group.add(lecBase, lecSlope, lip);
+
+        if (!ghost) {
+          // Open textbook resting on the lectern slope
+          const pageMat = std('#FAF7F0', 0.85);
+          const pL = new THREE.Mesh(new THREE.BoxGeometry(0.21, 0.014, 0.28), pageMat);
+          pL.position.set(-0.11, 0.022, 0);
+          const pR = new THREE.Mesh(new THREE.BoxGeometry(0.21, 0.014, 0.28), pageMat);
+          pR.position.set(0.11, 0.022, 0);
+          lecSlope.add(pL, pR);
+
+          // Colored whiteboard markers lined up on right + water glass on left
+          const mCols = ['#1F2937', '#2563EB', '#DC2626', '#16A34A'];
+          mCols.forEach((mc, mi) => {
+            const mk = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.13, 8), std(mc, 0.4));
+            mk.rotation.z = Math.PI / 2;
+            mk.position.set(w * 0.32, deskY + 0.04, -0.09 + mi * 0.042);
+            group.add(mk);
+          });
+          const glass = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.035, 0.028, 0.1, 12),
+            new THREE.MeshPhysicalMaterial({ color: '#CBE6F0', transparent: true, opacity: 0.65, roughness: 0.08 }),
+          );
+          glass.position.set(-w * 0.33, deskY + 0.08, -0.02);
+          group.add(glass);
+        }
+        break;
+      }
+
+      case 'single_chair': {
+        // Standalone ergonomic classroom / student single chair (contoured seat & backrest + tubular steel frame)
+        const seatCol = item.color ?? '#A97F56';
+        const seatMat = this.makeWoodMaterial(seatCol, ghost, 0.5);
+        const steel = std(item.accent ?? '#383E45', 0.36, 0.72);
+        const seatY = 0.45;
+        const cw = Math.max(0.42, Math.min(0.62, w * 0.72));
+        const cd = Math.max(0.42, Math.min(0.6, h * 0.72));
+
+        const seatPan = new THREE.Mesh(new RoundedBoxGeometry(cw, 0.038, cd, 2, 0.014), seatMat);
+        seatPan.position.set(0, seatY, 0);
+        seatPan.castShadow = !ghost;
+        seatPan.receiveShadow = !ghost;
+        group.add(seatPan);
+
+        // Angled tubular 4 legs with rubber glides
+        for (const sx of [-1, 1] as const) {
+          for (const sz of [-1, 1] as const) {
+            const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.012, seatY + 0.01, 8), steel);
+            leg.position.set(sx * (cw * 0.42), seatY / 2, sz * (cd * 0.42));
+            leg.rotation.z = sx * -0.06;
+            leg.rotation.x = sz * 0.06;
+            leg.castShadow = !ghost;
+            group.add(leg);
+          }
+          // Backrest steel uprights rising at -Z
+          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.014, 0.42, 8), steel);
+          post.position.set(sx * (cw * 0.36), seatY + 0.2, -cd * 0.44);
+          post.rotation.x = -0.14;
+          post.castShadow = !ghost;
+          group.add(post);
+        }
+        // Cross stretcher bar under seat
+        const brace = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, cw * 0.8, 8), steel);
+        brace.rotation.z = Math.PI / 2;
+        brace.position.set(0, 0.18, 0);
+        group.add(brace);
+
+        // Curved ergonomic backrest
+        const back = new THREE.Mesh(new RoundedBoxGeometry(cw * 0.96, 0.24, 0.032, 2, 0.012), seatMat);
+        back.position.set(0, seatY + 0.32, -cd * 0.48);
+        back.rotation.x = -0.14;
+        back.castShadow = !ghost;
+        back.receiveShadow = !ghost;
+        group.add(back);
+        break;
+      }
+
+      case 'armchair': {
+        // Standalone executive single swivel teacher / office chair with padded seat, high backrest & armrests
+        const uphCol = item.color ?? '#3B424A';
+        const uph = std(uphCol, 0.72, 0.04);
+        const rimCol = '#' + new THREE.Color(uphCol).lerp(new THREE.Color('#181A1E'), 0.28).getHexString();
+        const darkMetal = std(item.accent ?? '#252A30', 0.3, 0.78);
+        const chrome = std('#C8CFD6', 0.2, 0.88);
+        const seatY = 0.47;
+        const cw = Math.max(0.5, Math.min(0.72, w * 0.72));
+        const cd = Math.max(0.48, Math.min(0.68, h * 0.72));
+
+        // 5-star caster swivel base + pneumatic gas column
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.032, seatY - 0.09, 10), chrome);
+        col.position.set(0, (seatY + 0.05) / 2, 0);
+        group.add(col);
+        for (let i = 0; i < 5; i++) {
+          const a = (i * Math.PI * 2) / 5;
+          const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.028, 0.3), darkMetal);
+          spoke.position.set(Math.sin(a) * 0.14, 0.075, Math.cos(a) * 0.14);
+          spoke.rotation.y = a;
+          const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.026, 8), darkMetal);
+          wheel.rotation.z = Math.PI / 2;
+          wheel.position.set(Math.sin(a) * 0.27, 0.032, Math.cos(a) * 0.27);
+          group.add(spoke, wheel);
+        }
+
+        // Thick cushioned seat + tall contoured bolster backrest
+        const seat = new THREE.Mesh(new RoundedBoxGeometry(cw, 0.085, cd, 3, 0.028), uph);
+        seat.position.set(0, seatY, 0);
+        seat.castShadow = !ghost;
+        seat.receiveShadow = !ghost;
+        const back = new THREE.Mesh(new RoundedBoxGeometry(cw * 0.92, 0.56, 0.078, 3, 0.026), uph);
+        back.position.set(0, seatY + 0.34, -cd * 0.43);
+        back.rotation.x = -0.14;
+        back.castShadow = !ghost;
+        back.receiveShadow = !ghost;
+        const headPad = new THREE.Mesh(
+          new RoundedBoxGeometry(cw * 0.62, 0.13, 0.055, 2, 0.02),
+          std(rimCol, 0.65),
+        );
+        headPad.position.set(0, seatY + 0.62, -cd * 0.48);
+        headPad.rotation.x = -0.06;
+        group.add(seat, back, headPad);
+
+        // Curved loop armrests on left & right
+        for (const sx of [-1, 1] as const) {
+          const ax = sx * (cw / 2 + 0.02);
+          const armPost = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.2, 0.045), darkMetal);
+          armPost.position.set(ax, seatY + 0.1, -0.04);
+          const armPad = new THREE.Mesh(new RoundedBoxGeometry(0.058, 0.032, cd * 0.68, 2, 0.012), darkMetal);
+          armPad.position.set(ax, seatY + 0.21, -0.02);
+          armPad.castShadow = !ghost;
+          group.add(armPost, armPad);
+        }
+        break;
+      }
+
       case 'teacher_desk': {
         const wood = this.makeWoodMaterial(item.color ?? '#9C714A', ghost, 0.44);
         const darkWood = this.makeWoodMaterial('#6B4A2E', ghost, 0.54);
@@ -4107,8 +4584,13 @@ export class World3DEngine {
           group.add(transomGlass, transomBar, lintel, cap);
         }
 
-        const leafMat = this.makeWoodMaterial('#AD7F54', ghost, 0.48);
-        const panelMat = this.makeWoodMaterial('#976B42', ghost, 0.56);
+        const baseDoorHex = item.color ?? '#8A6340';
+        const leafHex =
+          '#' + new THREE.Color(baseDoorHex).lerp(new THREE.Color('#FFFFFF'), 0.16).getHexString();
+        const panelHex =
+          '#' + new THREE.Color(baseDoorHex).lerp(new THREE.Color('#2B1D12'), 0.14).getHexString();
+        const leafMat = this.makeWoodMaterial(leafHex, ghost, 0.48);
+        const panelMat = this.makeWoodMaterial(panelHex, ghost, 0.56);
         const kickMat = std('#C8CDD2', 0.26, 0.82);
         const brassMat = std('#D9B46A', 0.2, 0.88);
         const isDouble = dw >= 2.25;
@@ -4170,11 +4652,311 @@ export class World3DEngine {
         break;
       }
 
+      case 'single_door': {
+        // Painted / modern single hinged door (honors any door color preset cleanly!)
+        const dw = Math.max(1.25, w);
+        const dh = 2.26;
+        const leafHex = item.color ?? '#EFECE6';
+        const frameHex =
+          '#' + new THREE.Color(leafHex).lerp(new THREE.Color('#2D2A26'), 0.22).getHexString();
+        const panelHex =
+          '#' + new THREE.Color(leafHex).lerp(new THREE.Color('#2D2A26'), 0.1).getHexString();
+        const frameMat = std(frameHex, 0.46, 0.06);
+        const leafMat = std(leafHex, 0.38, 0.05);
+        const panelMat = std(panelHex, 0.44, 0.04);
+        const chrome = std('#D2D7DC', 0.18, 0.88);
+        const postT = 0.12;
+        const postD = 0.38;
+
+        const lp = new THREE.Mesh(new RoundedBoxGeometry(postT, dh, postD, 2, 0.01), frameMat);
+        lp.position.set(-dw / 2 + postT / 2, dh / 2, 0);
+        const rp = new THREE.Mesh(new RoundedBoxGeometry(postT, dh, postD, 2, 0.01), frameMat);
+        rp.position.set(dw / 2 - postT / 2, dh / 2, 0);
+        const header = new THREE.Mesh(new RoundedBoxGeometry(dw + 0.1, 0.13, postD + 0.04, 2, 0.01), frameMat);
+        header.position.set(0, dh + 0.03, 0);
+        const sill = new THREE.Mesh(new THREE.BoxGeometry(dw - postT, 0.018, postD * 0.72), chrome);
+        sill.position.set(0, 0.009, 0);
+        lp.castShadow = !ghost;
+        rp.castShadow = !ghost;
+        group.add(lp, rp, header, sill);
+
+        // Single shaker-panel leaf swung gently open so avatars walk through effortlessly
+        const leafW = Math.max(0.76, dw - postT * 1.9);
+        const leafH = dh - 0.05;
+        const pivot = new THREE.Group();
+        pivot.position.set(-dw / 2 + postT * 0.92, 0, 0);
+        pivot.rotation.y = 1.05;
+
+        const slab = new THREE.Mesh(new RoundedBoxGeometry(leafW, leafH, 0.052, 2, 0.008), leafMat);
+        slab.position.set(leafW / 2, leafH / 2 + 0.01, 0);
+        slab.castShadow = !ghost;
+        slab.receiveShadow = !ghost;
+        pivot.add(slab);
+
+        if (!ghost) {
+          // 3 horizontal architectural recessed shaker panels
+          for (const [py, ph] of [
+            [0.44, 0.56],
+            [1.16, 0.52],
+            [1.82, 0.44],
+          ]) {
+            const p = new THREE.Mesh(new THREE.BoxGeometry(leafW * 0.72, ph, 0.06), panelMat);
+            p.position.set(leafW / 2, py, 0);
+            pivot.add(p);
+          }
+          // 3 metallic barrel hinges
+          for (const hy of [0.34, leafH * 0.5, leafH - 0.28]) {
+            const hinge = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.09, 8), chrome);
+            hinge.position.set(0.008, hy, 0.028);
+            pivot.add(hinge);
+          }
+          // Satin chrome lever handle on both sides
+          const hx = leafW - 0.1;
+          const esc = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.16, 0.062), chrome);
+          esc.position.set(hx, 1.0, 0);
+          pivot.add(esc);
+          for (const s of [-1, 1]) {
+            const lever = new THREE.Mesh(new RoundedBoxGeometry(0.115, 0.02, 0.02, 2, 0.005), chrome);
+            lever.position.set(hx - 0.046, 1.0, s * 0.058);
+            const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.046, 8), chrome);
+            neck.rotation.x = Math.PI / 2;
+            neck.position.set(hx, 1.0, s * 0.038);
+            pivot.add(lever, neck);
+          }
+        }
+        group.add(pivot);
+        break;
+      }
+
+      case 'iron_door': {
+        // Heavy welded single iron / steel school & security door (supports all custom steel colors!)
+        const dw = Math.max(1.3, w);
+        const dh = 2.3;
+        const steelHex = item.color ?? '#3B424A';
+        const frameHex =
+          '#' + new THREE.Color(steelHex).lerp(new THREE.Color('#14171A'), 0.34).getHexString();
+        const ribHex =
+          '#' + new THREE.Color(steelHex).lerp(new THREE.Color('#14171A'), 0.18).getHexString();
+        const frameMat = std(frameHex, 0.36, 0.72);
+        const leafMat = std(steelHex, 0.34, 0.64);
+        const ribMat = std(ribHex, 0.38, 0.7);
+        const chrome = std('#D6DCE2', 0.2, 0.9);
+        const glassMat = new THREE.MeshPhysicalMaterial({
+          color: item.accent ?? '#9FB6C3',
+          transparent: true,
+          opacity: ghost ? 0.25 : 0.48,
+          roughness: 0.18,
+          metalness: 0.1,
+        });
+        const postT = 0.13;
+        const postD = 0.42;
+
+        // Heavy boxed iron jambs + bolted steel header
+        const lp = new THREE.Mesh(new THREE.BoxGeometry(postT, dh, postD), frameMat);
+        lp.position.set(-dw / 2 + postT / 2, dh / 2, 0);
+        const rp = new THREE.Mesh(new THREE.BoxGeometry(postT, dh, postD), frameMat);
+        rp.position.set(dw / 2 - postT / 2, dh / 2, 0);
+        const header = new THREE.Mesh(new THREE.BoxGeometry(dw + 0.12, 0.16, postD + 0.06), frameMat);
+        header.position.set(0, dh + 0.05, 0);
+        const threshold = new THREE.Mesh(new THREE.BoxGeometry(dw, 0.025, postD * 0.9), frameMat);
+        threshold.position.set(0, 0.012, 0);
+        lp.castShadow = !ghost;
+        rp.castShadow = !ghost;
+        header.castShadow = !ghost;
+        group.add(lp, rp, header, threshold);
+
+        // Reinforced welded steel door leaf (swung open for smooth avatar movement)
+        const leafW = Math.max(0.78, dw - postT * 1.9);
+        const leafH = dh - 0.05;
+        const pivot = new THREE.Group();
+        pivot.position.set(-dw / 2 + postT * 0.92, 0.02, 0);
+        pivot.rotation.y = 1.08;
+
+        const lowerH = leafH * 0.56;
+        const lowerSheet = new THREE.Mesh(new RoundedBoxGeometry(leafW, lowerH, 0.064, 2, 0.006), leafMat);
+        lowerSheet.position.set(leafW / 2, lowerH / 2, 0);
+        lowerSheet.castShadow = !ghost;
+        lowerSheet.receiveShadow = !ghost;
+        pivot.add(lowerSheet);
+
+        // Upper steel stile frame surrounding wired security glass lite with iron bars
+        const upperH = leafH - lowerH;
+        const topRail = new THREE.Mesh(new THREE.BoxGeometry(leafW, 0.18, 0.064), leafMat);
+        topRail.position.set(leafW / 2, leafH - 0.09, 0);
+        const sideW = Math.max(0.14, leafW * 0.19);
+        const lStile = new THREE.Mesh(new THREE.BoxGeometry(sideW, upperH, 0.064), leafMat);
+        lStile.position.set(sideW / 2, lowerH + upperH / 2, 0);
+        const rStile = new THREE.Mesh(new THREE.BoxGeometry(sideW, upperH, 0.064), leafMat);
+        rStile.position.set(leafW - sideW / 2, lowerH + upperH / 2, 0);
+        const liteW = Math.max(0.22, leafW - sideW * 2);
+        const liteH = Math.max(0.25, upperH - 0.18);
+        const pane = new THREE.Mesh(new THREE.BoxGeometry(liteW, liteH, 0.022), glassMat);
+        pane.position.set(leafW / 2, lowerH + liteH / 2, 0);
+        pivot.add(topRail, lStile, rStile, pane);
+
+        if (!ghost) {
+          // 3 vertical forged iron security bars over upper window lite
+          for (let b = 0; b < 3; b++) {
+            const bx = sideW + ((b + 1) / 4) * liteW;
+            const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, liteH + 0.02, 8), frameMat);
+            bar.position.set(bx, lowerH + liteH / 2, 0);
+            pivot.add(bar);
+          }
+          // Embossed horizontal steel reinforcement ribs + heavy kickplate
+          for (const ry of [0.36, 0.72, 1.06]) {
+            const rib = new THREE.Mesh(new THREE.BoxGeometry(leafW * 0.86, 0.042, 0.078), ribMat);
+            rib.position.set(leafW / 2, ry, 0);
+            pivot.add(rib);
+          }
+          const kick = new THREE.Mesh(new THREE.BoxGeometry(leafW * 0.98, 0.18, 0.076), frameMat);
+          kick.position.set(leafW / 2, 0.09, 0);
+          pivot.add(kick);
+
+          // Corner rivet studs
+          for (const rx of [0.09, leafW - 0.09]) {
+            for (const ry of [0.24, lowerH - 0.07, leafH - 0.09]) {
+              const bolt = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.082, 6), chrome);
+              bolt.rotation.x = Math.PI / 2;
+              bolt.position.set(rx, ry, 0);
+              pivot.add(bolt);
+            }
+          }
+          // Heavy welded hinges
+          for (const hy of [0.32, leafH * 0.5, leafH - 0.28]) {
+            const hng = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.11, 8), frameMat);
+            hng.position.set(0.008, hy, 0.036);
+            pivot.add(hng);
+          }
+          // Industrial steel lockset & deadbolt lever
+          const hx = leafW - 0.1;
+          const lockBox = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.22, 0.084), frameMat);
+          lockBox.position.set(hx, 1.02, 0);
+          pivot.add(lockBox);
+          for (const s of [-1, 1]) {
+            const hdl = new THREE.Mesh(new RoundedBoxGeometry(0.13, 0.024, 0.024, 2, 0.006), chrome);
+            hdl.position.set(hx - 0.048, 1.0, s * 0.068);
+            const cyl = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.02, 10), chrome);
+            cyl.rotation.x = Math.PI / 2;
+            cyl.position.set(hx, 1.08, s * 0.044);
+            pivot.add(hdl, cyl);
+          }
+        }
+        group.add(pivot);
+        break;
+      }
+
+      case 'iron_double_door': {
+        // Grand Iranian school / courtyard double welded iron entrance gate door
+        const dw = Math.max(2.6, w);
+        const dh = 2.52;
+        const steelHex = item.color ?? '#2E5A88';
+        const frameHex =
+          '#' + new THREE.Color(steelHex).lerp(new THREE.Color('#121519'), 0.36).getHexString();
+        const trimHex =
+          '#' + new THREE.Color(steelHex).lerp(new THREE.Color('#FFFFFF'), 0.12).getHexString();
+        const frameMat = std(frameHex, 0.36, 0.74);
+        const leafMat = std(steelHex, 0.34, 0.66);
+        const trimMat = std(trimHex, 0.32, 0.62);
+        const chrome = std('#D6DCE2', 0.2, 0.9);
+        const glassMat = new THREE.MeshPhysicalMaterial({
+          color: '#A9C4D1',
+          transparent: true,
+          opacity: ghost ? 0.2 : 0.36,
+          roughness: 0.2,
+        });
+        const postT = 0.16;
+        const postD = 0.46;
+
+        // Heavy boxed iron jamb pillars + steel header + forged transom grille
+        const lp = new THREE.Mesh(new THREE.BoxGeometry(postT, dh + 0.44, postD), frameMat);
+        lp.position.set(-dw / 2 + postT / 2, (dh + 0.44) / 2, 0);
+        const rp = new THREE.Mesh(new THREE.BoxGeometry(postT, dh + 0.44, postD), frameMat);
+        rp.position.set(dw / 2 - postT / 2, (dh + 0.44) / 2, 0);
+        const header = new THREE.Mesh(new THREE.BoxGeometry(dw + 0.16, 0.16, postD + 0.06), frameMat);
+        header.position.set(0, dh + 0.04, 0);
+        const topCrown = new THREE.Mesh(new THREE.BoxGeometry(dw + 0.22, 0.12, postD + 0.1), frameMat);
+        topCrown.position.set(0, dh + 0.44, 0);
+        lp.castShadow = !ghost;
+        rp.castShadow = !ghost;
+        header.castShadow = !ghost;
+        group.add(lp, rp, header, topCrown);
+
+        if (!ghost) {
+          const tBars = Math.max(8, Math.floor((dw - postT * 2) * 5));
+          for (let i = 1; i < tBars; i++) {
+            const bx = -dw / 2 + postT + (i / tBars) * (dw - postT * 2);
+            const bar = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.34, 0.028), frameMat);
+            bar.position.set(bx, dh + 0.25, 0);
+            group.add(bar);
+          }
+        }
+
+        // Two heavy steel leaves swung wide open
+        const leafW = Math.max(0.82, (dw - postT * 2.1) * 0.48);
+        const leafH = dh - 0.06;
+        for (const side of [-1, 1] as const) {
+          const piv = new THREE.Group();
+          const dir = -side;
+          piv.position.set(side * (dw / 2 - postT * 0.92), 0.02, 0);
+          piv.rotation.y = side * -1.16;
+
+          const lowH = leafH * 0.5;
+          const lower = new THREE.Mesh(new THREE.BoxGeometry(leafW, lowH, 0.068), leafMat);
+          lower.position.set(dir * (leafW / 2), lowH / 2, 0);
+          lower.castShadow = !ghost;
+          lower.receiveShadow = !ghost;
+          const topR = new THREE.Mesh(new THREE.BoxGeometry(leafW, 0.16, 0.068), leafMat);
+          topR.position.set(dir * (leafW / 2), leafH - 0.08, 0);
+          const oStile = new THREE.Mesh(new THREE.BoxGeometry(0.13, leafH, 0.068), leafMat);
+          oStile.position.set(dir * 0.065, leafH / 2, 0);
+          const iStile = new THREE.Mesh(new THREE.BoxGeometry(0.13, leafH, 0.068), leafMat);
+          iStile.position.set(dir * (leafW - 0.065), leafH / 2, 0);
+          const openW = Math.max(0.25, leafW - 0.26);
+          const openH = Math.max(0.3, leafH - lowH - 0.16);
+          const pane = new THREE.Mesh(new THREE.BoxGeometry(openW, openH, 0.02), glassMat);
+          pane.position.set(dir * (leafW / 2), lowH + openH / 2, 0);
+          piv.add(lower, topR, oStile, iStile, pane);
+
+          if (!ghost) {
+            // Embossed rectangular plate relief on lower steel panel
+            const relief = new THREE.Mesh(new THREE.BoxGeometry(leafW * 0.72, lowH * 0.64, 0.082), trimMat);
+            relief.position.set(dir * (leafW / 2), lowH * 0.52, 0);
+            const kick = new THREE.Mesh(new THREE.BoxGeometry(leafW, 0.16, 0.08), frameMat);
+            kick.position.set(dir * (leafW / 2), 0.08, 0);
+            piv.add(relief, kick);
+
+            // Vertical forged iron security grille bars in upper window + mid horizontal tie bar
+            const bCount = Math.max(3, Math.floor(openW * 5));
+            for (let b = 1; b <= bCount; b++) {
+              const bx = dir * (0.13 + (b / (bCount + 1)) * openW);
+              const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, openH + 0.02, 8), frameMat);
+              bar.position.set(bx, lowH + openH / 2, 0);
+              piv.add(bar);
+            }
+            const midTie = new THREE.Mesh(new THREE.BoxGeometry(openW, 0.032, 0.044), frameMat);
+            midTie.position.set(dir * (leafW / 2), lowH + openH * 0.5, 0);
+            piv.add(midTie);
+
+            // Long vertical chrome pull bars on both faces + drop latch
+            for (const fz of [-1, 1]) {
+              const pull = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.62, 8), chrome);
+              pull.position.set(dir * (leafW - 0.1), lowH + 0.02, fz * 0.075);
+              piv.add(pull);
+            }
+          }
+          group.add(piv);
+        }
+        break;
+      }
+
       case 'double_door': {
         const dw = Math.max(2.6, w);
         const dh = 2.48;
-        const wood = this.makeWoodMaterial(item.color ?? '#7A5434', ghost, 0.46);
-        const leafWood = this.makeWoodMaterial('#9D6F47', ghost, 0.44);
+        const baseDblHex = item.color ?? '#7A5434';
+        const dblLeafHex =
+          '#' + new THREE.Color(baseDblHex).lerp(new THREE.Color('#FFFFFF'), 0.16).getHexString();
+        const wood = this.makeWoodMaterial(baseDblHex, ghost, 0.46);
+        const leafWood = this.makeWoodMaterial(dblLeafHex, ghost, 0.44);
         const brass = std('#D9B46A', 0.2, 0.88);
         const glassMat = new THREE.MeshPhysicalMaterial({
           color: item.accent ?? '#B8D4DF',
@@ -4272,89 +5054,123 @@ export class World3DEngine {
 
       case 'stairs':
       case 'tall_stairs': {
+        // Steep architectural carved stone / granite staircase with dark forged-iron handrails!
         const isTall = item.kind === 'tall_stairs';
         const sw = Math.max(1.25, w);
-        const sd = Math.max(isTall ? 4.4 : 1.8, h);
+        const sd = Math.max(isTall ? 2.6 : 1.25, h);
         const totalH = isTall ? LEVEL_HEIGHT_M : 1.1;
-        const steps = isTall ? 14 : 7;
+        const steps = isTall ? 16 : 8;
         const treadD = sd / steps;
         const riserH = totalH / steps;
-        const treadMat = this.makeWoodMaterial(item.color ?? '#DFC7A5', ghost, 0.54);
-        const riserMat = std('#EAE3D6', 0.82);
-        const nosingMat = std('#B8965E', 0.3, 0.78);
-        const metalMat = std(item.accent ?? '#5B626B', 0.36, 0.72);
-        const railWood = this.makeWoodMaterial('#9C6F47', ghost, 0.44);
+        const rawCol = item.color ?? (isTall ? '#BEB8AE' : '#C2BCB2');
+        const stoneHex =
+          rawCol.toUpperCase() === '#DFC7A5' || rawCol.toUpperCase() === '#D6BE99'
+            ? '#C2BCB2'
+            : rawCol;
+        const riserHex =
+          '#' + new THREE.Color(stoneHex).lerp(new THREE.Color('#5A554E'), 0.22).getHexString();
+        const stringerHex =
+          '#' + new THREE.Color(stoneHex).lerp(new THREE.Color('#47433E'), 0.34).getHexString();
+        const nosingHex =
+          '#' + new THREE.Color(stoneHex).lerp(new THREE.Color('#23211E'), 0.52).getHexString();
+        const treadMat = this.makeStoneMaterial(stoneHex, ghost, 0.72);
+        const riserMat = this.makeStoneMaterial(riserHex, ghost, 0.84);
+        const stringerMat = this.makeStoneMaterial(stringerHex, ghost, 0.86);
+        const nosingMat = std(nosingHex, 0.65, 0.08);
+        const ironMat = std(item.accent ?? '#30363C', 0.34, 0.74);
+
+        const slopeLen = Math.hypot(sd, totalH);
+        const slopeAngle = Math.atan2(totalH, sd);
+
+        if (isTall) {
+          // Solid sloped poured-stone/concrete waist slab supporting the steep masonry steps
+          const waist = new THREE.Mesh(
+            new THREE.BoxGeometry(sw - 0.14, 0.22, slopeLen + 0.04),
+            riserMat,
+          );
+          waist.position.set(0, totalH / 2 - 0.14, 0);
+          waist.rotation.x = -slopeAngle;
+          waist.castShadow = !ghost;
+          waist.receiveShadow = !ghost;
+          group.add(waist);
+        }
 
         for (let i = 0; i < steps; i++) {
           const topY = (i + 1) * riserH;
           const zc = -sd / 2 + (i + 0.5) * treadD;
           if (isTall) {
-            // Sleek open-under architectural steel-and-oak staircase so space underneath stays airy!
-            const riser = new THREE.Mesh(
-              new THREE.BoxGeometry(sw - 0.1, riserH + 0.04, 0.04),
+            const riserBlock = new THREE.Mesh(
+              new THREE.BoxGeometry(sw - 0.1, riserH + 0.06, treadD + 0.02),
               riserMat,
             );
-            riser.position.set(0, topY - riserH / 2 - 0.01, zc - treadD / 2 + 0.02);
-            riser.castShadow = !ghost;
-            group.add(riser);
+            riserBlock.position.set(0, topY - riserH / 2 - 0.025, zc);
+            riserBlock.castShadow = !ghost;
+            riserBlock.receiveShadow = !ghost;
+            group.add(riserBlock);
           } else {
             const body = new THREE.Mesh(
-              new THREE.BoxGeometry(sw - 0.08, topY - 0.035, treadD + 0.008),
+              new THREE.BoxGeometry(sw - 0.08, topY - 0.04, treadD + 0.01),
               riserMat,
             );
-            body.position.set(0, (topY - 0.035) / 2, zc);
+            body.position.set(0, (topY - 0.04) / 2, zc);
             body.castShadow = !ghost;
             body.receiveShadow = !ghost;
             group.add(body);
           }
+          // Thick bullnose chiseled stone tread slab
           const tread = new THREE.Mesh(
-            new RoundedBoxGeometry(sw - 0.02, 0.056, treadD + 0.045, 2, 0.008),
+            new RoundedBoxGeometry(sw - 0.02, 0.068, treadD + 0.052, 2, 0.01),
             treadMat,
           );
-          tread.position.set(0, topY - 0.026, zc - 0.012);
+          tread.position.set(0, topY - 0.032, zc - 0.016);
           tread.castShadow = !ghost;
           tread.receiveShadow = !ghost;
           group.add(tread);
           if (!ghost) {
-            const nose = new THREE.Mesh(new THREE.BoxGeometry(sw - 0.14, 0.009, 0.028), nosingMat);
-            nose.position.set(0, topY + 0.003, zc - treadD / 2 + 0.016);
-            group.add(nose);
+            // Double anti-slip dark granite groove strip along each stone tread edge
+            const nose = new THREE.Mesh(new THREE.BoxGeometry(sw - 0.12, 0.008, 0.024), nosingMat);
+            nose.position.set(0, topY + 0.003, zc - treadD / 2 + 0.012);
+            const nose2 = new THREE.Mesh(new THREE.BoxGeometry(sw - 0.12, 0.006, 0.012), nosingMat);
+            nose2.position.set(0, topY + 0.003, zc - treadD / 2 + 0.044);
+            group.add(nose, nose2);
           }
         }
 
-        const slopeLen = Math.hypot(sd, totalH);
-        const slopeAngle = Math.atan2(totalH, sd);
-        const railH = isTall ? 0.94 : 0.86;
+        const railH = isTall ? 0.96 : 0.88;
         for (const side of [-1, 1] as const) {
-          const sx = side * (sw / 2 - 0.045);
+          const sx = side * (sw / 2 - 0.055);
+          // Heavy carved stone / concrete side stringer cheek beam
           const stringer = new THREE.Mesh(
-            new RoundedBoxGeometry(isTall ? 0.1 : 0.085, isTall ? 0.28 : 0.22, slopeLen + 0.1, 2, 0.01),
-            metalMat,
+            new RoundedBoxGeometry(isTall ? 0.13 : 0.11, isTall ? 0.34 : 0.25, slopeLen + 0.12, 2, 0.012),
+            stringerMat,
           );
-          stringer.position.set(sx, totalH / 2 - 0.05, 0);
+          stringer.position.set(sx, totalH / 2 - 0.04, 0);
           stringer.rotation.x = -slopeAngle;
           stringer.castShadow = !ghost;
+          stringer.receiveShadow = !ghost;
           group.add(stringer);
 
           if (isTall) {
-            // Under-stair structural steel support columns near top & midpoint
-            for (const frac of [0.55, 0.94]) {
-              const colH = Math.max(0.2, frac * totalH - 0.12);
-              const col = new THREE.Mesh(new THREE.BoxGeometry(0.085, colH, 0.085), metalMat);
+            // Structural concrete/stone support piers under steep flight
+            for (const frac of [0.58, 0.93]) {
+              const colH = Math.max(0.2, frac * totalH - 0.16);
+              const col = new THREE.Mesh(new THREE.BoxGeometry(0.16, colH, 0.16), stringerMat);
               col.position.set(sx, colH / 2, -sd / 2 + frac * sd);
               col.castShadow = !ghost;
+              col.receiveShadow = !ghost;
               group.add(col);
             }
           }
 
-          const postCount = isTall ? 9 : 5;
+          // Matte forged-iron balusters & tubular iron handrails
+          const postCount = isTall ? 10 : 5;
           for (let p = 0; p < postCount; p++) {
             const frac = p / (postCount - 1);
             const pz = -sd / 2 + 0.08 + frac * (sd - 0.16);
             const py = frac * totalH;
             const post = new THREE.Mesh(
-              new THREE.CylinderGeometry(0.022, 0.024, railH, 8),
-              metalMat,
+              new THREE.BoxGeometry(0.032, railH, 0.032),
+              ironMat,
             );
             post.position.set(sx, py + railH / 2, pz);
             post.castShadow = !ghost;
@@ -4362,16 +5178,16 @@ export class World3DEngine {
           }
 
           const handrail = new THREE.Mesh(
-            new RoundedBoxGeometry(0.075, 0.05, slopeLen + 0.18, 2, 0.014),
-            railWood,
+            new RoundedBoxGeometry(0.068, 0.048, slopeLen + 0.18, 2, 0.016),
+            ironMat,
           );
           handrail.position.set(sx, totalH / 2 + railH, 0);
           handrail.rotation.x = -slopeAngle;
           handrail.castShadow = !ghost;
           group.add(handrail);
 
-          for (const barRatio of isTall ? [0.34, 0.66] : [0.52]) {
-            const midBar = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.022, slopeLen), metalMat);
+          for (const barRatio of isTall ? [0.34, 0.66] : [0.5]) {
+            const midBar = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.02, slopeLen), ironMat);
             midBar.position.set(sx, totalH / 2 + railH * barRatio, 0);
             midBar.rotation.x = -slopeAngle;
             group.add(midBar);
@@ -4699,39 +5515,51 @@ export class World3DEngine {
       }
 
       case 'step_stairs': {
+        // Steep carved stone entrance steps with dark granite anti-slip treads & solid stone cheeks
         const sw = Math.max(1.2, w);
-        const sd = Math.max(0.8, h);
-        const totalH = 0.22;
+        const sd = Math.max(0.65, h);
+        const totalH = 0.42;
         const steps = 3;
         const treadD = sd / steps;
         const riserH = totalH / steps;
-        const woodMat = this.makeWoodMaterial(item.color ?? '#D6BE99', ghost, 0.56);
-        const cheekMat = std('#CFC6B8', 0.8);
-        const brassMat = std(item.accent ?? '#B08D57', 0.28, 0.8);
+        const rawCol = item.color ?? '#C5BFB5';
+        const stoneHex = rawCol.toUpperCase() === '#D6BE99' ? '#C5BFB5' : rawCol;
+        const cheekHex =
+          '#' + new THREE.Color(stoneHex).lerp(new THREE.Color('#47433E'), 0.28).getHexString();
+        const stoneMat = this.makeStoneMaterial(stoneHex, ghost, 0.74);
+        const cheekMat = this.makeStoneMaterial(cheekHex, ghost, 0.84);
+        const gripMat = std(item.accent ?? '#5E5952', 0.68, 0.08);
 
         for (let i = 0; i < steps; i++) {
           const topY = (i + 1) * riserH;
           const zc = -sd / 2 + (i + 0.5) * treadD;
           const slab = new THREE.Mesh(
-            new RoundedBoxGeometry(sw - 0.1, topY, treadD + 0.015, 2, 0.008),
-            woodMat,
+            new RoundedBoxGeometry(sw - 0.16, topY - 0.03, treadD + 0.012, 2, 0.008),
+            cheekMat,
           );
-          slab.position.set(0, topY / 2, zc);
+          slab.position.set(0, (topY - 0.03) / 2, zc);
           slab.castShadow = !ghost;
           slab.receiveShadow = !ghost;
-          group.add(slab);
+          const tread = new THREE.Mesh(
+            new RoundedBoxGeometry(sw - 0.12, 0.054, treadD + 0.042, 2, 0.009),
+            stoneMat,
+          );
+          tread.position.set(0, topY - 0.025, zc - 0.014);
+          tread.castShadow = !ghost;
+          tread.receiveShadow = !ghost;
+          group.add(slab, tread);
           if (!ghost) {
-            const strip = new THREE.Mesh(new THREE.BoxGeometry(sw - 0.18, 0.008, 0.025), brassMat);
-            strip.position.set(0, topY + 0.002, zc - treadD / 2 + 0.015);
+            const strip = new THREE.Mesh(new THREE.BoxGeometry(sw - 0.22, 0.008, 0.024), gripMat);
+            strip.position.set(0, topY + 0.003, zc - treadD / 2 + 0.012);
             group.add(strip);
           }
         }
         for (const side of [-1, 1] as const) {
           const cheek = new THREE.Mesh(
-            new RoundedBoxGeometry(0.08, totalH + 0.04, sd + 0.04, 2, 0.01),
+            new RoundedBoxGeometry(0.11, totalH + 0.06, sd + 0.06, 2, 0.012),
             cheekMat,
           );
-          cheek.position.set(side * (sw / 2 - 0.04), (totalH + 0.04) / 2, 0);
+          cheek.position.set(side * (sw / 2 - 0.055), (totalH + 0.06) / 2, 0);
           cheek.castShadow = !ghost;
           cheek.receiveShadow = !ghost;
           group.add(cheek);
@@ -6982,6 +7810,29 @@ export class World3DEngine {
       this.pbrCache.set(key, cached);
     }
     return cached;
+  }
+
+  private makeStoneMaterial(color: string, ghost = false, roughness = 0.76): THREE.MeshStandardMaterial {
+    if (ghost) {
+      return new THREE.MeshStandardMaterial({ color, roughness, transparent: true, opacity: 0.56 });
+    }
+    const accent =
+      '#' + new THREE.Color(color).lerp(new THREE.Color('#4B4843'), 0.24).getHexString();
+    const key = `stone:${color}`;
+    let pbr = this.pbrCache.get(key);
+    if (!pbr) {
+      pbr = buildFloorPBR('stone', color, accent, this.maxAniso);
+      this.pbrCache.set(key, pbr);
+    }
+    return new THREE.MeshStandardMaterial({
+      map: pbr.map,
+      bumpMap: pbr.bumpMap,
+      bumpScale: 0.018,
+      roughnessMap: pbr.roughnessMap,
+      roughness,
+      metalness: 0.04,
+      envMapIntensity: 0.55,
+    });
   }
 
   private makeWoodMaterial(color: string, ghost = false, roughness = 0.54): THREE.MeshStandardMaterial {

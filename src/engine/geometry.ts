@@ -85,7 +85,7 @@ export function getFloorElevation(
       if (elev > maxElev) maxElev = elev;
     } else {
       const t = Math.max(0, Math.min(1, (ly + hh) / Math.max(1, it.h)));
-      const elev = base + t * 0.22;
+      const elev = base + t * 0.42;
       if (elev > maxElev) maxElev = elev;
     }
   }
@@ -281,7 +281,16 @@ function evaluateOcclusionWithDoorways(
     let bestPortal: { x: number; y: number } | null = null;
 
     for (const item of map.furniture) {
-      if (item.kind !== 'doorway' || item.solid) continue;
+      if (
+        (item.kind !== 'doorway' &&
+          item.kind !== 'single_door' &&
+          item.kind !== 'double_door' &&
+          item.kind !== 'iron_door' &&
+          item.kind !== 'iron_double_door') ||
+        item.solid
+      ) {
+        continue;
+      }
       const px = item.x + item.w / 2;
       const py = item.y + item.h / 2;
       const d1 = Math.hypot(px - sourceX, py - sourceY);

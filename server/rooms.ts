@@ -581,7 +581,7 @@ function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
   const furniture = Array.isArray(r.furniture)
     ? r.furniture.slice(0, 800).map((it, i) => ({
         id: typeof it?.id === 'string' ? it.id.slice(0, 48) : `f_${i}`,
-        kind: typeof it?.kind === 'string' ? it.kind.slice(0, 24) : 'round_table',
+        kind: typeof it?.kind === 'string' ? it.kind.slice(0, 32) : 'round_table',
         x: clampFinite(it?.x, 0, MAX_COORD_X, 500),
         y: clampFinite(it?.y, 0, MAX_COORD_Y, 500),
         w: clampFinite(it?.w, 8, 2400, 64),

@@ -34,14 +34,17 @@ import {
   computeResizedRoomFromSnapshot,
   computeWallCornerJoins,
   describeHitTarget,
+  DOOR_COLORS,
   FURNITURE_CATALOG,
   hitTestMapElement,
   hitTestRoomCorner2D,
+  isDoorKind,
   mergeRoomWalls,
   pickWallFace2D,
   removeWallPlaster,
   resolvePlasterBandV,
   resolveResizableBounds,
+  STONE_COLORS,
   snapCoord,
   snapOpeningToWall,
   snapPointToWallLines,
@@ -2282,5 +2285,102 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
       color: '#E8DDC9',
     });
     expect(restored.walls[0].plasters?.[1].color).toBe('#F4EFE6');
+  });
+
+  it('provides steeper stone stairs, iron & single multi-color doors, single chairs, and multi-size teacher desks', () => {
+    const byKind = (k: string) => FURNITURE_CATALOG.find((p) => p.kind === k);
+
+    // 1. Steeper stone stairs with shorter runs & stone defaults
+    const halfSt = byKind('stairs')!;
+    const tallSt = byKind('tall_stairs')!;
+    const stepSt = byKind('step_stairs')!;
+    expect(halfSt.h).toBeLessThanOrEqual(112);
+    expect(tallSt.h).toBeLessThanOrEqual(200);
+    expect(stepSt.h).toBeLessThanOrEqual(52);
+    expect(STONE_COLORS.length).toBeGreaterThanOrEqual(5);
+
+    // 2. Iron & single doors auto-cut walls, pass isDoorKind, and ship curated colors
+    for (const dk of ['single_door', 'iron_door', 'iron_double_door'] as const) {
+      const p = byKind(dk)!;
+      expect(p).toBeTruthy();
+      expect(p.autoCutWall).toBe('door');
+      expect(p.solid).toBe(false);
+      expect(isDoorKind(dk)).toBe(true);
+    }
+    expect(DOOR_COLORS.length).toBeGreaterThanOrEqual(10);
+
+    // Verify iron_door splits a brick wall cleanly
+    const wall = {
+      id: 'w_front',
+      x1: 0,
+      y1: 200,
+      x2: 400,
+      y2: 200,
+      thickness: 20,
+      material: 'brick' as const,
+      occlusionHz: 280,
+      attenuation: 0.1,
+    };
+    const cut = splitWallsForDoorway([wall], {
+      id: 'ir1',
+      kind: 'iron_door',
+      x: 152,
+      y: 189,
+      w: 96,
+      h: 22,
+      color: '#2E5A88',
+      solid: false,
+    });
+    expect(cut.didCut).toBe(true);
+    expect(cut.walls.length).toBe(2);
+
+    // 3. Standalone single chairs auto-spawn a sittable seat at their center
+    for (const ck of ['single_chair', 'armchair'] as const) {
+      const p = byKind(ck)!;
+      expect(p).toBeTruthy();
+      expect(p.solid).toBe(false);
+      const seats = buildAutoSeatsForFurniture({
+        id: 'c1',
+        kind: ck,
+        x: 100,
+        y: 100,
+        w: p.w,
+        h: p.h,
+        color: p.defaultColor,
+        solid: false,
+      });
+      expect(seats.length).toBe(1);
+      expect(seats[0].x).toBe(Math.round(100 + p.w / 2));
+      expect(seats[0].y).toBe(Math.round(100 + p.h / 2));
+    }
+
+    // 4. Five distinct teacher desk presets spanning small -> medium -> large -> L-shape + lectern, all with auto-seat & valid round-trip
+    const sm = byKind('teacher_desk_sm')!;
+    const md = byKind('teacher_desk')!;
+    const lg = byKind('teacher_desk_lg')!;
+    const lDesk = byKind('teacher_desk_l')!;
+    const lec = byKind('teacher_desk_lectern')!;
+    expect(sm.w).toBeLessThan(md.w);
+    expect(md.w).toBeLessThan(lg.w);
+    expect(lDesk.h).toBeGreaterThan(lg.h);
+    expect(lec.w).toBeGreaterThan(sm.w);
+
+    const m = cloneMap(studioMap);
+    m.furniture = [
+      { id: 'f1', kind: 'iron_door', x: 100, y: 100, w: 96, h: 22, color: '#8B2E2E', solid: false },
+      { id: 'f2', kind: 'iron_double_door', x: 250, y: 100, w: 168, h: 24, color: '#2E5A88', solid: false },
+      { id: 'f3', kind: 'single_door', x: 450, y: 100, w: 92, h: 20, color: '#2E5E4E', solid: false },
+      { id: 'f4', kind: 'single_chair', x: 120, y: 240, w: 44, h: 44, color: '#A97F56', solid: false },
+      { id: 'f5', kind: 'armchair', x: 200, y: 240, w: 52, h: 52, color: '#3B424A', solid: false },
+      { id: 'f6', kind: 'teacher_desk_sm', x: 300, y: 240, w: sm.w, h: sm.h, solid: true },
+      { id: 'f7', kind: 'teacher_desk_lg', x: 480, y: 240, w: lg.w, h: lg.h, solid: true },
+      { id: 'f8', kind: 'teacher_desk_l', x: 720, y: 240, w: lDesk.w, h: lDesk.h, solid: true },
+      { id: 'f9', kind: 'teacher_desk_lectern', x: 980, y: 240, w: lec.w, h: lec.h, solid: true },
+    ];
+    for (const f of m.furniture.slice(5)) {
+      expect(buildAutoSeatsForFurniture(f).length).toBe(1);
+    }
+    const restored = applyCustomMapPatch(parseMapFile(serializeMapFile(m))!.patch);
+    expect(restored.furniture.map((f) => f.kind)).toEqual(m.furniture.map((f) => f.kind));
   });
 });
