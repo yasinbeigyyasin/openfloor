@@ -3915,16 +3915,21 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     // 2. Top of final U-turn stair flight (0.45 + 3.0 + 1.0 = 4.45m) yields exact +0.40m offset above 4.05m ceiling
     expect(getStairTopElevOffsetForStory(m, 1)).toBeCloseTo(0.4, 2);
 
-    // 3. Kitchen interior walls under the 3.45m landing soffit (3.17m) are cleanly trimmed to heightM = 2.72m
+    // 3. Kitchen interior walls seal inside the flat dropped kitchen ceiling (3.10..3.16m, right under 3.17m landing soffit)
     const kwHoriz = m.walls.find((w) => w.id === 'wall_mxcbs131_g1dh')!;
     const kwVertN = m.walls.find((w) => w.id === 'wall_mxcbr9tb_izvc')!;
     const kwVertS = m.walls.find((w) => w.id === 'wall_mxcbr9tb_izvc_s')!;
-    expect(kwHoriz.heightM).toBeCloseTo(2.72, 2);
-    expect(kwVertN.heightM).toBeCloseTo(2.72, 2);
+    expect(kwHoriz.heightM).toBeCloseTo(2.68, 2);
+    expect(kwVertN.heightM).toBeCloseTo(2.68, 2);
     expect(kwVertS.heightM).toBeCloseTo(3.6, 2);
+    const kitchenCeilings = m.furniture.filter(
+      (it) => it.kind === 'roof_slab' && typeof it.heightM === 'number' && it.heightM < 3.5,
+    );
+    expect(kitchenCeilings.length).toBe(2);
+    expect(kitchenCeilings[0].heightM).toBeCloseTo(3.16, 2);
 
     // 4. All 4 chained stair flights + turning landing stayed untouched & climb smoothly 0.45 -> 4.45m -> Floor 2 deck!
-    expect(getFloorElevation(m, 8100, 7850, 0.45)).toBeCloseTo(0.45, 2); // clear kitchen floor under landing
+    expect(getFloorElevation(m, 8100, 7850, 0.45)).toBeCloseTo(0.45, 2); // clear kitchen floor under dropped ceiling
     expect(getFloorElevation(m, 8256, 8064, 0.9)).toBeCloseTo(0.95, 2); // mid flight 1 (rot PI: climbs -Y)
     expect(getFloorElevation(m, 8256, 8000, 1.9)).toBeCloseTo(1.95, 2); // mid flight 2
     expect(getFloorElevation(m, 8256, 7936, 2.9)).toBeCloseTo(2.95, 2); // mid flight 3
@@ -3944,8 +3949,8 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
         Math.min(fl.y + fl.h, 7968) > Math.max(fl.y, 7792);
       expect(overlapsStairwell).toBe(false);
     }
-    // Every Floor 1 classroom/room roof_slab is present & leaves the stairwell open
+    // 12 wall-top classroom/hall ceilings (4.05m) + 2 flat dropped kitchen ceilings (3.16m) = 14
     const roofs = m.furniture.filter((it) => it.kind === 'roof_slab' && (it.level ?? 0) === 0);
-    expect(roofs.length).toBe(15);
+    expect(roofs.length).toBe(14);
   });
 });

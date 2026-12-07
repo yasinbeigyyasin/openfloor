@@ -2,7 +2,7 @@
   "format": "openfloor-map",
   "version": 2,
   "title": "مدرسه سفارشی من",
-  "exportedAt": "2026-12-07T10:59:16.851Z",
+  "exportedAt": "2026-12-07T11:07:59.522Z",
   "patch": {
     "baseMapId": "blank",
     "nameFa": "مدرسه سفارشی من",
@@ -418,7 +418,7 @@
         "material": "brick",
         "occlusionHz": 280,
         "attenuation": 0.1,
-        "heightM": 2.72,
+        "heightM": 2.68,
         "baseElevM": 0.45
       },
       {
@@ -444,7 +444,7 @@
         "material": "brick",
         "occlusionHz": 280,
         "attenuation": 0.1,
-        "heightM": 2.72,
+        "heightM": 2.68,
         "baseElevM": 0.45
       },
       {
@@ -2776,42 +2776,31 @@
         "level": 0
       },
       {
-        "id": "roof_f1_kitchen_s",
-        "x": 8000,
-        "y": 7968,
-        "w": 200,
-        "h": 128,
+        "id": "roof_kitchen_ceil_main",
+        "x": 7998,
+        "y": 7744,
+        "w": 196,
+        "h": 320,
         "kind": "roof_slab",
         "rotation": 0,
         "solid": false,
-        "color": "#F3EFE8",
-        "accent": "#474F58",
+        "heightM": 3.16,
+        "color": "#F5F2EC",
+        "accent": "#D6D1C7",
         "level": 0
       },
       {
-        "id": "roof_f1_kitchen_w",
-        "x": 8000,
+        "id": "roof_kitchen_ceil_ne",
+        "x": 8194,
         "y": 7744,
-        "w": 88,
-        "h": 224,
+        "w": 126,
+        "h": 130,
         "kind": "roof_slab",
         "rotation": 0,
         "solid": false,
-        "color": "#F3EFE8",
-        "accent": "#474F58",
-        "level": 0
-      },
-      {
-        "id": "roof_f1_kitchen_n",
-        "x": 8088,
-        "y": 7744,
-        "w": 232,
-        "h": 48,
-        "kind": "roof_slab",
-        "rotation": 0,
-        "solid": false,
-        "color": "#F3EFE8",
-        "accent": "#474F58",
+        "heightM": 3.16,
+        "color": "#F5F2EC",
+        "accent": "#D6D1C7",
         "level": 0
       }
     ],

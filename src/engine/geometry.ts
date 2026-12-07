@@ -579,17 +579,25 @@ export function getFloorElevation(
     const offset = typeof it.baseElevM === 'number' && Number.isFinite(it.baseElevM) ? it.baseElevM : 0;
 
     if (it.kind === 'roof_slab') {
-      // A roof slab placed on story L creates a walkable top ceiling deck right at story L + 1!
+      // A roof slab placed on story L creates a walkable top ceiling deck right at story L + 1,
+      // UNLESS it carries an explicit lower `heightM` (an interior dropped ceiling such as under a stair landing).
       if (itLvl <= 1) {
         const topLvl = (itLvl + 1) as StoryLevel;
         const deckY = storyYOf(topLvl);
-        if (topLvl === 2) onRoofDeck = true;
-        else if (topLvl === 1) onFloor2Deck = true;
-        if (
-          targetLvl === topLvl ||
-          (currentElevM !== undefined && currentElevM >= deckY - 1.15 && currentElevM <= deckY + 0.9)
-        ) {
-          if (deckY > maxElev) maxElev = deckY;
+        const isDroppedCeiling =
+          typeof it.heightM === 'number' &&
+          Number.isFinite(it.heightM) &&
+          it.heightM > 0.8 &&
+          it.heightM < deckY - base - 0.12;
+        if (!isDroppedCeiling) {
+          if (topLvl === 2) onRoofDeck = true;
+          else if (topLvl === 1) onFloor2Deck = true;
+          if (
+            targetLvl === topLvl ||
+            (currentElevM !== undefined && currentElevM >= deckY - 1.15 && currentElevM <= deckY + 0.9)
+          ) {
+            if (deckY > maxElev) maxElev = deckY;
+          }
         }
       }
     } else if (it.kind === 'rooftop_deck' || it.kind === 'brick_balcony') {
