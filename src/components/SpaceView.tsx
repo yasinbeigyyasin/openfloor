@@ -57,11 +57,11 @@ import {
   getFloorElevation,
   getFloorSlabBaseElevation,
   elevationToStoryLevel,
+  hasWallOrClosedDoorBetween,
   getDominantWallHeightM,
   getMapPxPerMeter,
   getPillarHeightM,
   getStairTopElevOffsetForStory,
-  getStoryBaseY,
   getStoryBuildPlaneY,
   getStoryFloorElevOffset,
   getZoneById,
@@ -519,7 +519,9 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   const camOnRef = useRef(config.camOn);
   const screenOnRef = useRef(false);
   const lastZoneIdRef = useRef<string | null>(null);
-  const selfElevRef = useRef<number>(0);
+  const selfElevRef = useRef<number>(
+    getFloorElevation(mapRef.current, initialSpawn.x, initialSpawn.y),
+  );
   const mapTitleRef = useRef<string>(mapTitle);
   mapTitleRef.current = mapTitle;
 
@@ -651,7 +653,15 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   });
   const moveVelRef = useRef({ x: 0, y: 0 });
 
-  const lastSentMoveRef = useRef({ x: -1, y: -1, facing: 0, zoneId: null as string | null, seat: null as string | null, at: 0 });
+  const lastSentMoveRef = useRef({
+    x: -1,
+    y: -1,
+    elevM: -1,
+    facing: 0,
+    zoneId: null as string | null,
+    seat: null as string | null,
+    at: 0,
+  });
   const lastSpeakingSentRef = useRef(false);
 
   const pushToast = useCallback((text: string, action?: ToastItem['action']) => {
@@ -743,7 +753,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       setMapVersion(mapVersionRef.current);
 
       // Gently nudge local avatar out if a wall/table was placed on top of them
-      const curLvl = elevationToStoryLevel(selfElevRef.current);
+      const curLvl = elevationToStoryLevel(selfElevRef.current, draft);
       const pushed = resolveCollisions(draft, selfRef.current.x, selfRef.current.y, undefined, curLvl);
       selfRef.current.x = pushed.x;
       selfRef.current.y = pushed.y;
@@ -1270,7 +1280,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           (curMap.width > 4096 || curMap.height > 4096) &&
           Math.hypot(cam.targetX - self.x, cam.targetY - self.y) > 420
         ) {
-          const exitLvl = elevationToStoryLevel(selfElevRef.current);
+          const exitLvl = elevationToStoryLevel(selfElevRef.current, curMap);
           const safe = resolveCollisions(curMap, cam.targetX, cam.targetY, undefined, exitLvl);
           self.x = safe.x;
           self.y = safe.y;
@@ -1871,6 +1881,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             emoji: s.emoji,
             x: s.x,
             y: s.y,
+            elevM: Math.round(selfElevRef.current * 100) / 100,
             micOn: micOnRef.current || pttRef.current,
             camOn: camOnRef.current,
           } satisfies ClientMessage),
@@ -1914,12 +1925,13 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
               mapVersionRef.current += 1;
               setMap(patched);
               setMapVersion(mapVersionRef.current);
-              const curLvl = elevationToStoryLevel(selfElevRef.current);
+              const curLvl = elevationToStoryLevel(selfElevRef.current, patched);
               const pushed = resolveCollisions(patched, selfRef.current.x, selfRef.current.y, undefined, curLvl);
               selfRef.current.x = pushed.x;
               selfRef.current.y = pushed.y;
               selfRef.current.renderX = pushed.x;
               selfRef.current.renderY = pushed.y;
+              selfElevRef.current = getFloorElevation(patched, pushed.x, pushed.y, selfElevRef.current > 0.01 ? selfElevRef.current : undefined);
             } else if (pendingInitialPatchRef.current && msg.peers.length === 0) {
               pendingInitialPatchRef.current = false;
               broadcastMapPatch(mapRef.current, true);
@@ -1944,10 +1956,15 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
             const nextPeers = new Map<string, RenderPeer>();
             for (const p of msg.peers) {
+              const initElev =
+                typeof p.elevM === 'number' && Number.isFinite(p.elevM)
+                  ? p.elevM
+                  : getFloorElevation(mapRef.current, p.x, p.y);
               nextPeers.set(p.id, {
                 ...p,
                 renderX: p.x,
                 renderY: p.y,
+                renderElevM: initElev,
                 renderFacing: p.facing,
                 audioLevel: 0,
                 videoEl: remoteVideoElsRef.current.get(p.id) ?? null,
@@ -1959,10 +1976,15 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           }
 
           case 'peer_joined': {
+            const initElev =
+              typeof msg.peer.elevM === 'number' && Number.isFinite(msg.peer.elevM)
+                ? msg.peer.elevM
+                : getFloorElevation(mapRef.current, msg.peer.x, msg.peer.y);
             peersRef.current.set(msg.peer.id, {
               ...msg.peer,
               renderX: msg.peer.x,
               renderY: msg.peer.y,
+              renderElevM: initElev,
               renderFacing: msg.peer.facing,
               audioLevel: 0,
               videoEl: null,
@@ -1991,6 +2013,9 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             if (p) {
               p.x = msg.x;
               p.y = msg.y;
+              if (typeof msg.elevM === 'number' && Number.isFinite(msg.elevM)) {
+                p.elevM = msg.elevM;
+              }
               p.facing = msg.facing;
               p.zoneId = msg.zoneId;
               p.sittingSeatId = msg.sittingSeatId;
@@ -2466,14 +2491,23 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
   const sitNearest = useCallback(() => {
     const s = selfRef.current;
+    const curMap = mapRef.current;
+    const curLvl = elevationToStoryLevel(selfElevRef.current, curMap);
     // Allow tapping the Sit/Stand button or pressing E while seated to stand back up cleanly
     if (s.sittingSeatId && s.sittingSeatId !== '__car_driver') {
       s.sittingSeatId = null;
       pendingSeatRef.current = null;
+      const freed = resolveCollisions(curMap, s.x, s.y, undefined, curLvl);
+      s.x = freed.x;
+      s.y = freed.y;
       return;
     }
     const seat = nearestSeatRef.current;
     if (!seat) return;
+    const seatLvl = seat.level === 2 ? 2 : seat.level === 1 ? 1 : 0;
+    // Never teleport across floors or through a wall/closed door when sitting!
+    if (seatLvl !== curLvl) return;
+    if (hasWallOrClosedDoorBetween(curMap, s.x, s.y, seat.x, seat.y, curLvl)) return;
     s.x = seat.x;
     s.y = seat.y;
     s.facing = seat.facing;
@@ -3014,7 +3048,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           moveVelRef.current.x += (wxDir * moveSpeed - moveVelRef.current.x) * accel;
           moveVelRef.current.y += (wyDir * moveSpeed - moveVelRef.current.y) * accel;
 
-      const selfFloorLevel = elevationToStoryLevel(selfElevRef.current);
+      const selfFloorLevel = elevationToStoryLevel(selfElevRef.current, curMap);
       const nextPos = resolveCollisions(
         curMap,
         self.x + moveVelRef.current.x * dt,
@@ -3040,20 +3074,36 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           self.y = wp.y;
           pathRef.current.shift();
           if (pathRef.current.length === 0 && pendingSeatRef.current) {
-            self.x = pendingSeatRef.current.x;
-            self.y = pendingSeatRef.current.y;
-            self.facing = pendingSeatRef.current.facing;
-            self.sittingSeatId = pendingSeatRef.current.id;
-            if (is3DRef.current && cam3d.mode === 'first_person') {
-              cam3d.yaw = pendingSeatRef.current.facing + Math.PI / 2;
-              cam3d.fpPitch = -0.02;
+            const ps = pendingSeatRef.current;
+            const psLvl = ps.level === 2 ? 2 : ps.level === 1 ? 1 : 0;
+            const curLvl = elevationToStoryLevel(selfElevRef.current, curMap);
+            let psTaken = false;
+            for (const peer of peersRef.current.values()) {
+              if (peer.sittingSeatId === ps.id) {
+                psTaken = true;
+                break;
+              }
+            }
+            if (
+              psLvl === curLvl &&
+              !psTaken &&
+              !hasWallOrClosedDoorBetween(curMap, self.x, self.y, ps.x, ps.y, curLvl)
+            ) {
+              self.x = ps.x;
+              self.y = ps.y;
+              self.facing = ps.facing;
+              self.sittingSeatId = ps.id;
+              if (is3DRef.current && cam3d.mode === 'first_person') {
+                cam3d.yaw = ps.facing + Math.PI / 2;
+                cam3d.fpPitch = -0.02;
+              }
             }
             pendingSeatRef.current = null;
           }
         } else {
           const nx = dx / dist;
           const ny = dy / dist;
-          const selfLvl = elevationToStoryLevel(selfElevRef.current);
+          const selfLvl = elevationToStoryLevel(selfElevRef.current, curMap);
           const resolved = resolveCollisions(curMap, self.x + nx * step, self.y + ny * step, undefined, selfLvl);
           // Abort path if wedged unexpectedly
           if (Math.hypot(resolved.x - self.x, resolved.y - self.y) < step * 0.12) {
@@ -3071,7 +3121,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       if (inputMag <= 0.05 && pathRef.current.length === 0 && !buildModeRef.current && !self.sittingSeatId) {
         const mv = moveVelRef.current;
         if (Math.hypot(mv.x, mv.y) > 2) {
-          const selfLvl = elevationToStoryLevel(selfElevRef.current);
+          const selfLvl = elevationToStoryLevel(selfElevRef.current, curMap);
           const nextPos = resolveCollisions(curMap, self.x + mv.x * dt, self.y + mv.y * dt, undefined, selfLvl);
           self.x = nextPos.x;
           self.y = nextPos.y;
@@ -3144,11 +3194,14 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         }
       }
 
-      // Find nearest unoccupied seat within 48px
+      // Find nearest unoccupied seat on the SAME story level within 48px (and NEVER through walls or closed doors!)
+      const curStoryLvl = elevationToStoryLevel(selfElevRef.current, curMap);
       let closestSeat: SeatPoint | null = null;
       let closestDist = 48;
       if (!self.sittingSeatId) {
         for (const seat of curMap.seats) {
+          const seatLvl = seat.level === 2 ? 2 : seat.level === 1 ? 1 : 0;
+          if (seatLvl !== curStoryLvl) continue;
           const d = Math.hypot(seat.x - self.x, seat.y - self.y);
           if (d < closestDist) {
             let taken = false;
@@ -3158,7 +3211,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 break;
               }
             }
-            if (!taken) {
+            if (!taken && !hasWallOrClosedDoorBetween(curMap, self.x, self.y, seat.x, seat.y, curStoryLvl)) {
               closestDist = d;
               closestSeat = seat;
             }
@@ -3168,7 +3221,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       nearestSeatRef.current = closestSeat;
 
       // Nearest interactive hinged door on the active story level (within comfortable arm reach)
-      const curDoorLvl = elevationToStoryLevel(selfElevRef.current, curMap);
+      const curDoorLvl = curStoryLvl;
       let bestDoor: { id: string; isOpen: boolean } | null = null;
       let bestDoorD = Infinity;
       for (const f of curMap.furniture) {
@@ -3202,16 +3255,19 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       }
       nearestCarIdRef.current = bestCarId;
 
-      // Broadcast movement to server cleanly (~20Hz when moving)
+      // Broadcast movement + continuous elevation (stairs/landings/upper stories) cleanly (~20Hz when moving)
       const ls = lastSentMoveRef.current;
+      const curElevRounded = Math.round(selfElevRef.current * 100) / 100;
       const movedEnough =
         Math.hypot(self.x - ls.x, self.y - ls.y) > 1.5 ||
+        Math.abs(curElevRounded - ls.elevM) > 0.025 ||
         Math.abs(self.facing - ls.facing) > 0.12 ||
         self.zoneId !== ls.zoneId ||
         self.sittingSeatId !== ls.seat;
       if (movedEnough && now - ls.at >= 48) {
         ls.x = self.x;
         ls.y = self.y;
+        ls.elevM = curElevRounded;
         ls.facing = self.facing;
         ls.zoneId = self.zoneId;
         ls.seat = self.sittingSeatId;
@@ -3220,6 +3276,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           type: 'move',
           x: Math.round(self.x * 10) / 10,
           y: Math.round(self.y * 10) / 10,
+          elevM: curElevRounded,
           facing: Math.round(self.facing * 100) / 100,
           zoneId: self.zoneId,
           sittingSeatId: self.sittingSeatId,
@@ -3343,6 +3400,25 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           p.renderX += (p.x - p.renderX) * Math.min(1, dt * 13);
           p.renderY += (p.y - p.renderY) * Math.min(1, dt * 13);
           p.renderFacing = lerpAngle(p.renderFacing, p.facing, Math.min(1, dt * 12));
+        }
+        // Smooth vertical elevation so remote players stay clearly visible on stairs, landings & 2nd floor!
+        let targetPeerElev: number;
+        if (typeof p.elevM === 'number' && Number.isFinite(p.elevM)) {
+          targetPeerElev = p.elevM;
+        } else if (p.sittingSeatId && p.sittingSeatId !== '__car_driver') {
+          const ps = curMap.seats.find((s) => s.id === p.sittingSeatId);
+          targetPeerElev = ps
+            ? getFloorElevation(curMap, ps.x, ps.y, undefined, ps.level === 2 ? 2 : ps.level === 1 ? 1 : 0)
+            : getFloorElevation(curMap, p.renderX, p.renderY, p.renderElevM);
+        } else {
+          targetPeerElev = getFloorElevation(curMap, p.renderX, p.renderY, p.renderElevM);
+        }
+        if (typeof p.renderElevM !== 'number' || !Number.isFinite(p.renderElevM)) {
+          p.renderElevM = targetPeerElev;
+        } else if (Math.abs(targetPeerElev - p.renderElevM) > 0.002) {
+          p.renderElevM += (targetPeerElev - p.renderElevM) * Math.min(1, dt * 15);
+        } else {
+          p.renderElevM = targetPeerElev;
         }
         p.audioLevel = audioEngine.getPeerAudioLevel(p.id);
 
@@ -6995,12 +7071,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
     // In 3D first-person, ignore clicks above the horizon (sky / ceiling / upper walls)
     let w: { x: number; y: number };
+    const clickStoryLvl = elevationToStoryLevel(selfElevRef.current, mapRef.current);
     if (is3DRef.current && world3dRef.current) {
       const rect = e.currentTarget.getBoundingClientRect();
-      const walkPlaneY = getStoryBaseY(
-        mapRef.current,
-        elevationToStoryLevel(selfElevRef.current, mapRef.current),
-      );
+      const walkPlaneY = selfElevRef.current;
       const hit = world3dRef.current.screenToWorldPx(e.clientX, e.clientY, rect, walkPlaneY);
       if (!hit) return;
       const b = mapRef.current.outerBounds;
@@ -7017,8 +7091,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
     // Direct click on any hinged door or drivable Pride car on 2D floorplan
     {
-      const curLvl = elevationToStoryLevel(selfElevRef.current, mapRef.current);
-      const doorHit = hitTestMapElement(mapRef.current, w.x, w.y, 'furniture', curLvl);
+      const doorHit = hitTestMapElement(mapRef.current, w.x, w.y, 'furniture', clickStoryLvl);
       if (doorHit && doorHit.kind === 'furniture') {
         const clickedItem = mapRef.current.furniture.find((f) => f.id === doorHit.id);
         if (clickedItem && isDoorKind(clickedItem.kind)) {
@@ -7032,16 +7105,53 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       }
     }
 
-    // Did user click a chair seat?
+    // Did user click an unoccupied chair seat on the SAME story level (never cross-floor or through walls!)?
+    let clickedSeat: SeatPoint | null = null;
+    let clickedSeatDist = 26;
     for (const seat of mapRef.current.seats) {
-      if (Math.hypot(seat.x - w.x, seat.y - w.y) < 24) {
-        walkTo(seat.x, seat.y, seat);
-        return;
+      const seatLvl = seat.level === 2 ? 2 : seat.level === 1 ? 1 : 0;
+      if (seatLvl !== clickStoryLvl) continue;
+      const d = Math.hypot(seat.x - w.x, seat.y - w.y);
+      if (d < clickedSeatDist) {
+        let taken = false;
+        for (const p of peersRef.current.values()) {
+          if (p.sittingSeatId === seat.id) {
+            taken = true;
+            break;
+          }
+        }
+        if (!taken) {
+          clickedSeatDist = d;
+          clickedSeat = seat;
+        }
       }
     }
+    if (clickedSeat) {
+      const s = selfRef.current;
+      if (
+        Math.hypot(clickedSeat.x - s.x, clickedSeat.y - s.y) <= 56 &&
+        !hasWallOrClosedDoorBetween(mapRef.current, s.x, s.y, clickedSeat.x, clickedSeat.y, clickStoryLvl)
+      ) {
+        s.x = clickedSeat.x;
+        s.y = clickedSeat.y;
+        s.facing = clickedSeat.facing;
+        s.sittingSeatId = clickedSeat.id;
+        pathRef.current = [];
+        pendingSeatRef.current = null;
+        if (is3DRef.current && camera3DRef.current.mode === 'first_person') {
+          camera3DRef.current.yaw = clickedSeat.facing + Math.PI / 2;
+          camera3DRef.current.fpPitch = -0.02;
+        }
+      } else {
+        walkTo(clickedSeat.x, clickedSeat.y, clickedSeat);
+      }
+      return;
+    }
 
-    // Did user click a remote peer? Walk nicely right next to them
+    // Did user click a remote peer on the SAME story level? Walk nicely right next to them
     for (const p of peersRef.current.values()) {
+      const pLvl = elevationToStoryLevel(p.renderElevM ?? p.elevM ?? 0, mapRef.current);
+      if (pLvl !== clickStoryLvl) continue;
       if (Math.hypot(p.renderX - w.x, p.renderY - w.y) < 30) {
         const angle = Math.atan2(selfRef.current.y - p.renderY, selfRef.current.x - p.renderX);
         walkTo(p.renderX + Math.cos(angle) * 56, p.renderY + Math.sin(angle) * 56);

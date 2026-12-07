@@ -5,6 +5,13 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { LightingMood, PeerState, ReactionEvent } from '../../shared/protocol';
 import type { CarDriveState } from './carPhysics';
 import { isDrivableCarKind } from './carPhysics';
+import {
+  detectEnclosedRooms,
+  findEnclosedRoomAt,
+  findRoomForFurniture,
+  type EnclosedRoom,
+  type RoomCullingIndex,
+} from './roomCulling';
 import type { Locale } from '../i18n/translations';
 import type {
   FloorRegion,
@@ -22,6 +29,7 @@ import type {
 } from '../maps/types';
 import {
   DEFAULT_PILLAR_BRICK_COLOR,
+  elevationToStoryLevel,
   findSupportingLowerWallTopY,
   getBalconyOpenSide,
   getBalconyParapetHeightM,
@@ -420,6 +428,18 @@ export class World3DEngine {
   private shadowsEnabled = true;
   private resolutionScale: number | undefined = undefined;
   private remoteCarShadowHash = '';
+  // Automatic per-room lazy loading & door-portal occlusion culling (closed classrooms aren't built or drawn!)
+  private roomCullingIndex: RoomCullingIndex | null = null;
+  private lazyRooms: Array<{
+    room: EnclosedRoom;
+    group: THREE.Group;
+    pendingCount: number;
+    built: boolean;
+    visible: boolean;
+    closeAfterSec: number;
+    materialize: () => void;
+  }> = [];
+  private readonly peerLastElev = new Map<string, number>();
   private lastWidth = 0;
   private lastHeight = 0;
   private lastDpr = 0;
@@ -1484,6 +1504,72 @@ export class World3DEngine {
       );
     }
 
+    // 2b. Room/Door lazy loading & occlusion culling: closed classrooms stay unbuilt/hidden until opened or entered!
+    if (!buildMode && this.lazyRooms.length > 0 && this.roomCullingIndex) {
+      const curSelfElev =
+        typeof selfElevM === 'number'
+          ? selfElevM
+          : getFloorElevation(map, self.renderX, self.renderY);
+      const selfLvl = elevationToStoryLevel(curSelfElev, map);
+      const selfRoom = findEnclosedRoomAt(
+        this.roomCullingIndex,
+        selfLvl,
+        self.renderX,
+        self.renderY,
+        1,
+      );
+      let visibilityChanged = false;
+      for (let i = 0; i < this.lazyRooms.length; i++) {
+        const lr = this.lazyRooms[i];
+        if (!lr.built && lr.pendingCount === 0) continue;
+        let anyDoorOpen = false;
+        for (let d = 0; d < lr.room.doorIds.length; d++) {
+          const did = lr.room.doorIds[d];
+          const anim = this.doorAnimById.get(did);
+          if (anim) {
+            if (anim.targetOpen) {
+              anyDoorOpen = true;
+              break;
+            }
+          } else {
+            const df = map.furniture.find((f) => f.id === did);
+            if (df && df.doorOpen !== false) {
+              anyDoorOpen = true;
+              break;
+            }
+          }
+        }
+        const playerInside = selfRoom !== null && selfRoom.id === lr.room.id;
+        const shouldShow = anyDoorOpen || playerInside;
+        if (shouldShow) {
+          lr.closeAfterSec = Number.POSITIVE_INFINITY;
+          if (!lr.built) {
+            lr.materialize();
+            lr.built = true;
+            visibilityChanged = true;
+          }
+          if (!lr.visible) {
+            lr.group.visible = true;
+            lr.visible = true;
+            visibilityChanged = true;
+          }
+        } else if (lr.visible) {
+          if (!Number.isFinite(lr.closeAfterSec)) {
+            // Wait for hinged door swing-close animation (~0.38s) before hiding interior props
+            lr.closeAfterSec = timeSec + 0.42;
+          } else if (timeSec >= lr.closeAfterSec) {
+            lr.group.visible = false;
+            lr.visible = false;
+            lr.closeAfterSec = Number.POSITIVE_INFINITY;
+            visibilityChanged = true;
+          }
+        }
+      }
+      if (visibilityChanged) {
+        this.shadowDirty = true;
+      }
+    }
+
     // 3. Position 3D camera smoothly with frame-rate-independent exponential damping
     const rDt = Number.isFinite(this.lastRenderSec)
       ? Math.min(0.05, Math.max(0.001, timeSec - this.lastRenderSec))
@@ -1495,13 +1581,18 @@ export class World3DEngine {
     this.dimBracketGroup.visible = !isFirstPerson;
 
     if (!Number.isFinite(this.smoothYaw)) {
+      const initSelfElev =
+        typeof selfElevM === 'number'
+          ? selfElevM
+          : getFloorElevation(map, self.renderX, self.renderY);
       this.smoothYaw = cameraState.yaw;
       this.smoothFpPitch = cameraState.fpPitch;
       this.smoothOrbitPitch = cameraState.pitch;
       this.smoothOrbitDist = cameraState.distance;
       this.smoothTargetX = cameraState.targetX * this.s;
       this.smoothTargetZ = cameraState.targetY * this.s;
-      this.smoothTargetY = buildMode ? getStoryBuildPlaneY(map, buildLevel) : 0;
+      this.smoothTargetY = buildMode ? getStoryBuildPlaneY(map, buildLevel) : initSelfElev;
+      this.fpEyeY = initSelfElev + (activeCar ? 1.07 : self.sittingSeatId ? 1.16 : 1.58);
     }
 
     const yawDelta = normalizeAngleDelta(cameraState.yaw - this.smoothYaw);
@@ -1556,7 +1647,11 @@ export class World3DEngine {
         this.camera.updateProjectionMatrix();
       }
       const orbAlpha = 1 - Math.exp(-14 * rDt);
-      const desiredTargetY = buildMode ? getStoryBuildPlaneY(map, buildLevel) : 0;
+      const walkElevY =
+        typeof selfElevM === 'number'
+          ? selfElevM
+          : getFloorElevation(map, self.renderX, self.renderY);
+      const desiredTargetY = buildMode ? getStoryBuildPlaneY(map, buildLevel) : walkElevY;
       this.smoothOrbitPitch += (cameraState.pitch - this.smoothOrbitPitch) * orbAlpha;
       this.smoothOrbitDist += (cameraState.distance - this.smoothOrbitDist) * orbAlpha;
       this.smoothTargetX += (cameraState.targetX * this.s - this.smoothTargetX) * orbAlpha;
@@ -1658,14 +1753,18 @@ export class World3DEngine {
 
     const r = hearingRadius * this.s;
     const mapSpanM = Math.max(map.outerBounds.w, map.outerBounds.h) * this.s;
+    const selfFloorY =
+      typeof selfElevM === 'number'
+        ? selfElevM
+        : getFloorElevation(map, self.renderX, self.renderY);
     const showRing =
       showHearingRing && !buildMode && !isFirstPerson && !isPrivate && !isStage && r < mapSpanM * 0.92;
     this.hearingRingMesh.visible = showRing;
     this.hearingDiscMesh.visible = showRing;
     if (showRing) {
-      this.hearingRingMesh.position.set(self.renderX * this.s, 0.035, self.renderY * this.s);
+      this.hearingRingMesh.position.set(self.renderX * this.s, selfFloorY + 0.035, self.renderY * this.s);
       this.hearingRingMesh.scale.set(r, r, 1);
-      this.hearingDiscMesh.position.set(self.renderX * this.s, 0.03, self.renderY * this.s);
+      this.hearingDiscMesh.position.set(self.renderX * this.s, selfFloorY + 0.03, self.renderY * this.s);
       this.hearingDiscMesh.scale.set(r, r, 1);
     }
 
@@ -1673,15 +1772,17 @@ export class World3DEngine {
     if (this.stagePulseMesh.visible) {
       const ph = (timeSec * 0.55) % 1;
       const r = 0.9 + ph * 6.5;
-      this.stagePulseMesh.position.set(self.renderX * this.s, 0.045, self.renderY * this.s);
+      this.stagePulseMesh.position.set(self.renderX * this.s, selfFloorY + 0.045, self.renderY * this.s);
       this.stagePulseMesh.scale.set(r, r, 1);
       (this.stagePulseMesh.material as THREE.MeshBasicMaterial).opacity = (1 - ph) * 0.55;
     }
 
     if (nearestSeat && !self.sittingSeatId && !buildMode) {
+      const seatLvl: StoryLevel = nearestSeat.level === 2 ? 2 : nearestSeat.level === 1 ? 1 : 0;
+      const seatFloorY = getFloorElevation(map, nearestSeat.x, nearestSeat.y, undefined, seatLvl);
       const pulse = 1 + Math.sin(timeSec * 4.5) * 0.08;
       this.seatRingMesh.visible = true;
-      this.seatRingMesh.position.set(nearestSeat.x * this.s, 0.05, nearestSeat.y * this.s);
+      this.seatRingMesh.position.set(nearestSeat.x * this.s, seatFloorY + 0.05, nearestSeat.y * this.s);
       this.seatRingMesh.scale.set(pulse, pulse, 1);
     } else {
       this.seatRingMesh.visible = false;
@@ -1692,7 +1793,7 @@ export class World3DEngine {
       if (age >= 0 && age < 1) {
         const r = 0.16 + age * 0.72;
         this.clickRippleMesh.visible = true;
-        this.clickRippleMesh.position.set(clickRipple.x * this.s, 0.055, clickRipple.y * this.s);
+        this.clickRippleMesh.position.set(clickRipple.x * this.s, selfFloorY + 0.055, clickRipple.y * this.s);
         this.clickRippleMesh.scale.set(r, r, 1);
         (this.clickRippleMesh.material as THREE.MeshBasicMaterial).opacity = (1 - age) * 0.75;
       } else {
@@ -1742,6 +1843,26 @@ export class World3DEngine {
 
     for (const p of peers) {
       activeIds.add(p.id);
+      let peerFloorLift: number;
+      if (typeof p.renderElevM === 'number' && Number.isFinite(p.renderElevM)) {
+        peerFloorLift = p.renderElevM;
+      } else if (typeof p.elevM === 'number' && Number.isFinite(p.elevM)) {
+        peerFloorLift = p.elevM;
+      } else if (p.sittingSeatId && p.sittingSeatId !== '__car_driver') {
+        const pSeat = map.seats.find((s) => s.id === p.sittingSeatId);
+        peerFloorLift = pSeat
+          ? getFloorElevation(
+              map,
+              pSeat.x,
+              pSeat.y,
+              undefined,
+              pSeat.level === 2 ? 2 : pSeat.level === 1 ? 1 : 0,
+            )
+          : getFloorElevation(map, p.renderX, p.renderY, this.peerLastElev.get(p.id));
+      } else {
+        peerFloorLift = getFloorElevation(map, p.renderX, p.renderY, this.peerLastElev.get(p.id));
+      }
+      this.peerLastElev.set(p.id, peerFloorLift);
       this.syncAvatarRig(p.id, {
         x: p.renderX,
         y: p.renderY,
@@ -1761,7 +1882,7 @@ export class World3DEngine {
         videoEl: p.camOn ? p.videoEl ?? null : null,
         hovered: hoveredPeerId === p.id,
         visible: true,
-        floorLift: getFloorElevation(map, p.renderX, p.renderY),
+        floorLift: peerFloorLift,
         locale,
         timeSec,
         dt: rDt,
@@ -1807,6 +1928,7 @@ export class World3DEngine {
         this.disposeAvatarRig(rig);
         this.avatarGroup.remove(rig.root);
         this.avatarRigs.delete(id);
+        this.peerLastElev.delete(id);
       }
     }
 
@@ -2012,6 +2134,8 @@ export class World3DEngine {
     this.clearGroup(this.gridGroup);
     this.roofMaterials.length = 0;
     this.doorAnimEntries.length = 0;
+    this.roomCullingIndex = null;
+    this.lazyRooms = [];
     this.doorAnimById.clear();
     this.carRigMap.clear();
     this.activeDoorAnims = 0;
@@ -2251,6 +2375,31 @@ export class World3DEngine {
       }
     }
 
+    // Detect enclosed interior rooms (classrooms, offices, kitchenettes) in walk/play mode so
+    // furniture & seats inside closed rooms stay completely UNBUILT & HIDDEN until opened or entered!
+    const roomIndex = batchStaticForWalk ? detectEnclosedRooms(map) : null;
+    this.roomCullingIndex = roomIndex;
+    const lazySeatBuckets = new Map<string, SeatPoint[]>();
+    const lazyFurnBuckets = new Map<string, FurnitureItem[]>();
+    if (roomIndex) {
+      for (const r of roomIndex.rooms) {
+        lazySeatBuckets.set(r.id, []);
+        lazyFurnBuckets.set(r.id, []);
+      }
+    }
+
+    const mountSeat = (seat: SeatPoint, seatLvl: StoryLevel, targetParent?: THREE.Group) => {
+      const obj = this.buildSeatObject(seat);
+      obj.position.y = getFloorElevation(map, seat.x, seat.y, undefined, seatLvl);
+      this.mergeStaticMeshesInRoot(obj, true);
+      obj.userData.batchStatic = true;
+      if (!batchStaticForWalk) {
+        this.tagPickable(obj, { kind: 'seat', id: seat.id }, -0.04);
+      }
+      if (targetParent) targetParent.add(obj);
+      else addToLevelGroup(seatLvl, obj);
+    };
+
     // Chairs / Seats (elevate cleanly onto stage_wood, raised platform, or 2nd floor!)
     // Skip duplicate seat mesh when a standalone single_chair / armchair furniture sits directly on top
     for (const seat of map.seats) {
@@ -2266,19 +2415,19 @@ export class World3DEngine {
           Math.hypot(f.x + f.w / 2 - seat.x, f.y + f.h / 2 - seat.y) < 16,
       );
       if (coveredByFurnChair) continue;
-      const obj = this.buildSeatObject(seat);
-      obj.position.y = getFloorElevation(map, seat.x, seat.y, undefined, seatLvl);
-      this.mergeStaticMeshesInRoot(obj, true);
-      obj.userData.batchStatic = true;
-      if (!batchStaticForWalk) {
-        this.tagPickable(obj, { kind: 'seat', id: seat.id }, -0.04);
+      if (roomIndex) {
+        const ownerRoom = findEnclosedRoomAt(roomIndex, seatLvl, seat.x, seat.y, 1);
+        if (ownerRoom) {
+          lazySeatBuckets.get(ownerRoom.id)!.push(seat);
+          continue;
+        }
       }
-      addToLevelGroup(seatLvl, obj);
+      mountSeat(seat, seatLvl);
     }
 
     // 3D Furniture & Props (cap dynamic PointLights at 8 for silky FPS on all GPUs)
     let lampLightBudget = mood === 'day' ? 2 : 7;
-    for (const item of map.furniture) {
+    const mountFurniture = (item: FurnitureItem, targetParent?: THREE.Group) => {
       const itemLvl: StoryLevel = item.level === 2 ? 2 : item.level === 1 ? 1 : 0;
       const coveredByUpperFloor =
         item.kind === 'roof_slab' &&
@@ -2568,7 +2717,55 @@ export class World3DEngine {
         const carRig = this.carRigMap.get(item.id);
         if (carRig) carRig.baseY = obj.position.y;
       }
-      addToLevelGroup(itemLvl, obj);
+      if (targetParent) targetParent.add(obj);
+      else addToLevelGroup(itemLvl, obj);
+    };
+
+    for (const item of map.furniture) {
+      if (roomIndex) {
+        const ownerRoom = findRoomForFurniture(roomIndex, item);
+        if (ownerRoom) {
+          lazyFurnBuckets.get(ownerRoom.id)!.push(item);
+          continue;
+        }
+      }
+      mountFurniture(item);
+    }
+
+    // Register deferred per-room containers: zero geometry is allocated for closed classrooms until opened!
+    if (roomIndex) {
+      for (const room of roomIndex.rooms) {
+        const pendingSeats = lazySeatBuckets.get(room.id) ?? [];
+        const pendingFurn = lazyFurnBuckets.get(room.id) ?? [];
+        if (pendingSeats.length === 0 && pendingFurn.length === 0) continue;
+        const roomGroup = new THREE.Group();
+        roomGroup.name = `lazy_room_${room.id}`;
+        roomGroup.visible = false;
+        addToLevelGroup(room.level, roomGroup);
+        this.lazyRooms.push({
+          room,
+          group: roomGroup,
+          pendingCount: pendingSeats.length + pendingFurn.length,
+          built: false,
+          visible: false,
+          closeAfterSec: Number.POSITIVE_INFINITY,
+          materialize: () => {
+            for (let i = 0; i < pendingSeats.length; i++) {
+              mountSeat(pendingSeats[i], room.level, roomGroup);
+            }
+            for (let i = 0; i < pendingFurn.length; i++) {
+              mountFurniture(pendingFurn[i], roomGroup);
+            }
+            pendingSeats.length = 0;
+            pendingFurn.length = 0;
+            this.bakeStaticLayerBatch(roomGroup);
+            roomGroup.updateMatrixWorld(true);
+            roomGroup.traverse((node) => {
+              node.matrixAutoUpdate = false;
+            });
+          },
+        });
+      }
     }
 
     // Crisp 3D architectural dimension brackets (5.0 m × 3.0 m) visible in Orbit / Build views

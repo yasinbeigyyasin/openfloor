@@ -4893,4 +4893,153 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(computeEffectiveDpr(3, 'high', 2.5)).toBe(2);
     expect(computeEffectiveDpr(NaN, 'eco', 0.1)).toBe(0.6);
   });
+
+  it('54. Online school map starts with all doors closed, floor gaps sealed, and accurate room culling', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const { detectEnclosedRooms, findEnclosedRoomAt, findRoomForFurniture } = await import(
+      '../roomCulling'
+    );
+    const { hasWallOrClosedDoorBetween, isDoorItemKind } = await import('../geometry');
+
+    const raw = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'public/online-map.openfloor.json'), 'utf8'),
+    );
+    const map = applyCustomMapPatch(raw.patch);
+
+    // 1. Every single hinged door starts closed (`doorOpen === false`)
+    const doors = map.furniture.filter((f) => isDoorItemKind(f.kind));
+    expect(doors.length).toBe(21);
+    for (const d of doors) {
+      expect(d.doorOpen).toBe(false);
+    }
+
+    // 2. Sealed north west-wing floor gap (3 lockers in NW F1 classroom stay on 0.45m plinth)
+    expect(getFloorElevation(map, 7810, 7774, 0.45)).toBeCloseTo(0.45, 2);
+
+    // 3. Stepping off F2 stair edge (4.45m) onto landing (3.45m) never drops to 0.00m underground
+    expect(getFloorElevation(map, 8200, 7820, 4.45)).toBeCloseTo(3.45, 2);
+    expect(getFloorElevation(map, 8256, 7936, 4.45)).toBeGreaterThanOrEqual(2.9);
+
+    // 4. East stoop free_stage edge never double-lifts to 0.90m when touching fl_east_stoop
+    expect(getFloorElevation(map, 8767, 8640, 0.45)).toBeCloseTo(0.45, 2);
+    // East & north entry step_stairs bridge seamlessly without a 0.00m gap
+    expect(getFloorElevation(map, 8960, 8600, 0.25)).toBeGreaterThan(0.35);
+    expect(getFloorElevation(map, 8116, 7740, 0.25)).toBeGreaterThan(0.35);
+
+    // 5. Wall/closed-door check blocks sitting through classroom walls and closed doors
+    expect(hasWallOrClosedDoorBetween(map, 8025, 8420, 7970, 8420, 0)).toBe(true); // across closed door
+    expect(hasWallOrClosedDoorBetween(map, 8025, 8600, 7970, 8600, 0)).toBe(true); // across brick wall
+    expect(hasWallOrClosedDoorBetween(map, 8150, 8500, 8180, 8520, 0)).toBe(false); // open hallway
+
+    // 6. Enclosed room culling detects all gated classrooms, leaves hallway noticeboard & open balcony visible
+    const idx = detectEnclosedRooms(map);
+    expect(idx.rooms.length).toBeGreaterThanOrEqual(16);
+    // Every single-door classroom should only bind to its own door (no false corner-door bleed!)
+    const l1EastMid = findEnclosedRoomAt(idx, 1, 8500, 8950, 0);
+    expect(l1EastMid).not.toBeNull();
+    expect(l1EastMid!.doorIds.length).toBe(1);
+    // Hallway-side noticeboard stays visible outside closed classrooms
+    const hallNotice = map.furniture.find((f) => f.id === 'item_mxcci9qm_s4il')!;
+    expect(findRoomForFurniture(idx, hallNotice)).toBeNull();
+    // Majority of classroom seats & furniture are culled while doors stay closed
+    const culledSeats = map.seats.filter(
+      (s) => findEnclosedRoomAt(idx, s.level === 2 ? 2 : s.level === 1 ? 1 : 0, s.x, s.y, 1) !== null,
+    );
+    expect(culledSeats.length).toBeGreaterThanOrEqual(130);
+    // Open F2 balcony tablet chairs remain visible outside enclosed rooms
+    const balconyChair = map.furniture.find((f) => f.id === 'item_mxdjarlb_kq50')!;
+    expect(findRoomForFurniture(idx, balconyChair)).toBeNull();
+  });
+
+  it('55. RoomManager syncs continuous elevM across join, move, peer_moved, and late-joiner welcome', () => {
+    const mkWs = () => {
+      const sent: Array<Record<string, unknown>> = [];
+      const ws = {
+        readyState: 1,
+        send: (data: string) => sent.push(JSON.parse(data) as Record<string, unknown>),
+      } as unknown as import('ws').WebSocket;
+      return { ws, sent };
+    };
+    const rm = new RoomManager();
+    const climber = mkWs();
+    const watcher = mkWs();
+
+    rm.handleMessage(
+      climber.ws,
+      JSON.stringify({
+        type: 'join',
+        roomId: 'elev-room',
+        mapId: 'blank',
+        name: 'Climber',
+        color: '#2563eb',
+        emoji: '',
+        x: 8256,
+        y: 8080,
+        elevM: 0.45,
+        micOn: false,
+        camOn: false,
+      }),
+    );
+    rm.handleMessage(
+      watcher.ws,
+      JSON.stringify({
+        type: 'join',
+        roomId: 'elev-room',
+        mapId: 'blank',
+        name: 'Watcher',
+        color: '#16a34a',
+        emoji: '',
+        x: 8200,
+        y: 8200,
+        elevM: 0.45,
+        micOn: false,
+        camOn: false,
+      }),
+    );
+
+    const wWelcome = watcher.sent.find((m) => m.type === 'welcome') as {
+      peers: Array<{ name: string; elevM?: number }>;
+    };
+    expect(wWelcome.peers[0]?.elevM).toBeCloseTo(0.45, 2);
+
+    // Climber walks up stairs to 2nd floor (+4.45m)
+    watcher.sent.length = 0;
+    rm.handleMessage(
+      climber.ws,
+      JSON.stringify({
+        type: 'move',
+        x: 8144,
+        y: 8040,
+        elevM: 4.45,
+        facing: 1.57,
+        zoneId: null,
+        sittingSeatId: null,
+      }),
+    );
+    const movedMsg = watcher.sent.find((m) => m.type === 'peer_moved') as {
+      elevM?: number;
+      x: number;
+      y: number;
+    };
+    expect(movedMsg).toBeDefined();
+    expect(movedMsg.elevM).toBeCloseTo(4.45, 2);
+
+    // Out-of-range elevation is safely clamped to [0, 20]
+    watcher.sent.length = 0;
+    rm.handleMessage(
+      climber.ws,
+      JSON.stringify({
+        type: 'move',
+        x: 8144,
+        y: 8042,
+        elevM: 999,
+        facing: 1.57,
+        zoneId: null,
+        sittingSeatId: null,
+      }),
+    );
+    const clampedMsg = watcher.sent.find((m) => m.type === 'peer_moved') as { elevM?: number };
+    expect(clampedMsg.elevM).toBe(20);
+  });
 });

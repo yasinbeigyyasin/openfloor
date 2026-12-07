@@ -189,6 +189,10 @@ export class RoomManager {
       case 'move': {
         const x = clampFinite(msg.x, 0, MAX_COORD_X, client.peer.x);
         const y = clampFinite(msg.y, 0, MAX_COORD_Y, client.peer.y);
+        const elevM =
+          typeof msg.elevM === 'number' && Number.isFinite(msg.elevM)
+            ? Number(clampFinite(msg.elevM, 0, 20, client.peer.elevM ?? 0).toFixed(2))
+            : client.peer.elevM;
         const facing = Number.isFinite(msg.facing) ? msg.facing : client.peer.facing;
         const zoneId =
           typeof msg.zoneId === 'string' && msg.zoneId.length <= 48 ? msg.zoneId : null;
@@ -199,6 +203,7 @@ export class RoomManager {
 
         client.peer.x = x;
         client.peer.y = y;
+        if (typeof elevM === 'number') client.peer.elevM = elevM;
         client.peer.facing = facing;
         client.peer.zoneId = zoneId;
         client.peer.sittingSeatId = sittingSeatId;
@@ -208,6 +213,7 @@ export class RoomManager {
           peerId: client.peer.id,
           x,
           y,
+          ...(typeof elevM === 'number' ? { elevM } : {}),
           facing,
           zoneId,
           sittingSeatId,
@@ -596,6 +602,9 @@ export class RoomManager {
       emoji: sanitizeEmoji(msg.emoji),
       x: clampFinite(msg.x, 80, MAX_COORD_X - 80, 1020),
       y: clampFinite(msg.y, 80, MAX_COORD_Y - 80, 680),
+      ...(typeof msg.elevM === 'number' && Number.isFinite(msg.elevM)
+        ? { elevM: Number(clampFinite(msg.elevM, 0, 20, 0).toFixed(2)) }
+        : {}),
       facing: Math.PI / 2,
       zoneId: null,
       status: 'available',

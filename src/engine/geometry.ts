@@ -658,6 +658,10 @@ export function getFloorElevation(
   const storyYOf = (l: StoryLevel) => (l === 2 ? story2Y : l === 1 ? story1Y : 0);
   const targetLvl: StoryLevel | null = forceLevel ?? null;
   let maxElev = targetLvl !== null ? storyYOf(targetLvl) : 0;
+  let hasMatchedSurface = targetLvl !== null;
+  // Fallback highest walkable surface at or below currentElevM so stepping off a 2nd-floor stair
+  // opening lands on the landing (e.g. 3.45m) or ground floor plinth (0.45m) instead of dropping to 0.00m!
+  let highestSurfaceBelow = 0;
 
   let onFloor2Deck = false;
   let onRoofDeck = false;
@@ -672,23 +676,35 @@ export function getFloorElevation(
     const stageLift = fl.surface === 'stage_wood' ? 0.22 : 0;
     if (flLvl === 2) {
       onRoofDeck = true;
+      const deckY = story2Y + flElev + stageLift;
+      if (currentElevM !== undefined && deckY <= currentElevM + 0.65 && deckY > highestSurfaceBelow) {
+        highestSurfaceBelow = deckY;
+      }
       if (targetLvl === 2 || (currentElevM !== undefined && currentElevM >= story2Y - 1.15)) {
-        const deckY = story2Y + flElev + stageLift;
         if (deckY > maxElev) maxElev = deckY;
+        hasMatchedSurface = true;
       }
     } else if (flLvl === 1) {
       onFloor2Deck = true;
+      const deckY = story1Y + flElev + stageLift;
+      if (currentElevM !== undefined && deckY <= currentElevM + 0.65 && deckY > highestSurfaceBelow) {
+        highestSurfaceBelow = deckY;
+      }
       if (
         targetLvl === 1 ||
         (currentElevM !== undefined && currentElevM >= story1Y - 1.15 && currentElevM < story2Y - 1.15)
       ) {
-        const deckY = story1Y + flElev + stageLift;
         if (deckY > maxElev) maxElev = deckY;
+        hasMatchedSurface = true;
       }
     } else if (targetLvl === null || targetLvl === 0) {
+      const groundY = flElev + stageLift;
+      if (currentElevM !== undefined && groundY <= currentElevM + 0.65 && groundY > highestSurfaceBelow) {
+        highestSurfaceBelow = groundY;
+      }
       if (currentElevM === undefined || currentElevM < story1Y - 1.15) {
-        const groundY = flElev + stageLift;
         if (groundY > maxElev) maxElev = groundY;
+        if (groundY > 0) hasMatchedSurface = true;
       }
     }
   }
@@ -758,6 +774,10 @@ export function getFloorElevation(
             (currentElevM !== undefined && currentElevM >= deckY - 1.15 && currentElevM <= deckY + 0.9)
           ) {
             if (deckY > maxElev) maxElev = deckY;
+            hasMatchedSurface = true;
+          }
+          if (currentElevM !== undefined && deckY <= currentElevM + 0.65 && deckY > highestSurfaceBelow) {
+            highestSurfaceBelow = deckY;
           }
         }
       }
@@ -768,31 +788,51 @@ export function getFloorElevation(
           : base + getFloorSlabBaseElevation(map, cx, cy, itLvl, 16);
       if (itLvl === 2) onRoofDeck = true;
       else if (itLvl === 1) onFloor2Deck = true;
+      if (currentElevM !== undefined && deckY <= currentElevM + 0.65 && deckY > highestSurfaceBelow) {
+        highestSurfaceBelow = deckY;
+      }
       if (
         targetLvl === itLvl ||
         (currentElevM !== undefined && currentElevM >= deckY - 1.15 && currentElevM <= deckY + 0.9)
       ) {
         if (deckY > maxElev) maxElev = deckY;
+        hasMatchedSurface = true;
       }
     } else if (it.kind === 'stone_dais' || it.kind === 'free_stage') {
-      // Stacks cleanly ON TOP of yard (0m) or any raised floor plinth (`elevM`) using custom `heightM`!
-      const slabBase = getFloorSlabBaseElevation(map, px, py, itLvl);
+      // Anchor on the dais/stage center (matching world3d.ts) so edge overlaps with adjacent stoops don't double-lift!
+      const slabBase = getFloorSlabBaseElevation(map, cx, cy, itLvl, 0);
       const daisH = getDaisHeightM(it);
       const topY = base + slabBase + daisH;
+      if (currentElevM !== undefined && topY <= currentElevM + 0.65 && topY > highestSurfaceBelow) {
+        highestSurfaceBelow = topY;
+      }
       if (
         currentElevM === undefined ||
         (currentElevM >= base + slabBase - 0.35 && currentElevM <= topY + 0.95)
       ) {
         if (topY > maxElev) maxElev = topY;
+        hasMatchedSurface = true;
       }
     } else if (it.kind === 'platform') {
-      const slabBase = getFloorSlabBaseElevation(map, cx, cy, itLvl, 12);
-      const topY = base + slabBase + offset + STAIR_FLIGHT_RISE_M;
-      if (
-        currentElevM === undefined ||
-        (currentElevM >= base + slabBase + offset - 0.3 && currentElevM <= topY + 0.65)
-      ) {
-        if (topY > maxElev) maxElev = topY;
+      // Skip fascia/apron skirts placed purely as visual edge seals (explicit heightM with high baseElevM)
+      const isApronSkirt =
+        typeof it.heightM === 'number' &&
+        Number.isFinite(it.heightM) &&
+        it.heightM >= 0.15 &&
+        offset >= 0.5;
+      if (!isApronSkirt) {
+        const slabBase = getFloorSlabBaseElevation(map, cx, cy, itLvl, 12);
+        const topY = base + slabBase + offset + STAIR_FLIGHT_RISE_M;
+        if (currentElevM !== undefined && topY <= currentElevM + 0.65 && topY > highestSurfaceBelow) {
+          highestSurfaceBelow = topY;
+        }
+        if (
+          currentElevM === undefined ||
+          (currentElevM >= base + slabBase + offset - 0.3 && currentElevM <= topY + 0.65)
+        ) {
+          if (topY > maxElev) maxElev = topY;
+          hasMatchedSurface = true;
+        }
       }
     } else if (it.kind === 'tall_stairs') {
       const slabBase = getFloorSlabBaseElevation(map, cx, cy, itLvl, 12);
@@ -821,6 +861,9 @@ export function getFloorElevation(
       const botY = base + slabBase + offset;
       const topY = botY + STAIR_FLIGHT_RISE_M;
       const elev = botY + t * STAIR_FLIGHT_RISE_M;
+      if (currentElevM !== undefined && elev <= currentElevM + 0.65 && elev > highestSurfaceBelow) {
+        highestSurfaceBelow = elev;
+      }
       if (currentElevM !== undefined) {
         // Allow stepping smoothly onto this flight when walking up from bottom OR down from top / upper slab
         const reachable =
@@ -858,6 +901,9 @@ export function getFloorElevation(
       const endY = startY + riseH;
       const t = Math.max(0, Math.min(1, (ly + hh) / Math.max(1, it.h)));
       const elev = startY + t * riseH;
+      if (currentElevM !== undefined && elev <= currentElevM + 0.65 && elev > highestSurfaceBelow) {
+        highestSurfaceBelow = elev;
+      }
       if (currentElevM !== undefined) {
         if (currentElevM >= startY - 0.55 && currentElevM <= endY + 0.65) {
           const delta = Math.abs(elev - currentElevM);
@@ -873,7 +919,66 @@ export function getFloorElevation(
   }
 
   if (bestStairElev !== null) return bestStairElev;
+  if (!hasMatchedSurface && currentElevM !== undefined && highestSurfaceBelow > maxElev) {
+    return highestSurfaceBelow;
+  }
   return maxElev;
+}
+
+/**
+ * Returns true if any solid/glass wall OR explicitly closed hinged door on `level` lies directly
+ * between `(x1, y1)` and `(x2, y2)` — prevents sitting on seats through walls or closed classroom doors!
+ */
+export function hasWallOrClosedDoorBetween(
+  map: Pick<MapDefinition, 'walls' | 'furniture'>,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  level: StoryLevel,
+): boolean {
+  const segsCross = (
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number,
+    cx: number,
+    cy: number,
+    dx: number,
+    dy: number,
+  ): boolean => {
+    const rX = bx - ax;
+    const rY = by - ay;
+    const sX = dx - cx;
+    const sY = dy - cy;
+    const denom = rX * sY - rY * sX;
+    if (Math.abs(denom) < 1e-6) return false;
+    const qpx = cx - ax;
+    const qpy = cy - ay;
+    const t = (qpx * sY - qpy * sX) / denom;
+    const u = (qpx * rY - qpy * rX) / denom;
+    return t > 0.02 && t < 0.98 && u >= -0.02 && u <= 1.02;
+  };
+
+  for (let i = 0; i < map.walls.length; i++) {
+    const w = map.walls[i];
+    if ((w.level === 2 ? 2 : w.level === 1 ? 1 : 0) !== level) continue;
+    if (w.material === 'half' || w.material === 'hedge') continue;
+    if (segsCross(x1, y1, x2, y2, w.x1, w.y1, w.x2, w.y2)) return true;
+  }
+  for (let i = 0; i < map.furniture.length; i++) {
+    const f = map.furniture[i];
+    if ((f.level === 2 ? 2 : f.level === 1 ? 1 : 0) !== level) continue;
+    if (!isDoorClosed(f)) continue;
+    const cx = f.x + f.w * 0.5;
+    const cy = f.y + f.h * 0.5;
+    const r = f.rotation ?? 0;
+    const hw = f.w * 0.5 + 4;
+    const dx = Math.cos(r) * hw;
+    const dy = Math.sin(r) * hw;
+    if (segsCross(x1, y1, x2, y2, cx - dx, cy - dy, cx + dx, cy + dy)) return true;
+  }
+  return false;
 }
 
 export function getMapPxPerMeter(map?: Pick<MapDefinition, 'pxPerMeter'> | null): number {

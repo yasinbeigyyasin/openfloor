@@ -16,6 +16,7 @@ import { computeWallCornerJoins, type WallEndJoin } from './builderCatalog';
 export interface RenderPeer extends PeerState {
   renderX: number;
   renderY: number;
+  renderElevM?: number;
   renderFacing: number;
   audioLevel: number;
   link?: AcousticLink;

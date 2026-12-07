@@ -102,6 +102,7 @@ export interface PeerState {
   emoji: string;
   x: number;
   y: number;
+  elevM?: number; // continuous walkable elevation in meters (syncs stairs, landings & upper stories)
   facing: number; // radians
   zoneId: string | null;
   status: UserStatus;
@@ -157,6 +158,7 @@ export type ClientMessage =
       emoji: string;
       x: number;
       y: number;
+      elevM?: number;
       micOn: boolean;
       camOn: boolean;
     }
@@ -164,6 +166,7 @@ export type ClientMessage =
       type: 'move';
       x: number;
       y: number;
+      elevM?: number;
       facing: number;
       zoneId: string | null;
       sittingSeatId: string | null;
@@ -258,6 +261,7 @@ export type ServerMessage =
       peerId: string;
       x: number;
       y: number;
+      elevM?: number;
       facing: number;
       zoneId: string | null;
       sittingSeatId: string | null;
