@@ -613,12 +613,12 @@ export function getFloorElevation(
         const reachable =
           (currentElevM >= botY - 0.55 && currentElevM <= topY + 0.65) ||
           (itLvl === 0 &&
-            (Math.abs(topY - (story1Y + slabBase)) < 0.25 || Math.abs(topY - story1Y) < 0.35) &&
+            (Math.abs(topY - (story1Y + slabBase)) < 0.45 || Math.abs(topY - story1Y) < 0.55) &&
             onFloor2Deck &&
             currentElevM >= story1Y - 1.15 &&
             currentElevM < story2Y - 1.15) ||
           (itLvl === 1 &&
-            (Math.abs(topY - (story2Y + slabBase)) < 0.25 || Math.abs(topY - story2Y) < 0.35) &&
+            (Math.abs(topY - (story2Y + slabBase)) < 0.45 || Math.abs(topY - story2Y) < 0.55) &&
             onRoofDeck &&
             currentElevM >= story2Y - 1.15);
         if (reachable) {

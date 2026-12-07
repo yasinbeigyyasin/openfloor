@@ -2138,7 +2138,7 @@ function drawFurniture(ctx: CanvasRenderingContext2D, item: FurnitureItem) {
         typeof item.heightM === 'number' && Number.isFinite(item.heightM) && item.heightM > 0.08
           ? Math.max(1, Math.min(12, Math.round(item.heightM / 0.15)))
           : 3;
-      const count = item.kind === 'tall_stairs' ? 16 : item.kind === 'stairs' ? 8 : stepStairCount;
+      const count = item.kind === 'tall_stairs' ? 16 : item.kind === 'stairs' ? 6 : stepStairCount;
       const rawSt = item.color ?? '#C2BCB2';
       ctx.fillStyle =
         rawSt.toUpperCase() === '#DFC7A5' || rawSt.toUpperCase() === '#D6BE99' ? '#C2BCB2' : rawSt;
@@ -2165,11 +2165,12 @@ function drawFurniture(ctx: CanvasRenderingContext2D, item: FurnitureItem) {
       ctx.moveTo(0, -item.h * 0.34);
       ctx.lineTo(0, item.h * 0.32);
       if (item.kind === 'stairs' && typeof item.baseElevM === 'number' && item.baseElevM > 0.05) {
+        const fmt = (v: number) => (Math.abs(v - Math.round(v)) < 0.04 ? v.toFixed(0) : v.toFixed(1));
         ctx.stroke();
         ctx.fillStyle = '#0F766E';
         ctx.font = 'bold 11px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(`+${item.baseElevM.toFixed(0)}→${(item.baseElevM + 1).toFixed(0)}m`, 0, 4);
+        ctx.fillText(`+${fmt(item.baseElevM)}→${fmt(item.baseElevM + 1)}m`, 0, 4);
         ctx.beginPath();
       }
       ctx.lineTo(-8, item.h * 0.2);
@@ -2302,11 +2303,21 @@ function drawFurniture(ctx: CanvasRenderingContext2D, item: FurnitureItem) {
     case 'platform': {
       ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
       ctx.rotate(item.rotation ?? 0);
-      ctx.fillStyle = item.color ?? '#E5DAC8';
+      ctx.fillStyle = item.color ?? '#CEC8BE';
       ctx.fillRect(-item.w / 2, -item.h / 2, item.w, item.h);
-      ctx.strokeStyle = item.accent ?? '#8F7A62';
+      ctx.strokeStyle = item.accent ?? '#7C7468';
       ctx.lineWidth = 4;
       ctx.strokeRect(-item.w / 2 + 2, -item.h / 2 + 2, item.w - 4, item.h - 4);
+      // Subtle stone seam cross + top elevation label for multi-flight turning landings
+      ctx.strokeStyle = 'rgba(80, 74, 66, 0.18)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(-item.w / 2 + 10, -item.h / 2 + 10, Math.max(0, item.w - 20), Math.max(0, item.h - 20));
+      const topElev = (typeof item.baseElevM === 'number' ? item.baseElevM : 0) + 1;
+      const fmtTop = Math.abs(topElev - Math.round(topElev)) < 0.04 ? topElev.toFixed(0) : topElev.toFixed(1);
+      ctx.fillStyle = topElev > 1.05 ? '#0F766E' : '#57534E';
+      ctx.font = 'bold 11px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(`+${fmtTop}m`, 0, 4);
       break;
     }
 

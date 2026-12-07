@@ -67,10 +67,10 @@ export const FURNITURE_CATALOG: FurniturePreset[] = [
   { kind: 'radiator_sm', nameFa: 'شوفاژ کوچک (۶ پره)', nameEn: 'Radiator · Small (6-Fin)', category: 'arch', w: 30, h: 10, solid: false, defaultColor: '#F1F2F4', defaultAccent: '#B8C0C8', icon: '♨️' },
   { kind: 'radiator_md', nameFa: 'شوفاژ متوسط (۱۲ پره)', nameEn: 'Radiator · Medium (12-Fin)', category: 'arch', w: 54, h: 10, solid: false, defaultColor: '#F1F2F4', defaultAccent: '#B8C0C8', icon: '♨️' },
   { kind: 'radiator_lg', nameFa: 'شوفاژ بزرگ (۲۰ پره)', nameEn: 'Radiator · Large (20-Fin)', category: 'arch', w: 84, h: 10, solid: false, defaultColor: '#F1F2F4', defaultAccent: '#B8C0C8', icon: '♨️' },
-  { kind: 'stairs', nameFa: 'پله سنگی اتصالی (۳تایی→طبقه۲)', nameEn: 'Chainable Stone Stairs (1.0m · 3→F2)', category: 'arch', w: 112, h: 96, solid: false, defaultColor: '#C2BCB2', defaultAccent: '#343A40', icon: '🪜' },
+  { kind: 'stairs', nameFa: 'پله سنگی اتصالی (شیب‌دار · 1m)', nameEn: 'Steep Chainable Stone Stairs (1.0m)', category: 'arch', w: 112, h: 64, solid: false, defaultColor: '#C2BCB2', defaultAccent: '#343A40', icon: '🪜' },
   { kind: 'tall_stairs', nameFa: 'پله سنگی یکسره (3.0m)', nameEn: 'Full-Story Stone Stairs (3.0m)', category: 'arch', w: 120, h: 192, solid: false, defaultColor: '#BEB8AE', defaultAccent: '#2F353B', icon: '🏗️' },
   { kind: 'step_stairs', nameFa: 'پله سنگی کوتاه ورودی', nameEn: 'Steep Stone Entry Steps', category: 'arch', w: 144, h: 48, solid: false, defaultColor: '#C5BFB5', defaultAccent: '#68635B', icon: '📶' },
-  { kind: 'platform', nameFa: 'پاگرد / سکوی اتصالی (1.0m)', nameEn: 'Landing / Raised Deck (1.0m)', category: 'arch', w: 160, h: 128, solid: false, defaultColor: '#CEC8BE', defaultAccent: '#7C7468', icon: '🧱' },
+  { kind: 'platform', nameFa: 'پاگرد پیچش / سطح صاف پله (تغییر سایز)', nameEn: 'Stair Turn Landing / Platform (Resizable)', category: 'arch', w: 224, h: 112, solid: false, defaultColor: '#CEC8BE', defaultAccent: '#7C7468', icon: '🧱' },
   { kind: 'roof_slab', nameFa: 'سقف و نورگیر کلاس (ابعاد آزاد)', nameEn: 'Roof & Skylight Slab (Free-Size)', category: 'arch', w: 320, h: 256, solid: false, defaultColor: '#E7E2D8', defaultAccent: '#474F58', icon: '🏠' },
   { kind: 'brick_balcony', nameFa: 'بالکن آجری آزاد (تغییر سایز)', nameEn: 'Free-Size Brick Balcony', category: 'arch', w: 192, h: 112, solid: false, defaultColor: '#A84E3A', defaultAccent: '#6E747A', icon: '🧱' },
   { kind: 'rooftop_deck', nameFa: 'پشت‌بام آماده با جان‌پناه', nameEn: 'Walkable Rooftop Deck + Parapet', category: 'arch', w: 384, h: 288, solid: false, defaultColor: '#666E76', defaultAccent: '#C5BFB5', icon: '🌤️' },
@@ -1382,6 +1382,8 @@ export interface StairChainSnapResult {
   flightNumber?: number;
   /** Resulting top elevation (meters above this item's story base) */
   topElevM?: number;
+  /** Type of chain attachment for UI feedback */
+  snapMode?: 'straight' | 'l_turn' | 'u_turn' | 'landing' | 'landing_extend' | 'below';
 }
 
 function normAngleDiff(a: number, b: number): number {
@@ -1390,14 +1392,22 @@ function normAngleDiff(a: number, b: number): number {
 }
 
 /**
- * Auto-snaps modular stone `stairs` (1.0m rise each) and landing `platform`s into seamless
- * back-to-back or L-turn vertical staircases so 3 chained stone flights climb `0 → 1 → 2 → 3.0m`
- * right onto Floor 2 (or `3 → 4 → 5 → 6.0m` onto the Rooftop!).
+ * Auto-snaps modular stone `stairs` (1.0m rise each) and turning landing `platform`s into seamless
+ * straight, 90° L-turn, or 180° U-turn switchback staircases.
+ *
+ * Typical U-turn switchback flow:
+ * 1. Chain 2 or 3 `stairs` flights back-to-back (`0 → 1 → 2m` or `0 → 1 → 2 → 3m`).
+ * 2. Snap a `platform` landing flush onto the top of the last flight — left-flush, right-flush
+ *    (leaving room right beside the incoming flight for a parallel return run!), or centered.
+ *    Additional `platform`s also snap edge-to-edge at the exact same height.
+ * 3. Place the next `stairs` flight off ANY edge of the landing — including right beside the
+ *    incoming flight heading 180° upward (U-turn switchback) or 90° sideways (L-turn). The snap
+ *    avoids overlapping the incoming flight and even auto-orients outward when hovering past an edge.
  */
 export function snapStairChain(
   furniture: FurnitureItem[],
   item: FurnitureItem,
-  maxDistPx = 92,
+  maxDistPx = 124,
 ): StairChainSnapResult {
   if (item.kind !== 'stairs' && item.kind !== 'platform') {
     return { item, snapped: false };
@@ -1408,7 +1418,15 @@ export function snapStairChain(
   const candRot = item.rotation ?? 0;
 
   let bestScore = maxDistPx;
-  let best: { x: number; y: number; rotation: number; baseElevM: number } | null = null;
+  let best: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    rotation: number;
+    baseElevM: number;
+    snapMode: StairChainSnapResult['snapMode'];
+  } | null = null;
 
   if (item.kind === 'stairs') {
     for (let i = 0; i < furniture.length; i++) {
@@ -1428,30 +1446,36 @@ export function snapStairChain(
         const botX = pcx - pfx * (prev.h / 2);
         const botY = pcy - pfy * (prev.h / 2);
         const prevBase = typeof prev.baseElevM === 'number' ? prev.baseElevM : 0;
-        const nextBase = Math.min(5, Number((prevBase + STAIR_FLIGHT_RISE_M).toFixed(2)));
+        const nextBase = Math.min(6, Number((prevBase + STAIR_FLIGHT_RISE_M).toFixed(2)));
         const angDiff = normAngleDiff(candRot, pRot);
+        const isSameDir = angDiff < 0.95;
+        const isLTurn = angDiff >= 0.95 && angDiff < 2.2;
 
-        // 1. Continue UP straight back-to-back off `prev` top step
+        // 1. Continue UP straight back-to-back off `prev` top step (only when facing same direction,
+        //    so a user who rotated 180° for a U-turn off a landing is never yanked back!)
         const straightCx = topX + pfx * (item.h / 2);
         const straightCy = topY + pfy * (item.h / 2);
         const dStraight = Math.hypot(cx - straightCx, cy - straightCy);
         const dTop = Math.hypot(cx - topX, cy - topY);
-        const isLTurn = angDiff > 0.95 && angDiff < 2.2;
 
-        if (!isLTurn && Math.min(dStraight, dTop + 14) < bestScore) {
-          // Ensure candidate isn't hovering behind the bottom entry step
+        if (isSameDir && Math.min(dStraight, dTop + 14) < bestScore) {
+          // Ensure candidate isn't hovering behind the bottom entry step or far off to the side
           const alongPrev = (cx - pcx) * pfx + (cy - pcy) * pfy;
-          if (alongPrev > prev.h * 0.15) {
+          const lateralPrev = Math.abs((cx - pcx) * Math.cos(pRot) + (cy - pcy) * Math.sin(pRot));
+          if (alongPrev > prev.h * 0.15 && lateralPrev < prev.w * 0.82) {
             bestScore = Math.min(dStraight, dTop + 14);
             best = {
               x: Math.round(straightCx - item.w / 2),
               y: Math.round(straightCy - item.h / 2),
+              w: item.w,
+              h: item.h,
               rotation: pRot,
               baseElevM: nextBase,
+              snapMode: 'straight',
             };
           }
         } else if (isLTurn) {
-          // 2. Continue UP with 90° L-turn right off `prev` top landing edge
+          // 2. Continue UP with 90° L-turn right off `prev` top edge
           const cfx = -Math.sin(candRot);
           const cfy = Math.cos(candRot);
           const turnCx = topX + pfx * (item.w / 2) + cfx * (item.h / 2);
@@ -1462,105 +1486,319 @@ export function snapStairChain(
             best = {
               x: Math.round(turnCx - item.w / 2),
               y: Math.round(turnCy - item.h / 2),
+              w: item.w,
+              h: item.h,
               rotation: candRot,
               baseElevM: nextBase,
+              snapMode: 'l_turn',
             };
           }
         }
 
-        // 3. Prepend DOWN before an already-elevated flight's bottom step
-        if (prevBase >= STAIR_FLIGHT_RISE_M - 0.01 && !isLTurn) {
+        // 3. Prepend DOWN before an already-elevated flight's bottom step (same direction only)
+        if (prevBase >= STAIR_FLIGHT_RISE_M - 0.01 && isSameDir) {
           const belowCx = botX - pfx * (item.h / 2);
           const belowCy = botY - pfy * (item.h / 2);
           const dBelow = Math.hypot(cx - belowCx, cy - belowCy);
-          if (dBelow < bestScore) {
+          const lateralPrev = Math.abs((cx - pcx) * Math.cos(pRot) + (cy - pcy) * Math.sin(pRot));
+          if (dBelow < bestScore && lateralPrev < prev.w * 0.72) {
             bestScore = dBelow;
             best = {
               x: Math.round(belowCx - item.w / 2),
               y: Math.round(belowCy - item.h / 2),
+              w: item.w,
+              h: item.h,
               rotation: pRot,
               baseElevM: Math.max(0, Number((prevBase - STAIR_FLIGHT_RISE_M).toFixed(2))),
+              snapMode: 'below',
             };
           }
         }
       } else if (prev.kind === 'platform') {
-        // 4. Continue UP departing outward from any edge of a landing platform
+        // 4. Continue UP departing outward from ANY edge of a turning landing platform
+        //    (straight, 90° L-turn, OR 180° U-turn switchback right alongside an incoming flight!)
         const pRot = prev.rotation ?? 0;
         const pCos = Math.cos(pRot);
         const pSin = Math.sin(pRot);
         const pcx = prev.x + prev.w / 2;
         const pcy = prev.y + prev.h / 2;
-        const platTop = Math.min(
-          5,
-          Number(((typeof prev.baseElevM === 'number' ? prev.baseElevM : 0) + STAIR_FLIGHT_RISE_M).toFixed(2)),
-        );
-        const cfx = -Math.sin(candRot);
-        const cfy = Math.cos(candRot);
-        const botX = cx - cfx * (item.h / 2);
-        const botY = cy - cfy * (item.h / 2);
-        // Transform candidate's bottom entry point into platform local coords
-        const dx = botX - pcx;
-        const dy = botY - pcy;
-        const lx = dx * pCos + dy * pSin;
-        const ly = -dx * pSin + dy * pCos;
+        const platBase = typeof prev.baseElevM === 'number' ? prev.baseElevM : 0;
+        const platTop = Math.min(6, Number((platBase + STAIR_FLIGHT_RISE_M).toFixed(2)));
         const hw = prev.w / 2;
         const hh = prev.h / 2;
-        // Local climbing forward direction
+
+        // Cursor center in platform local coordinates
+        const cdx = cx - pcx;
+        const cdy = cy - pcy;
+        const clx = cdx * pCos + cdy * pSin;
+        const cly = -cdx * pSin + cdy * pCos;
+
+        // Candidate's current climbing forward direction & bottom entry in platform local coords
+        const cfx = -Math.sin(candRot);
+        const cfy = Math.cos(candRot);
         const lfx = cfx * pCos + cfy * pSin;
         const lfy = -cfx * pSin + cfy * pCos;
+        const botDx = cx - cfx * (item.h / 2) - pcx;
+        const botDy = cy - cfy * (item.h / 2) - pcy;
+        const blx = botDx * pCos + botDy * pSin;
+        const bly = -botDx * pSin + botDy * pCos;
+
+        // Collect flights feeding INTO this landing edge (so U-turn flights snap cleanly beside them!)
+        const incomingByEdge: Record<number, Array<{ min: number; max: number; center: number }>> = {
+          0: [],
+          1: [],
+          2: [],
+          3: [],
+        };
+        for (let j = 0; j < furniture.length; j++) {
+          const st = furniture[j];
+          if (st.id === item.id || st.kind !== 'stairs') continue;
+          const sLvl: StoryLevel = st.level === 2 ? 2 : st.level === 1 ? 1 : 0;
+          if (sLvl !== itLvl) continue;
+          const sTop = Number(((typeof st.baseElevM === 'number' ? st.baseElevM : 0) + STAIR_FLIGHT_RISE_M).toFixed(2));
+          if (Math.abs(sTop - platTop) > 0.35) continue;
+          const sRot = st.rotation ?? 0;
+          const sfx = -Math.sin(sRot);
+          const sfy = Math.cos(sRot);
+          const sTopX = st.x + st.w / 2 + sfx * (st.h / 2);
+          const sTopY = st.y + st.h / 2 + sfy * (st.h / 2);
+          const slx = (sTopX - pcx) * pCos + (sTopY - pcy) * pSin;
+          const sly = -(sTopX - pcx) * pSin + (sTopY - pcy) * pCos;
+          const slfx = sfx * pCos + sfy * pSin;
+          const slfy = -sfx * pSin + sfy * pCos;
+          const shw = st.w / 2;
+          if (Math.abs(sly - hh) <= 22 && slfy < -0.65 && Math.abs(slx) <= hw + shw) {
+            incomingByEdge[0].push({ min: slx - shw, max: slx + shw, center: slx });
+          } else if (Math.abs(sly + hh) <= 22 && slfy > 0.65 && Math.abs(slx) <= hw + shw) {
+            incomingByEdge[1].push({ min: slx - shw, max: slx + shw, center: slx });
+          } else if (Math.abs(slx - hw) <= 22 && slfx < -0.65 && Math.abs(sly) <= hh + shw) {
+            incomingByEdge[2].push({ min: sly - shw, max: sly + shw, center: sly });
+          } else if (Math.abs(slx + hw) <= 22 && slfx > 0.65 && Math.abs(sly) <= hh + shw) {
+            incomingByEdge[3].push({ min: sly - shw, max: sly + shw, center: sly });
+          }
+        }
+
         const edges = [
-          { nx: 0, ny: 1, dist: Math.abs(ly - hh), along: Math.abs(lx) <= hw + 18, snapLx: Math.max(-hw + item.w / 2, Math.min(hw - item.w / 2, lx)), snapLy: hh },
-          { nx: 0, ny: -1, dist: Math.abs(ly + hh), along: Math.abs(lx) <= hw + 18, snapLx: Math.max(-hw + item.w / 2, Math.min(hw - item.w / 2, lx)), snapLy: -hh },
-          { nx: 1, ny: 0, dist: Math.abs(lx - hw), along: Math.abs(ly) <= hh + 18, snapLx: hw, snapLy: Math.max(-hh + item.w / 2, Math.min(hh - item.w / 2, ly)) },
-          { nx: -1, ny: 0, dist: Math.abs(lx + hw), along: Math.abs(ly) <= hh + 18, snapLx: -hw, snapLy: Math.max(-hh + item.w / 2, Math.min(hh - item.w / 2, ly)) },
+          { idx: 0, nx: 0, ny: 1, edgePos: hh, halfSpan: hw, botDist: Math.abs(bly - hh), botAlong: blx, cOut: cly - hh, cAlong: clx, axis: 'y' as const },
+          { idx: 1, nx: 0, ny: -1, edgePos: -hh, halfSpan: hw, botDist: Math.abs(bly + hh), botAlong: blx, cOut: -hh - cly, cAlong: clx, axis: 'y' as const },
+          { idx: 2, nx: 1, ny: 0, edgePos: hw, halfSpan: hh, botDist: Math.abs(blx - hw), botAlong: bly, cOut: clx - hw, cAlong: cly, axis: 'x' as const },
+          { idx: 3, nx: -1, ny: 0, edgePos: -hw, halfSpan: hh, botDist: Math.abs(blx + hw), botAlong: bly, cOut: -hw - clx, cAlong: cly, axis: 'x' as const },
         ];
+
+        const clampAlong = (val: number, halfSpan: number) => {
+          const margin = halfSpan - item.w / 2;
+          if (margin <= 0) return 0;
+          return Math.max(-margin, Math.min(margin, val));
+        };
+
         for (const e of edges) {
-          if (!e.along || e.dist > 44) continue;
-          // Must climb OUTWARD away from platform edge (dot > 0.7)
-          if (lfx * e.nx + lfy * e.ny < 0.7) continue;
-          const worldEdgeX = pcx + e.snapLx * pCos - e.snapLy * pSin;
-          const worldEdgeY = pcy + e.snapLx * pSin + e.snapLy * pCos;
-          const sCx = worldEdgeX + cfx * (item.h / 2);
-          const sCy = worldEdgeY + cfy * (item.h / 2);
-          const score = e.dist + 18;
+          const facingOut = lfx * e.nx + lfy * e.ny > 0.7;
+          const wnx = e.nx * pCos - e.ny * pSin;
+          const wny = e.nx * pSin + e.ny * pCos;
+          const autoOutRot = Math.atan2(-wnx, wny);
+
+          let useRot = candRot;
+          let rawAlong = e.botAlong;
+          let edgeDist = e.botDist;
+          let isAutoOriented = false;
+
+          if (facingOut) {
+            if (e.botDist > 76 || Math.abs(e.botAlong) > e.halfSpan + 36) continue;
+          } else {
+            // Auto-orient outward when cursor hovers cleanly outside this landing edge!
+            // Makes L-turn (90°) & U-turn (180° return beside incoming stairs) effortless even before pressing R.
+            if (e.cOut < 6 || e.cOut > item.h + 56 || Math.abs(e.cAlong) > e.halfSpan + 28) continue;
+            useRot = autoOutRot;
+            rawAlong = e.cAlong;
+            edgeDist = Math.abs(e.cOut - item.h / 2);
+            isAutoOriented = true;
+          }
+
+          const inc = incomingByEdge[e.idx];
+          let snapAlong = clampAlong(rawAlong, e.halfSpan);
+          let hasIncomingOnEdge = inc.length > 0;
+
+          if (hasIncomingOnEdge) {
+            // If auto-orienting while hovering right on top of the incoming flight, skip it so we don't fight straight chains
+            const insideIncoming = inc.some(
+              (span) => rawAlong > span.min + 10 && rawAlong < span.max - 10,
+            );
+            if (isAutoOriented && insideIncoming && e.halfSpan * 2 < item.w * 1.65) {
+              continue;
+            }
+            // Shift flush alongside the incoming flight so U-turn switchback stairs sit side-by-side with 0 overlap!
+            for (const span of inc) {
+              const leftEdge = snapAlong - item.w / 2;
+              const rightEdge = snapAlong + item.w / 2;
+              const overlaps = leftEdge < span.max - 0.1 && rightEdge > span.min + 0.1;
+              const rightCand = span.max + item.w / 2;
+              const leftCand = span.min - item.w / 2;
+              const rightFits = rightCand + item.w / 2 <= e.halfSpan + 10;
+              const leftFits = leftCand - item.w / 2 >= -e.halfSpan - 10;
+              if (overlaps) {
+                if (rightFits && leftFits) {
+                  snapAlong = rawAlong >= span.center ? rightCand : leftCand;
+                } else if (rightFits) {
+                  snapAlong = rightCand;
+                } else if (leftFits) {
+                  snapAlong = leftCand;
+                } else {
+                  // Narrow custom landing: allow small overhang beside incoming flight if user holds to that side
+                  const preferRight = rawAlong >= span.center;
+                  const cand = preferRight ? rightCand : leftCand;
+                  if (Math.abs(cand) <= e.halfSpan + item.w * 0.15) {
+                    snapAlong = cand;
+                  }
+                }
+              } else if (rightFits && Math.abs(leftEdge - span.max) <= 14) {
+                // Magnetic 0px seam lock right alongside the incoming flight
+                snapAlong = rightCand;
+              } else if (leftFits && Math.abs(rightEdge - span.min) <= 14) {
+                snapAlong = leftCand;
+              }
+            }
+            // If cursor is clearly directly over the incoming flight while auto-orienting, only snap if shifted cleanly beside it
+            if (isAutoOriented && insideIncoming && Math.abs(rawAlong - snapAlong) > item.w * 0.92) {
+              continue;
+            }
+          }
+
+          const snapLx = e.axis === 'y' ? snapAlong : e.edgePos;
+          const snapLy = e.axis === 'y' ? e.edgePos : snapAlong;
+          const ufx = -Math.sin(useRot);
+          const ufy = Math.cos(useRot);
+          const worldEdgeX = pcx + snapLx * pCos - snapLy * pSin;
+          const worldEdgeY = pcy + snapLx * pSin + snapLy * pCos;
+          const sCx = worldEdgeX + ufx * (item.h / 2);
+          const sCy = worldEdgeY + ufy * (item.h / 2);
+          const centerDist = Math.hypot(cx - sCx, cy - sCy);
+          // Give landing edges strong priority over lower flights right beside them
+          const score = isAutoOriented
+            ? Math.min(edgeDist + 10, centerDist + 4)
+            : Math.min(edgeDist + 2, centerDist);
+
           if (score < bestScore) {
             bestScore = score;
+            const snapMode: StairChainSnapResult['snapMode'] = hasIncomingOnEdge
+              ? 'u_turn'
+              : Object.values(incomingByEdge).some((arr) => arr.length > 0) &&
+                  (incomingByEdge[e.idx ^ 1]?.length ?? 0) === 0
+                ? 'l_turn'
+                : 'straight';
             best = {
               x: Math.round(sCx - item.w / 2),
               y: Math.round(sCy - item.h / 2),
-              rotation: candRot,
+              w: item.w,
+              h: item.h,
+              rotation: useRot,
               baseElevM: platTop,
+              snapMode,
             };
           }
         }
       }
     }
   } else {
-    // `platform` landing snapping flush onto the top edge of an existing `stairs` flight
+    // `platform` turning landing snapping:
+    // A) Flush onto the top edge of any `stairs` flight (left-flush, right-flush for U-turns, or centered!)
+    // B) Edge-to-edge onto an existing `platform` at the EXACT same height (for wider / L-shape landings!)
+    const shortSide = Math.min(item.w, item.h);
+    const longSide = Math.max(item.w, item.h);
+
     for (let i = 0; i < furniture.length; i++) {
       const prev = furniture[i];
-      if (prev.id === item.id || prev.kind !== 'stairs') continue;
+      if (prev.id === item.id) continue;
       const pLvl: StoryLevel = prev.level === 2 ? 2 : prev.level === 1 ? 1 : 0;
       if (pLvl !== itLvl) continue;
-      const pRot = prev.rotation ?? 0;
-      const pfx = -Math.sin(pRot);
-      const pfy = Math.cos(pRot);
-      const pcx = prev.x + prev.w / 2;
-      const pcy = prev.y + prev.h / 2;
-      const topX = pcx + pfx * (prev.h / 2);
-      const topY = pcy + pfy * (prev.h / 2);
       const prevBase = typeof prev.baseElevM === 'number' ? prev.baseElevM : 0;
-      const idealCx = topX + pfx * (item.h / 2);
-      const idealCy = topY + pfy * (item.h / 2);
-      const d = Math.hypot(cx - idealCx, cy - idealCy);
-      if (d < bestScore) {
-        bestScore = d;
-        best = {
-          x: Math.round(idealCx - item.w / 2),
-          y: Math.round(idealCy - item.h / 2),
-          rotation: pRot,
-          baseElevM: prevBase,
-        };
+
+      if (prev.kind === 'stairs') {
+        const pRot = prev.rotation ?? 0;
+        const pfx = -Math.sin(pRot);
+        const pfy = Math.cos(pRot);
+        const prx = Math.cos(pRot);
+        const pry = Math.sin(pRot);
+        const pcx = prev.x + prev.w / 2;
+        const pcy = prev.y + prev.h / 2;
+        const topX = pcx + pfx * (prev.h / 2);
+        const topY = pcy + pfy * (prev.h / 2);
+
+        // Keep cardinal-aligned platforms rotation=0 with swapped (w, h) so 4-corner free resizing always works!
+        const isEastWest = Math.abs(pfx) > 0.99;
+        const isNorthSouth = Math.abs(pfy) > 0.99;
+        const platDepth = shortSide;
+        const platSpan = longSide;
+        const outW = isEastWest ? platDepth : isNorthSouth ? platSpan : item.w;
+        const outH = isEastWest ? platSpan : isNorthSouth ? platDepth : item.h;
+        const outRot = isEastWest || isNorthSouth ? 0 : pRot;
+
+        // 3 magnetic alignments along top edge: centered, flush-left (room to turn right), flush-right (room to turn left)
+        const effSpan = isEastWest || isNorthSouth ? platSpan : item.w;
+        const effDepth = isEastWest || isNorthSouth ? platDepth : item.h;
+        const shift = Math.max(0, (effSpan - prev.w) / 2);
+        const offsets = shift > 6 ? [0, shift, -shift] : [0];
+
+        for (const off of offsets) {
+          const candCx = topX + pfx * (effDepth / 2) + prx * off;
+          const candCy = topY + pfy * (effDepth / 2) + pry * off;
+          const d = Math.hypot(cx - candCx, cy - candCy);
+          if (d < bestScore) {
+            bestScore = d;
+            best = {
+              x: Math.round(candCx - outW / 2),
+              y: Math.round(candCy - outH / 2),
+              w: outW,
+              h: outH,
+              rotation: outRot,
+              baseElevM: prevBase,
+              snapMode: 'landing',
+            };
+          }
+        }
+      } else if (prev.kind === 'platform') {
+        const pRot = prev.rotation ?? 0;
+        const normPRot = Math.abs(((pRot % Math.PI) + Math.PI) % Math.PI);
+        if (normPRot > 0.05 && Math.abs(normPRot - Math.PI) > 0.05) continue;
+        const pcx = prev.x + prev.w / 2;
+        const pcy = prev.y + prev.h / 2;
+        const iw = item.w;
+        const ih = item.h;
+        const cands = [
+          // East & West extensions (match Y top/bottom/center)
+          { x: prev.x + prev.w, y: prev.y },
+          { x: prev.x + prev.w, y: prev.y + prev.h - ih },
+          { x: prev.x - iw, y: prev.y },
+          { x: prev.x - iw, y: prev.y + prev.h - ih },
+          // South & North extensions (match X left/right/center)
+          { x: prev.x, y: prev.y + prev.h },
+          { x: prev.x + prev.w - iw, y: prev.y + prev.h },
+          { x: prev.x, y: prev.y - ih },
+          { x: prev.x + prev.w - iw, y: prev.y - ih },
+        ];
+        // Also centered on each side if sizes differ
+        if (prev.w !== iw || prev.h !== ih) {
+          cands.push(
+            { x: prev.x + prev.w, y: Math.round(pcy - ih / 2) },
+            { x: prev.x - iw, y: Math.round(pcy - ih / 2) },
+            { x: Math.round(pcx - iw / 2), y: prev.y + prev.h },
+            { x: Math.round(pcx - iw / 2), y: prev.y - ih },
+          );
+        }
+        for (const c of cands) {
+          const d = Math.hypot(cx - (c.x + iw / 2), cy - (c.y + ih / 2)) + 10;
+          if (d < bestScore) {
+            bestScore = d;
+            best = {
+              x: Math.round(c.x),
+              y: Math.round(c.y),
+              w: iw,
+              h: ih,
+              rotation: 0,
+              baseElevM: prevBase,
+              snapMode: 'landing_extend',
+            };
+          }
+        }
       }
     }
   }
@@ -1573,12 +1811,15 @@ export function snapStairChain(
       ...item,
       x: best.x,
       y: best.y,
+      w: best.w,
+      h: best.h,
       rotation: best.rotation,
       ...(best.baseElevM > 0.001 ? { baseElevM: best.baseElevM } : { baseElevM: undefined }),
     },
     snapped: true,
     flightNumber,
     topElevM,
+    snapMode: best.snapMode,
   };
 }
 
@@ -3434,6 +3675,7 @@ export function resolveResizableBounds(
     if (
       !f ||
       (!isDaisOrStageKind(f.kind) &&
+        f.kind !== 'platform' &&
         f.kind !== 'brick_balcony' &&
         f.kind !== 'roof_slab' &&
         f.kind !== 'rooftop_deck')

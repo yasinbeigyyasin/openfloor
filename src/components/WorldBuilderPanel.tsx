@@ -185,6 +185,7 @@ interface WorldBuilderPanelProps {
   selectedWallBaseElevM?: number;
   selectedWallPlasterCount?: number;
   selectedStairElevM?: number | null;
+  selectedStairRunPx?: number | null;
   selectedFloorElevM?: number | null;
   selectedStepStairsInfo?: { heightM: number; widthM: number; depthM: number } | null;
   selectedStageInfo?: {
@@ -234,6 +235,7 @@ interface WorldBuilderPanelProps {
   onDuplicateSelected: () => void;
   onResizeSelected: (dw: number, dh: number) => void;
   onAdjustSelectedStairElev?: (deltaM: number) => void;
+  onSetSelectedStairRunPx?: (runPx: number) => void;
   onChangeSelectedFloorElev?: (elevM: number) => void;
   onChangeSelectedFloorPreset?: (presetIdx: number) => void;
   onUpdateSelectedStepStairs?: (patch: { heightM?: number; widthM?: number; depthM?: number }) => void;
@@ -290,6 +292,7 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
   selectedWallBaseElevM = 0,
   selectedWallPlasterCount = 0,
   selectedStairElevM = null,
+  selectedStairRunPx = null,
   selectedFloorElevM = null,
   selectedStepStairsInfo = null,
   selectedStageInfo = null,
@@ -315,6 +318,7 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
   onDuplicateSelected,
   onResizeSelected,
   onAdjustSelectedStairElev,
+  onSetSelectedStairRunPx,
   onChangeSelectedFloorElev,
   onChangeSelectedFloorPreset,
   onUpdateSelectedStepStairs,
@@ -385,6 +389,8 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
       (furnCat === 'seating' && it.kind === 'tablet_chair') ||
       (furnCat === 'school' &&
         (isRadiatorKind(it.kind) ||
+          it.kind === 'stairs' ||
+          it.kind === 'platform' ||
           it.kind === 'free_stage' ||
           it.kind === 'pillar' ||
           it.kind === 'brick_balcony' ||
@@ -1210,28 +1216,70 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                   </div>
                 )}
                 {selectedStairElevM !== null && onAdjustSelectedStairElev && (
-                  <div className="col-span-2 flex items-center justify-between rounded-lg border border-teal-200 bg-teal-50/85 px-2 py-1">
-                    <span className="text-[10.5px] font-bold text-teal-900">
-                      {locale === 'fa'
-                        ? `ارتفاع شروع پله: +${selectedStairElevM.toFixed(1)}→${(selectedStairElevM + 1).toFixed(1)}m`
-                        : `Stair height: +${selectedStairElevM.toFixed(1)}→${(selectedStairElevM + 1).toFixed(1)}m`}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => onAdjustSelectedStairElev(-1)}
-                        className="rounded border border-teal-300 bg-white px-1.5 py-0.5 text-[10px] font-bold text-teal-900 hover:bg-teal-100 cursor-pointer"
-                      >
-                        -1m
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onAdjustSelectedStairElev(1)}
-                        className="rounded border border-teal-300 bg-white px-1.5 py-0.5 text-[10px] font-bold text-teal-900 hover:bg-teal-100 cursor-pointer"
-                      >
-                        +1m
-                      </button>
+                  <div className="col-span-2 space-y-1.5 rounded-lg border border-teal-200 bg-teal-50/85 px-2 py-1.5">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[10.5px] font-bold text-teal-900">
+                        {selectedFurnitureKind === 'platform'
+                          ? locale === 'fa'
+                            ? `🧱 تراز پاگرد: +${(selectedStairElevM + 1).toFixed(1)}m`
+                            : `🧱 Landing top: +${(selectedStairElevM + 1).toFixed(1)}m`
+                          : locale === 'fa'
+                            ? `🪜 تراز پله: +${selectedStairElevM.toFixed(1)}→${(selectedStairElevM + 1).toFixed(1)}m`
+                            : `🪜 Stair: +${selectedStairElevM.toFixed(1)}→${(selectedStairElevM + 1).toFixed(1)}m`}
+                      </span>
+                      <div className="flex items-center gap-0.5">
+                        {([-1, -0.5, 0.5, 1] as const).map((delta) => (
+                          <button
+                            key={delta}
+                            type="button"
+                            onClick={() => onAdjustSelectedStairElev(delta)}
+                            className="rounded border border-teal-300 bg-white px-1 py-0.5 text-[9.5px] font-bold text-teal-900 hover:bg-teal-100 cursor-pointer"
+                          >
+                            {delta > 0 ? `+${delta}` : `${delta}`}
+                          </button>
+                        ))}
+                      </div>
                     </div>
+                    {selectedFurnitureKind === 'stairs' &&
+                      selectedStairRunPx !== null &&
+                      onSetSelectedStairRunPx && (
+                        <div className="flex items-center justify-between gap-1 border-t border-teal-200/70 pt-1">
+                          <span className="text-[9.5px] font-semibold text-teal-800">
+                            {locale === 'fa' ? 'شیب پله:' : 'Slope:'}
+                          </span>
+                          <div className="flex items-center gap-0.5">
+                            {[
+                              { px: 52, fa: 'تند 40°', en: '40°' },
+                              { px: 64, fa: '35°', en: '35°' },
+                              { px: 78, fa: '29°', en: '29°' },
+                              { px: 96, fa: 'ملایم 25°', en: '25°' },
+                            ].map((opt) => {
+                              const active = Math.abs(selectedStairRunPx - opt.px) <= 4;
+                              return (
+                                <button
+                                  key={opt.px}
+                                  type="button"
+                                  onClick={() => onSetSelectedStairRunPx(opt.px)}
+                                  className={`rounded border px-1 py-0.5 text-[9px] font-bold cursor-pointer ${
+                                    active
+                                      ? 'border-teal-700 bg-teal-700 text-white'
+                                      : 'border-teal-300 bg-white text-teal-900 hover:bg-teal-100'
+                                  }`}
+                                >
+                                  {locale === 'fa' ? opt.fa : opt.en}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    {selectedFurnitureKind === 'platform' && (
+                      <div className="text-[9.5px] text-teal-800">
+                        {locale === 'fa'
+                          ? '↘️ از ۴ گوشه قابل تغییر سایز است — می‌توانید پله بعدی را به هر لبه (حتی برگشت ۱۸۰° کنار پله قبلی) بچسبانید.'
+                          : '↘️ Drag any of the 4 corners to resize — snap the next upward flight off any edge (including 180° U-turn beside incoming stairs).'}
+                      </div>
+                    )}
                   </div>
                 )}
                 {selectedBoardInfo && onUpdateSelectedBoard && (
@@ -2479,6 +2527,7 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
             {(config.furnitureKind === 'stairs' ||
               config.furnitureKind === 'tall_stairs' ||
               config.furnitureKind === 'step_stairs' ||
+              config.furnitureKind === 'platform' ||
               isDaisOrStageKind(config.furnitureKind) ||
               config.furnitureKind === 'teacher_desk') && (
               <div className="rounded-xl border border-stone-300/80 bg-stone-100/80 p-2">
@@ -2492,13 +2541,17 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                         ? locale === 'fa'
                           ? 'نوع سنگ نیم‌سن'
                           : 'Stone dais finish'
-                        : config.furnitureKind === 'teacher_desk'
+                        : config.furnitureKind === 'platform'
                           ? locale === 'fa'
-                            ? 'نوع سنگ میز معلم نیم‌گرد'
-                            : 'Stone desk finish'
-                          : locale === 'fa'
-                            ? 'نوع سنگ پله'
-                            : 'Stone stair finish'}
+                            ? 'نوع سنگ پاگرد پیچش'
+                            : 'Turning landing stone'
+                          : config.furnitureKind === 'teacher_desk'
+                            ? locale === 'fa'
+                              ? 'نوع سنگ میز معلم نیم‌گرد'
+                              : 'Stone desk finish'
+                            : locale === 'fa'
+                              ? 'نوع سنگ پله'
+                              : 'Stone stair finish'}
                   </span>
                   <span className="text-stone-900">
                     {[...STONE_COLORS, ...STAGE_WOOD_COLORS].find(
@@ -2999,8 +3052,34 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
             {(config.furnitureKind === 'stairs' ||
               config.furnitureKind === 'step_stairs' ||
               config.furnitureKind === 'platform') && (
-              <div className="rounded-xl border border-[#b68a5c]/35 bg-[#f7efe3] px-2.5 py-1.5 text-[10.5px] leading-relaxed text-[#5e4228]">
-                🪜 {t.builder.stairsWalkTip}
+              <div className="space-y-1.5 rounded-xl border border-[#b68a5c]/35 bg-[#f7efe3] px-2.5 py-2 text-[10.5px] leading-relaxed text-[#5e4228]">
+                {(config.furnitureKind === 'stairs' || config.furnitureKind === 'platform') && (
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => onChangeConfig({ tool: 'furniture', furnitureKind: 'stairs' })}
+                      className={`rounded-lg border px-2 py-1 text-[10px] font-bold transition cursor-pointer ${
+                        config.furnitureKind === 'stairs'
+                          ? 'border-teal-700 bg-teal-700 text-white shadow-xs'
+                          : 'border-[#b68a5c]/40 bg-white/90 text-[#5e4228] hover:bg-white'
+                      }`}
+                    >
+                      🪜 {locale === 'fa' ? 'پله شیب‌دار (+1m)' : 'Steep Flight (+1m)'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeConfig({ tool: 'furniture', furnitureKind: 'platform' })}
+                      className={`rounded-lg border px-2 py-1 text-[10px] font-bold transition cursor-pointer ${
+                        config.furnitureKind === 'platform'
+                          ? 'border-teal-700 bg-teal-700 text-white shadow-xs'
+                          : 'border-[#b68a5c]/40 bg-white/90 text-[#5e4228] hover:bg-white'
+                      }`}
+                    >
+                      🧱 {locale === 'fa' ? 'پاگرد پیچش (L/U)' : 'Turn Landing (L/U)'}
+                    </button>
+                  </div>
+                )}
+                <div>🪜 {t.builder.stairsWalkTip}</div>
               </div>
             )}
 

@@ -7453,13 +7453,13 @@ export class World3DEngine {
         // Steep architectural carved stone / granite staircase with dark forged-iron handrails!
         const isTall = item.kind === 'tall_stairs';
         const sw = Math.max(1.25, w);
-        const sd = Math.max(isTall ? 2.6 : 1.25, h);
+        const sd = Math.max(isTall ? 2.6 : 1.0, h);
         const storySpan =
           item.level === 1
             ? Math.max(LEVEL_HEIGHT_M, this.storyBaseY[2] - this.storyBaseY[1])
             : Math.max(LEVEL_HEIGHT_M, this.storyBaseY[1]);
         const totalH = isTall ? storySpan : STAIR_FLIGHT_RISE_M;
-        const steps = isTall ? 16 : 7;
+        const steps = isTall ? 16 : 6;
         const treadD = sd / steps;
         const riserH = totalH / steps;
         const baseElev = !isTall && typeof item.baseElevM === 'number' && item.baseElevM > 0.05 ? item.baseElevM : 0;
@@ -8404,45 +8404,86 @@ export class World3DEngine {
       }
 
       case 'platform': {
-        const pw = Math.max(1.2, w);
-        const pd = Math.max(1.2, h);
+        const pw = Math.max(1.1, w);
+        const pd = Math.max(1.1, h);
         const ph = STAIR_FLIGHT_RISE_M;
         const baseElev = typeof item.baseElevM === 'number' && item.baseElevM > 0.05 ? item.baseElevM : 0;
-        const totalCoreH = ph - 0.14 + baseElev;
         const topMat = this.makeStoneMaterial(item.color ?? '#CEC8BE', ghost, 0.72);
         const trimMat = std(item.accent ?? '#7C7468', 0.64);
-        const coreMat = std('#B8B1A5', 0.86);
+        const coreMat = this.makeStoneMaterial('#B8B1A5', ghost, 0.86);
 
-        // Recessed structural base (grounded down to story floor even when elevated for L/U stair landings!)
-        const baseCore = new THREE.Mesh(
-          new THREE.BoxGeometry(Math.max(0.6, pw - 0.12), totalCoreH, Math.max(0.6, pd - 0.12)),
-          coreMat,
-        );
-        baseCore.position.set(0, (ph - 0.14 - baseElev) / 2, 0);
-        baseCore.castShadow = !ghost;
-        baseCore.receiveShadow = !ghost;
-
+        // Flush walkable carved-stone landing deck sitting at exact top elevation `ph` (`baseElev + 1.0m` total)
         const deck = new THREE.Mesh(
-          new RoundedBoxGeometry(pw, 0.14, pd, 2, 0.016),
+          new RoundedBoxGeometry(pw, 0.14, pd, 2, 0.014),
           topMat,
         );
         deck.position.set(0, ph - 0.07, 0);
         deck.castShadow = !ghost;
         deck.receiveShadow = !ghost;
 
-        const plinthRim = new THREE.Mesh(
-          new THREE.BoxGeometry(pw + 0.04, 0.1, pd + 0.04),
-          trimMat,
-        );
-        plinthRim.position.set(0, 0.05, 0);
-        plinthRim.receiveShadow = !ghost;
-
         const topTrim = new THREE.Mesh(
           new THREE.BoxGeometry(pw + 0.04, 0.06, pd + 0.04),
           trimMat,
         );
         topTrim.position.set(0, ph - 0.14, 0);
-        group.add(baseCore, deck, plinthRim, topTrim);
+        group.add(deck, topTrim);
+
+        if (baseElev >= 0.85) {
+          // Elevated mid-stair turning landing (after 2–3+ flights): architectural thick underside slab
+          // + grounded corner support piers so the hallway underneath stays open & realistic!
+          const soffitH = 0.14;
+          const soffit = new THREE.Mesh(
+            new THREE.BoxGeometry(Math.max(0.6, pw - 0.08), soffitH, Math.max(0.6, pd - 0.08)),
+            coreMat,
+          );
+          soffit.position.set(0, ph - 0.14 - soffitH / 2, 0);
+          soffit.castShadow = !ghost;
+          soffit.receiveShadow = !ghost;
+          group.add(soffit);
+
+          const colTopY = ph - 0.14 - soffitH;
+          const colBotY = -baseElev;
+          const colH = Math.max(0.25, colTopY - colBotY);
+          const colSize = 0.22;
+          const insetX = Math.max(0.18, pw / 2 - colSize / 2 - 0.08);
+          const insetZ = Math.max(0.18, pd / 2 - colSize / 2 - 0.08);
+          const xCoords = pw > 3.6 ? [-insetX, 0, insetX] : [-insetX, insetX];
+          const zCoords = pd > 3.6 ? [-insetZ, 0, insetZ] : [-insetZ, insetZ];
+          for (const cxPos of xCoords) {
+            for (const czPos of zCoords) {
+              if (xCoords.length === 3 && zCoords.length === 3 && cxPos === 0 && czPos === 0) continue;
+              const col = new THREE.Mesh(new THREE.BoxGeometry(colSize, colH, colSize), coreMat);
+              col.position.set(cxPos, colBotY + colH / 2, czPos);
+              col.castShadow = !ghost;
+              col.receiveShadow = !ghost;
+              const footing = new THREE.Mesh(
+                new THREE.BoxGeometry(colSize + 0.08, 0.09, colSize + 0.08),
+                trimMat,
+              );
+              footing.position.set(cxPos, colBotY + 0.045, czPos);
+              footing.receiveShadow = !ghost;
+              group.add(col, footing);
+            }
+          }
+        } else {
+          // Ground-level / 1st-flight solid recessed stone pedestal grounded cleanly down to story floor
+          const totalCoreH = ph - 0.14 + baseElev;
+          const baseCore = new THREE.Mesh(
+            new THREE.BoxGeometry(Math.max(0.6, pw - 0.12), totalCoreH, Math.max(0.6, pd - 0.12)),
+            coreMat,
+          );
+          baseCore.position.set(0, (ph - 0.14 - baseElev) / 2, 0);
+          baseCore.castShadow = !ghost;
+          baseCore.receiveShadow = !ghost;
+
+          const plinthRim = new THREE.Mesh(
+            new THREE.BoxGeometry(pw + 0.04, 0.1, pd + 0.04),
+            trimMat,
+          );
+          plinthRim.position.set(0, -baseElev + 0.05, 0);
+          plinthRim.receiveShadow = !ghost;
+          group.add(baseCore, plinthRim);
+        }
         break;
       }
 
@@ -10196,6 +10237,40 @@ export class World3DEngine {
         tag.position.set(prevCx * this.s, ghost.position.y + ph + 0.48, prevCy * this.s);
         this.previewGroup.add(tag);
       }
+      if (preview.item.kind === 'stairs' || preview.item.kind === 'platform') {
+        const bElev = typeof preview.item.baseElevM === 'number' ? preview.item.baseElevM : 0;
+        const topE = bElev + STAIR_FLIGHT_RISE_M;
+        const fmtE = (v: number) => (Math.abs(v - Math.round(v)) < 0.04 ? v.toFixed(0) : v.toFixed(1));
+        let label = '';
+        if (preview.item.kind === 'stairs') {
+          const runM = Math.max(1.0, preview.item.h / this.ppm);
+          const deg = Math.round((Math.atan2(STAIR_FLIGHT_RISE_M, runM) * 180) / Math.PI);
+          const fNo = Math.max(1, Math.round(topE / STAIR_FLIGHT_RISE_M));
+          label =
+            locale === 'fa'
+              ? bElev > 0.05
+                ? `🪜 پله ${fNo} (متصل ✓) · +${fmtE(bElev)}→${fmtE(topE)}m · ${deg}°`
+                : `🪜 پله ۱ · 0→${fmtE(topE)}m · شیب ${deg}°`
+              : bElev > 0.05
+                ? `🪜 Flight ${fNo} (snapped ✓) · +${fmtE(bElev)}→${fmtE(topE)}m · ${deg}°`
+                : `🪜 Flight 1 · 0→${fmtE(topE)}m · ${deg}°`;
+        } else {
+          const wM = (preview.item.w / this.ppm).toFixed(1);
+          const hM = (preview.item.h / this.ppm).toFixed(1);
+          label =
+            locale === 'fa'
+              ? `🧱 پاگرد پیچش · سطح +${fmtE(topE)}m · ${wM}×${hM}m`
+              : `🧱 Turn Landing · top +${fmtE(topE)}m · ${wM}×${hM}m`;
+        }
+        const tag = this.makePillSprite(label, locale, {
+          bg: bElev > 0.05 ? 'rgba(15, 118, 110, 0.94)' : 'rgba(68, 64, 60, 0.92)',
+          fg: '#F8FAFC',
+          border: bElev > 0.05 ? '#2DD4BF' : '#D6D3D1',
+          scale: 0.4,
+        });
+        tag.position.set(prevCx * this.s, ghost.position.y + STAIR_FLIGHT_RISE_M + 0.58, prevCy * this.s);
+        this.previewGroup.add(tag);
+      }
       if (preview.item.kind === 'brick_balcony') {
         const wM = (preview.item.w / this.ppm).toFixed(1);
         const hM = (preview.item.h / this.ppm).toFixed(1);
@@ -10706,6 +10781,10 @@ export class World3DEngine {
             rLvl === 1
               ? Math.max(2.98, this.storyBaseY[2] - this.storyBaseY[1])
               : Math.max(2.98, this.storyBaseY[1]);
+          break;
+        }
+        if (f.kind === 'platform') {
+          slabElevM += (typeof f.baseElevM === 'number' ? f.baseElevM : 0) + STAIR_FLIGHT_RISE_M + 0.02;
           break;
         }
         if (f.kind === 'brick_balcony') {

@@ -3033,13 +3033,13 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         if (mounted.snapped) return mounted.item;
       }
       if (preset.kind === 'stairs' || preset.kind === 'platform') {
-        // Auto-chain back-to-back or L-turn stone stairs so 3 flights climb 0→1→2→3.0m straight to Floor 2 (or +3→6m to Rooftop)!
+        // Auto-chain straight, 90° L-turn, or 180° U-turn switchback stone stairs & turning landings!
         const rawCenter: FurnitureItem = {
           ...temp,
           x: wx - preset.w / 2,
           y: wy - preset.h / 2,
         };
-        const chained = snapStairChain(mapRef.current.furniture, rawCenter, 96);
+        const chained = snapStairChain(mapRef.current.furniture, rawCenter, 128);
         if (chained.snapped) return chained.item;
       }
       if (preset.kind === 'step_stairs') {
@@ -3786,18 +3786,27 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         });
         if (windowWasCut) {
           pushToast(tRef.current.builder.windowCutToast);
+        } else if (placed.kind === 'platform') {
+          const top = (typeof placed.baseElevM === 'number' ? placed.baseElevM : 0) + 1;
+          const fmt = Math.abs(top - Math.round(top)) < 0.04 ? top.toFixed(0) : top.toFixed(1);
+          pushToast(
+            locale === 'fa'
+              ? `🧱 پاگرد پیچش در تراز +${fmt}m ثبت شد — حالا پله بعدی را کنار یا روی هر لبه بگذارید!`
+              : `🧱 Turn landing placed at +${fmt}m — snap the next upward flight off any edge!`,
+          );
         } else if (placed.kind === 'stairs' && typeof placed.baseElevM === 'number' && placed.baseElevM > 0.05) {
           const base = placed.baseElevM;
           const top = base + 1;
-          const flightNo = Math.round(top);
+          const fmt = (v: number) => (Math.abs(v - Math.round(v)) < 0.04 ? v.toFixed(0) : v.toFixed(1));
+          const flightNo = Math.max(1, Math.round(top));
           pushToast(
             locale === 'fa'
               ? flightNo === 3
-                ? `🪜 پله ۳/۳ متصل شد (+${base.toFixed(0)}→${top.toFixed(0)}m · رسید به طبقه بعد!)`
-                : `🪜 پله ${flightNo} متصل شد (+${base.toFixed(0)}→${top.toFixed(0)}m)`
+                ? `🪜 پله ۳ متصل شد (+${fmt(base)}→${fmt(top)}m · آماده پاگرد یا طبقه بعد!)`
+                : `🪜 پله ${flightNo} متصل شد (+${fmt(base)}→${fmt(top)}m)`
               : flightNo === 3
-                ? `🪜 Flight 3/3 chained (+${base.toFixed(0)}→${top.toFixed(0)}m · Reaches next story!)`
-                : `🪜 Flight ${flightNo} chained (+${base.toFixed(0)}→${top.toFixed(0)}m)`,
+                ? `🪜 Flight 3 chained (+${fmt(base)}→${fmt(top)}m · Ready for landing or next story!)`
+                : `🪜 Flight ${flightNo} chained (+${fmt(base)}→${fmt(top)}m)`,
           );
         }
         return;
@@ -6183,6 +6192,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 ? (selFurn.baseElevM ?? 0)
                 : null
             }
+            selectedStairRunPx={selFurn && selFurn.kind === 'stairs' ? selFurn.h : null}
             selectedFloorElevM={selectedFloorElevM}
             selectedFloorSurface={selFloorObj?.surface ?? null}
             selectedFloorColor={selFloorObj?.color ?? null}
@@ -6227,8 +6237,20 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
               mutateMap((draft) => {
                 const it = draft.furniture.find((f) => f.id === targetId);
                 if (!it || (it.kind !== 'stairs' && it.kind !== 'platform')) return;
-                const next = Math.max(0, Math.min(5, Number(((it.baseElevM ?? 0) + deltaM).toFixed(2))));
+                const next = Math.max(0, Math.min(6, Number(((it.baseElevM ?? 0) + deltaM).toFixed(2))));
                 it.baseElevM = next > 0.001 ? next : undefined;
+              });
+            }}
+            onSetSelectedStairRunPx={(runPx) => {
+              if (selectedTarget?.kind !== 'furniture') return;
+              const targetId = selectedTarget.id;
+              const clamped = Math.max(44, Math.min(120, Math.round(runPx)));
+              mutateMap((draft) => {
+                const it = draft.furniture.find((f) => f.id === targetId);
+                if (!it || it.kind !== 'stairs') return;
+                const cy = it.y + it.h / 2;
+                it.h = clamped;
+                it.y = Math.round(cy - clamped / 2);
               });
             }}
             onChangeSelectedFloorElev={(elevM) => {

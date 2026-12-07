@@ -3682,4 +3682,216 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(rtBal?.accent).toBe('#575D63');
     expect(rtBal?.level).toBe(1);
   });
+
+  it('steeper chainable stone stairs & resizable turning landing support 2-3 flight L/U-turn switchbacks', () => {
+    const stairPreset = FURNITURE_CATALOG.find((p) => p.kind === 'stairs')!;
+    const platPreset = FURNITURE_CATALOG.find((p) => p.kind === 'platform')!;
+    // Steeper default run: 64px (~1.45m) for 1.0m rise (~34.5° slope)
+    expect(stairPreset.w).toBe(112);
+    expect(stairPreset.h).toBe(64);
+    const slopeDeg = (Math.atan2(STAIR_FLIGHT_RISE_M, stairPreset.h / 44) * 180) / Math.PI;
+    expect(slopeDeg).toBeGreaterThan(33);
+    expect(slopeDeg).toBeLessThan(37);
+    // Double-wide default landing fits two parallel 112px flights side-by-side (U-turn)
+    expect(platPreset.w).toBe(224);
+    expect(platPreset.h).toBe(112);
+
+    // 1. Chain 2 steep flights straight up (+Y): 0 -> 1.0m -> 2.0m
+    const f1 = {
+      id: 'st_1',
+      kind: 'stairs' as const,
+      x: 400,
+      y: 200,
+      w: 112,
+      h: 64,
+      rotation: 0,
+      solid: false,
+    };
+    const s2 = snapStairChain([f1], {
+      id: 'st_2',
+      kind: 'stairs',
+      x: 404,
+      y: 260,
+      w: 112,
+      h: 64,
+      rotation: 0,
+      solid: false,
+    });
+    expect(s2.snapped).toBe(true);
+    expect(s2.snapMode).toBe('straight');
+    expect(s2.item.y).toBe(264);
+    expect(s2.item.baseElevM).toBeCloseTo(1.0, 2);
+
+    // 2. Snap a turning landing flush-left at top of flight 2 (leaving x=[512..624] free for U-turn return!)
+    const platSnap = snapStairChain([f1, s2.item], {
+      id: 'plat_mid',
+      kind: 'platform',
+      x: 408,
+      y: 325,
+      w: 224,
+      h: 112,
+      rotation: 0,
+      solid: false,
+    });
+    expect(platSnap.snapped).toBe(true);
+    expect(platSnap.snapMode).toBe('landing');
+    expect(platSnap.item.x).toBe(400);
+    expect(platSnap.item.y).toBe(328);
+    expect(platSnap.item.rotation).toBe(0);
+    expect(platSnap.item.baseElevM).toBeCloseTo(1.0, 2);
+    expect(platSnap.topElevM).toBeCloseTo(2.0, 2);
+
+    // 3. Snap a second landing edge-to-edge alongside the first at the EXACT same height
+    const platExt = snapStairChain([f1, s2.item, platSnap.item], {
+      id: 'plat_ext',
+      kind: 'platform',
+      x: 618,
+      y: 332,
+      w: 224,
+      h: 112,
+      rotation: 0,
+      solid: false,
+    });
+    expect(platExt.snapped).toBe(true);
+    expect(platExt.snapMode).toBe('landing_extend');
+    expect(platExt.item.x).toBe(624);
+    expect(platExt.item.y).toBe(328);
+    expect(platExt.item.baseElevM).toBeCloseTo(1.0, 2);
+
+    // 4. Snap flight 3 as a 180° U-turn switchback right beside flight 2 (explicit rotation = PI)
+    const uTurnExplicit = snapStairChain([f1, s2.item, platSnap.item], {
+      id: 'st_3',
+      kind: 'stairs',
+      x: 510,
+      y: 270,
+      w: 112,
+      h: 64,
+      rotation: Math.PI,
+      solid: false,
+    });
+    expect(uTurnExplicit.snapped).toBe(true);
+    expect(uTurnExplicit.snapMode).toBe('u_turn');
+    expect(uTurnExplicit.item.x).toBe(512); // flush beside f2 [400..512] with 0 overlap!
+    expect(uTurnExplicit.item.y).toBe(264);
+    expect(uTurnExplicit.item.baseElevM).toBeCloseTo(2.0, 2);
+    expect(uTurnExplicit.topElevM).toBeCloseTo(3.0, 2);
+
+    // 4b. Auto-orient U-turn even when user hasn't pressed R yet (rotation = 0, cursor beside incoming flight)
+    const uTurnAuto = snapStairChain([f1, s2.item, platSnap.item], {
+      id: 'st_3_auto',
+      kind: 'stairs',
+      x: 515,
+      y: 266,
+      w: 112,
+      h: 64,
+      rotation: 0,
+      solid: false,
+    });
+    expect(uTurnAuto.snapped).toBe(true);
+    expect(uTurnAuto.snapMode).toBe('u_turn');
+    expect(uTurnAuto.item.x).toBe(512);
+    expect(uTurnAuto.item.y).toBe(264);
+    expect(Math.abs(Math.abs(uTurnAuto.item.rotation ?? 0) - Math.PI)).toBeLessThan(0.01);
+    expect(uTurnAuto.item.baseElevM).toBeCloseTo(2.0, 2);
+
+    // 5. Chain flight 4 (3.0 -> 4.0m) straight off the U-turn flight 3 heading -Y
+    const s4 = snapStairChain([f1, s2.item, platSnap.item, uTurnExplicit.item], {
+      id: 'st_4',
+      kind: 'stairs',
+      x: 514,
+      y: 205,
+      w: 112,
+      h: 64,
+      rotation: Math.PI,
+      solid: false,
+    });
+    expect(s4.snapped).toBe(true);
+    expect(s4.snapMode).toBe('straight');
+    expect(s4.item.x).toBe(512);
+    expect(s4.item.y).toBe(200);
+    expect(s4.item.baseElevM).toBeCloseTo(3.0, 2);
+    expect(s4.topElevM).toBeCloseTo(4.0, 2);
+
+    // 6. Also verify 90° L-turn departing East (+X) off the right edge of the landing
+    const lTurn = snapStairChain([f1, s2.item, platSnap.item], {
+      id: 'st_l',
+      kind: 'stairs',
+      x: 622,
+      y: 350,
+      w: 112,
+      h: 64,
+      rotation: -Math.PI / 2,
+      solid: false,
+    });
+    expect(lTurn.snapped).toBe(true);
+    expect(lTurn.snapMode).toBe('l_turn');
+    expect(lTurn.item.baseElevM).toBeCloseTo(2.0, 2);
+
+    // 7. Also verify 3-flight straight chain -> landing at +3.0m -> U-turn flight 4 (3->4m)
+    const s3Straight = snapStairChain([f1, s2.item], {
+      id: 'st_3s',
+      kind: 'stairs',
+      x: 400,
+      y: 330,
+      w: 112,
+      h: 64,
+      rotation: 0,
+      solid: false,
+    });
+    expect(s3Straight.item.baseElevM).toBeCloseTo(2.0, 2);
+    const plat3 = snapStairChain([f1, s2.item, s3Straight.item], {
+      id: 'plat_3',
+      kind: 'platform',
+      x: 400,
+      y: 392,
+      w: 224,
+      h: 112,
+      rotation: 0,
+      solid: false,
+    });
+    expect(plat3.snapped).toBe(true);
+    expect(plat3.topElevM).toBeCloseTo(3.0, 2);
+
+    // 8. East-West stair snaps an axis-aligned (rotation = 0, swapped w/h) landing so 4-corner resize works!
+    const ewStair = {
+      id: 'st_ew',
+      kind: 'stairs' as const,
+      x: 800,
+      y: 500,
+      w: 112,
+      h: 64,
+      rotation: -Math.PI / 2, // climbs +X
+      solid: false,
+    };
+    const ewPlat = snapStairChain([ewStair], {
+      id: 'plat_ew',
+      kind: 'platform',
+      x: 880,
+      y: 495,
+      w: 224,
+      h: 112,
+      rotation: 0,
+      solid: false,
+    });
+    expect(ewPlat.snapped).toBe(true);
+    expect(ewPlat.item.rotation).toBe(0);
+    expect(ewPlat.item.w).toBe(112);
+    expect(ewPlat.item.h).toBe(224);
+
+    // 9. Smooth walkability across 2 flights -> landing (+2.0m) -> U-turn flight 3 -> flight 4 (+4.0m) + 4-corner resize
+    const m = cloneMap(getMap('blank'));
+    m.furniture = [f1, s2.item, platSnap.item, uTurnExplicit.item, s4.item, ewPlat.item];
+    expect(getFloorElevation(m, 456, 232, 0.4)).toBeCloseTo(0.5, 2); // mid flight 1
+    expect(getFloorElevation(m, 456, 296, 1.3)).toBeCloseTo(1.5, 2); // mid flight 2
+    expect(getFloorElevation(m, 456, 384, 1.95)).toBeCloseTo(2.0, 2); // on turning landing (left)
+    expect(getFloorElevation(m, 568, 384, 2.0)).toBeCloseTo(2.0, 2); // turning right across landing
+    expect(getFloorElevation(m, 568, 296, 2.3)).toBeCloseTo(2.5, 2); // mid U-turn flight 3
+    expect(getFloorElevation(m, 568, 232, 3.3)).toBeCloseTo(3.5, 2); // mid flight 4
+
+    // 4-corner free resize works on both North-South and East-West snapped landings
+    const pBounds = resolveResizableBounds(m, { kind: 'furniture', id: 'plat_mid' });
+    expect(pBounds?.furnitureId).toBe('plat_mid');
+    const ewBounds = resolveResizableBounds(m, { kind: 'furniture', id: 'plat_ew' });
+    expect(ewBounds?.furnitureId).toBe('plat_ew');
+  });
 });
