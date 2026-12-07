@@ -3495,6 +3495,20 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         });
         if (mounted.snapped) return mounted.item;
       }
+      if (preset.kind === 'wall_flag') {
+        // Auto-snap wall flags completely flush onto either face of the nearest solid/brick/cement wall!
+        const rawCenter: FurnitureItem = {
+          ...temp,
+          x: wx - preset.w / 2,
+          y: wy - preset.h / 2,
+        };
+        const mounted = snapWallMountToWall(mapRef.current.walls, rawCenter, {
+          tolerance: 76,
+          allowWindowWalls: false,
+          faceGapPx: 0.25,
+        });
+        if (mounted.snapped) return mounted.item;
+      }
       if (preset.kind === 'free_whiteboard') {
         temp.heightM = cfg.boardHeightM;
         temp.mountY = cfg.boardMountY;
@@ -4240,7 +4254,43 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       }
 
       if (cfg.tool === 'furniture') {
-        const placed = buildFurnitureFromCursor(wClamped.x, wClamped.y, cfg);
+        let placed = buildFurnitureFromCursor(wClamped.x, wClamped.y, cfg);
+        // When pointing directly at a 3D wall face with `wall_flag`, mount flush right at the clicked spot & height!
+        if (cfg.furnitureKind === 'wall_flag') {
+          const hit = pickWallFaceAt(e.clientX, e.clientY, wClamped);
+          const wl = hit ? mapRef.current.walls.find((x) => x.id === hit.wallId) : undefined;
+          if (hit && wl) {
+            const dx = wl.x2 - wl.x1;
+            const dy = wl.y2 - wl.y1;
+            const len = Math.max(1, Math.hypot(dx, dy));
+            const ux = dx / len;
+            const uy = dy / len;
+            const frontNx = -uy;
+            const frontNy = ux;
+            const sideSign = hit.side === 'back' ? -1 : 1;
+            const margin = Math.min(placed.w / 2, len * 0.48);
+            const centerS = Math.max(margin, Math.min(len - margin, hit.u * len));
+            const offset = wl.thickness / 2 + placed.h / 2 + 0.25;
+            const snapCx = wl.x1 + ux * centerS + frontNx * sideSign * offset;
+            const snapCy = wl.y1 + uy * centerS + frontNy * sideSign * offset;
+            const rot = hit.side === 'front' ? Math.atan2(uy, ux) : Math.atan2(-uy, -ux);
+            const renderPpm = Math.min(getMapPxPerMeter(mapRef.current), 50);
+            const flagHm = Math.max(1.35, placed.w / renderPpm) / 1.75;
+            const wallHm = wl.heightM ?? 2.92;
+            const clickY = typeof hit.v === 'number' ? hit.v * wallHm : 1.92;
+            const mountY = Number(
+              Math.max(0.25, Math.min(Math.max(0.25, wallHm - flagHm - 0.08), clickY - flagHm / 2)).toFixed(2),
+            );
+            placed = {
+              ...placed,
+              x: Number((snapCx - placed.w / 2).toFixed(1)),
+              y: Number((snapCy - placed.h / 2).toFixed(1)),
+              rotation: rot,
+              mountY,
+              level: wl.level,
+            };
+          }
+        }
         placed.id = makeId('item');
         if (cfg.buildLevel >= 1 && !isUpperLevelItemSupported(mapRef.current, placed, cfg.buildLevel)) {
           pushToast(
@@ -4249,6 +4299,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 placed.kind === 'window_frame' ||
                 placed.kind === 'chalkboard' ||
                 placed.kind === 'noticeboard' ||
+                placed.kind === 'wall_flag' ||
                 isRadiatorKind(placed.kind)
                 ? '⛔ این مورد باید روی یکی از دیوارهای همین طبقه قرار بگیرد!'
                 : placed.kind === 'pillar' || placed.kind === 'railing'
@@ -5491,6 +5542,45 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
               : '🪟 Wall-only window — move cursor onto a solid or brick wall';
           setRoomActionHint((prev) => (prev?.label === lbl ? prev : { label: lbl, tone: 'orange' }));
         }
+      } else if (cfg.tool === 'furniture' && cfg.furnitureKind === 'wall_flag') {
+        eraseHoverRef.current = null;
+        setEraseHoverLabel((prev) => (prev === null ? prev : null));
+        const hit = pickWallFaceAt(e.clientX, e.clientY, w);
+        const wl = hit ? mapRef.current.walls.find((x) => x.id === hit.wallId) : undefined;
+        let ghostItem = buildFurnitureFromCursor(clamped.x, clamped.y, cfg);
+        if (hit && wl) {
+          const dx = wl.x2 - wl.x1;
+          const dy = wl.y2 - wl.y1;
+          const len = Math.max(1, Math.hypot(dx, dy));
+          const ux = dx / len;
+          const uy = dy / len;
+          const frontNx = -uy;
+          const frontNy = ux;
+          const sideSign = hit.side === 'back' ? -1 : 1;
+          const margin = Math.min(ghostItem.w / 2, len * 0.48);
+          const centerS = Math.max(margin, Math.min(len - margin, hit.u * len));
+          const offset = wl.thickness / 2 + ghostItem.h / 2 + 0.25;
+          const snapCx = wl.x1 + ux * centerS + frontNx * sideSign * offset;
+          const snapCy = wl.y1 + uy * centerS + frontNy * sideSign * offset;
+          const rot = hit.side === 'front' ? Math.atan2(uy, ux) : Math.atan2(-uy, -ux);
+          const renderPpm = Math.min(getMapPxPerMeter(mapRef.current), 50);
+          const flagHm = Math.max(1.35, ghostItem.w / renderPpm) / 1.75;
+          const wallHm = wl.heightM ?? 2.92;
+          const clickY = typeof hit.v === 'number' ? hit.v * wallHm : 1.92;
+          const mountY = Number(
+            Math.max(0.25, Math.min(Math.max(0.25, wallHm - flagHm - 0.08), clickY - flagHm / 2)).toFixed(2),
+          );
+          ghostItem = {
+            ...ghostItem,
+            x: Number((snapCx - ghostItem.w / 2).toFixed(1)),
+            y: Number((snapCy - ghostItem.h / 2).toFixed(1)),
+            rotation: rot,
+            mountY,
+            level: wl.level,
+          };
+        }
+        builderPreviewRef.current = { kind: 'furniture', item: ghostItem };
+        setRoomActionHint((prev) => (prev === null ? prev : null));
       } else if (cfg.tool === 'furniture' && cfg.furnitureKind === 'free_whiteboard') {
         eraseHoverRef.current = null;
         setEraseHoverLabel((prev) => (prev === null ? prev : null));
@@ -6384,6 +6474,18 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
               if (f) {
                 f.x = moveFinalX;
                 f.y = moveFinalY;
+                if (f.kind === 'wall_flag') {
+                  const res = snapWallMountToWall(draft.walls, f, {
+                    tolerance: 76,
+                    allowWindowWalls: false,
+                    faceGapPx: 0.25,
+                  });
+                  if (res.snapped) {
+                    f.x = res.item.x;
+                    f.y = res.item.y;
+                    f.rotation = res.item.rotation;
+                  }
+                }
               }
             } else if (moveTarget.kind === 'seat') {
               const s = draft.seats.find((it) => it.id === moveTarget.id);

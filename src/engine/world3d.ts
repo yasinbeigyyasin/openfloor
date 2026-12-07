@@ -7923,7 +7923,7 @@ export class World3DEngine {
       }
 
       case 'wall_flag': {
-        // Wall-mounted horizontal Lion & Sun (Pahlavi) flag with gilded hanging rod, finials & subtle cloth ripple
+        // Wall-mounted horizontal Lion & Sun (Pahlavi) flag anchored FLUSH against local -h/2 (wall face)!
         const fw = Math.max(1.35, w);
         const fh = fw / 1.75; // authentic 7:4 Iranian flag proportion
         const cyFlag =
@@ -7934,29 +7934,38 @@ export class World3DEngine {
         const bracketMat = std('#2E3238', 0.42, 0.72);
         const fringeMat = std('#E4B93B', 0.55, 0.38);
 
-        // Top gilded crossbar rod + ornate spherical finials + two slim wall mounting brackets
-        const rodY = cyFlag + fh / 2 + 0.025;
+        // `snapWallMountToWall` places the wall face precisely at local z = -h/2 (with +Z pointing outward into the room).
+        // Anchor mounting brackets slightly into -h/2 and hang the rod & cloth right at +2.6cm off the wall face (clears plaster with zero visible gap!).
+        const wallFaceZ = -h * 0.5;
+        const hangZ = wallFaceZ + 0.026;
+
+        // Top gilded crossbar rod + ornate spherical finials + two flush wall mounting brackets
+        const rodY = cyFlag + fh / 2 + 0.022;
         const rod = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.022, 0.022, fw + 0.22, 10),
+          new THREE.CylinderGeometry(0.018, 0.018, fw + 0.2, 10),
           rodMat,
         );
         rod.rotation.z = Math.PI / 2;
-        rod.position.set(0, rodY, 0);
+        rod.position.set(0, rodY, hangZ);
         rod.castShadow = !ghost;
         group.add(rod);
 
         for (const s of [-1, 1]) {
-          const fin = new THREE.Mesh(new THREE.SphereGeometry(0.044, 10, 8), rodMat);
-          fin.position.set(s * (fw / 2 + 0.13), rodY, 0);
-          const tip = new THREE.Mesh(new THREE.ConeGeometry(0.024, 0.055, 8), rodMat);
+          const fin = new THREE.Mesh(new THREE.SphereGeometry(0.038, 10, 8), rodMat);
+          fin.position.set(s * (fw / 2 + 0.12), rodY, hangZ);
+          const tip = new THREE.Mesh(new THREE.ConeGeometry(0.02, 0.048, 8), rodMat);
           tip.rotation.z = s * (-Math.PI / 2);
-          tip.position.set(s * (fw / 2 + 0.18), rodY, 0);
-          const brk = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.04, 0.095), bracketMat);
-          brk.position.set(s * (fw * 0.4), rodY, 0);
-          group.add(fin, tip, brk);
+          tip.position.set(s * (fw / 2 + 0.165), rodY, hangZ);
+          // Bracket extends from inside the wall face (-0.025m) out to the hanging rod so it never floats
+          const brkDepth = 0.064;
+          const brk = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.034, brkDepth), bracketMat);
+          brk.position.set(s * (fw * 0.4), rodY, wallFaceZ + brkDepth * 0.5 - 0.026);
+          const wallPlate = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.068, 0.012), rodMat);
+          wallPlate.position.set(s * (fw * 0.4), rodY, wallFaceZ + 0.004);
+          group.add(fin, tip, brk, wallPlate);
         }
 
-        // Subtle sculpted hanging cloth geometry on BOTH faces so the flag hangs cleanly off either side of a wall
+        // Subtle sculpted hanging cloth flush against the wall (facing outward toward +Z, plus upright back face if free-placed)
         const clothMat = ghost
           ? new THREE.MeshStandardMaterial({
               color: '#1E963B',
@@ -7977,24 +7986,24 @@ export class World3DEngine {
             const vx = pos.getX(i);
             const vy = pos.getY(i);
             const drop = Math.max(0, (fh / 2 - vy) / fh); // 0 pinned at top rod -> 1 at bottom hem
-            const fold = Math.sin((vx / fw) * Math.PI * 5.0) * 0.016 * (0.25 + 0.75 * drop);
+            // Gentle outward-only drape waves (never dipping back into the wall plane!)
+            const fold = (0.5 + 0.5 * Math.sin((vx / fw) * Math.PI * 5.0)) * 0.014 * (0.2 + 0.8 * drop);
             pos.setZ(i, fold * zSign);
           }
           geo.computeVertexNormals();
           const m = new THREE.Mesh(geo, clothMat);
-          m.position.set(0, cyFlag, zSign * 0.028);
+          m.position.set(0, cyFlag, hangZ + zSign * 0.006);
           if (zSign === -1) m.rotation.y = Math.PI;
           m.castShadow = !ghost;
           m.receiveShadow = !ghost;
           return m;
         };
 
-        // Thin backing core + front/back printed Lion & Sun fabric faces (upright on both sides!)
-        const core = new THREE.Mesh(new THREE.BoxGeometry(fw - 0.01, fh - 0.01, 0.026), bracketMat);
-        core.position.set(0, cyFlag, 0);
-        // Thin decorative gold bottom trim piping
-        const bottomTrim = new THREE.Mesh(new THREE.BoxGeometry(fw, 0.022, 0.068), fringeMat);
-        bottomTrim.position.set(0, cyFlag - fh / 2 - 0.008, 0);
+        const core = new THREE.Mesh(new THREE.BoxGeometry(fw - 0.008, fh - 0.008, 0.008), bracketMat);
+        core.position.set(0, cyFlag, hangZ);
+        // Slim decorative gold bottom hem piping
+        const bottomTrim = new THREE.Mesh(new THREE.BoxGeometry(fw, 0.02, 0.024), fringeMat);
+        bottomTrim.position.set(0, cyFlag - fh / 2 - 0.007, hangZ + 0.005);
         group.add(core, buildClothFace(1), buildClothFace(-1), bottomTrim);
         break;
       }

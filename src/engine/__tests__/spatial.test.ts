@@ -4562,12 +4562,22 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
       x: 520,
       y: 418,
       w: 96,
-      h: 10,
+      h: 4,
       solid: false,
       level: 1 as const,
       color: '#D4A017',
     };
     const wFlagFloating = { ...wFlagOnWall, id: 'wf_float', x: 520, y: 650 };
+
+    // Verify flush wall snap aligns back edge (local -h/2) right onto the wall face (y = 420 + 7 = 427)
+    const { snapWallMountToWall } = await import('../builderCatalog');
+    const snappedFlag = snapWallMountToWall(
+      m.walls,
+      { ...wFlagOnWall, y: 446 },
+      { tolerance: 76, allowWindowWalls: false, faceGapPx: 0.25 },
+    );
+    expect(snappedFlag.snapped).toBe(true);
+    expect(snappedFlag.item.y).toBeCloseTo(427.3, 1);
 
     expect(isUpperLevelItemSupported(m, wFlagOnWall, 1)).toBe(true);
     expect(isUpperLevelItemSupported(m, wFlagFloating, 1)).toBe(false);
