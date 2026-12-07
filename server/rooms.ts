@@ -104,7 +104,9 @@ interface ClientRecord {
   lastReactionAt: number;
   lastWaveAt: number;
   lastMapUpdateAt: number;
-  lastVoiceAt: number;
+  lastCarPoseAt: number;
+  voiceTokens: number;
+  voiceRefillAt: number;
 }
 
 interface RoomRecord {
@@ -408,6 +410,72 @@ export class RoomManager {
         break;
       }
 
+      case 'car_pose': {
+        // Ultra-lightweight ~110-byte live Pride 131 pose sync (replaces sending 126KB full map patches while driving!)
+        const now = Date.now();
+        if (msg.driving && now - client.lastCarPoseAt < 24) return;
+        if (typeof msg.carId !== 'string' || !msg.carId) return;
+        const carId = msg.carId.slice(0, 48);
+        const cx = clampFinite(msg.x, 0, MAX_COORD_X, 500);
+        const cy = clampFinite(msg.y, 0, MAX_COORD_Y, 500);
+        const rot = typeof msg.rotation === 'number' && Number.isFinite(msg.rotation) ? msg.rotation : 0;
+        const vx = clampFinite(msg.vx, -1200, 1200, 0);
+        const vy = clampFinite(msg.vy, -1200, 1200, 0);
+        const steerAngle = clampFinite(msg.steerAngle, -1.2, 1.2, 0);
+        const speedMps = clampFinite(msg.speedMps, 0, 60, 0);
+        const driftIntensity = clampFinite(msg.driftIntensity, 0, 1.5, 0);
+
+        // Persist exact car corner position in room.customMap so late joiners see where it is parked
+        if (room.customMap) {
+          const f = room.customMap.furniture.find((it) => it.id === carId && it.kind === 'pride_car');
+          if (!f && this.playOnly) return;
+          if (f) {
+            f.x = Number((cx - f.w * 0.5).toFixed(1));
+            f.y = Number((cy - f.h * 0.5).toFixed(1));
+            f.rotation = rot;
+          }
+        }
+        client.lastCarPoseAt = now;
+
+        this.broadcastExcept(room, client.peer.id, {
+          type: 'car_pose',
+          carId,
+          driverId: msg.driving ? client.peer.id : null,
+          x: Number(cx.toFixed(1)),
+          y: Number(cy.toFixed(1)),
+          rotation: Number(rot.toFixed(4)),
+          vx: Number(vx.toFixed(1)),
+          vy: Number(vy.toFixed(1)),
+          steerAngle: Number(steerAngle.toFixed(3)),
+          speedMps: Number(speedMps.toFixed(2)),
+          driftIntensity: Number(driftIntensity.toFixed(2)),
+        });
+        break;
+      }
+
+      case 'door_toggle': {
+        // Ultra-lightweight ~60-byte live hinged door toggle (zero full-map payload!)
+        if (typeof msg.doorId !== 'string' || !msg.doorId) return;
+        const doorId = msg.doorId.slice(0, 48);
+        const open = Boolean(msg.open);
+        if (room.customMap) {
+          const f = room.customMap.furniture.find(
+            (it) => it.id === doorId && HINGED_DOOR_KINDS.has(it.kind),
+          );
+          if (!f && this.playOnly) return;
+          if (f) {
+            f.doorOpen = open;
+          }
+        }
+        this.broadcastExcept(room, client.peer.id, {
+          type: 'door_toggle',
+          doorId,
+          open,
+          byId: client.peer.id,
+        });
+        break;
+      }
+
       case 'signal': {
         if (typeof msg.targetId !== 'string' || !msg.payload || typeof msg.payload !== 'object') {
           return;
@@ -424,24 +492,31 @@ export class RoomManager {
       }
 
       case 'voice_chunk': {
-        // Lightweight fallback audio relay strictly for nearby peers whose P2P WebRTC failed/blocked (no TURN)
+        // Lightweight fallback audio relay using a token bucket so TCP bursts on jittery networks are NEVER dropped!
         const now = Date.now();
-        if (now - client.lastVoiceAt < 28) return;
+        const elapsedSec = Math.max(0, (now - client.voiceRefillAt) / 1000);
+        client.voiceRefillAt = now;
+        client.voiceTokens = Math.min(10, client.voiceTokens + elapsedSec * 20);
+        if (client.voiceTokens < 1) return;
+
         if (
           !Array.isArray(msg.targets) ||
           msg.targets.length === 0 ||
           typeof msg.data !== 'string' ||
           msg.data.length === 0 ||
-          msg.data.length > 2400
+          msg.data.length > 4200
         ) {
           return;
         }
-        client.lastVoiceAt = now;
-        const sr = clampFinite(msg.sr, 6000, 16000, 8000);
+        client.voiceTokens -= 1;
+        const sr = clampFinite(msg.sr, 6000, 16000, 12000);
+        const seq =
+          typeof msg.seq === 'number' && Number.isFinite(msg.seq) ? Math.floor(msg.seq) : undefined;
         const payload = JSON.stringify({
           type: 'voice_chunk',
           fromId: client.peer.id,
           sr,
+          ...(seq !== undefined ? { seq } : {}),
           data: msg.data,
         } satisfies ServerMessage);
 
@@ -542,7 +617,9 @@ export class RoomManager {
       lastReactionAt: 0,
       lastWaveAt: 0,
       lastMapUpdateAt: 0,
-      lastVoiceAt: 0,
+      lastCarPoseAt: 0,
+      voiceTokens: 10,
+      voiceRefillAt: Date.now(),
     };
 
     room.clients.set(peerId, record);

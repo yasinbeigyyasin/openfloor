@@ -141,7 +141,7 @@ export const PlayLobby: React.FC<PlayLobbyProps> = ({
       } else if (navigator.mediaDevices?.getUserMedia) {
         try {
           previewStream = await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
             video: false,
           });
         } catch {

@@ -375,6 +375,27 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   const wsRef = useRef<WebSocket | null>(null);
   const meshRef = useRef<WebRTCMesh | null>(null);
   const voiceRelayRef = useRef<VoiceRelayCapture | null>(null);
+  const remoteCarsRef = useRef<
+    Map<
+      string,
+      {
+        carId: string;
+        driverId: string | null;
+        targetX: number;
+        targetY: number;
+        targetRot: number;
+        vx: number;
+        vy: number;
+        steerAngle: number;
+        speedMps: number;
+        driftIntensity: number;
+        renderX: number;
+        renderY: number;
+        renderRot: number;
+        updatedAt: number;
+      }
+    >
+  >(new Map());
 
   const mapRef = useRef<MapDefinition>(map);
   mapRef.current = map;
@@ -1300,7 +1321,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         setHud((prev) => ({ ...prev, nearDoor: { id: doorId, isOpen: nextOpen } }));
       }
 
-      broadcastMapPatch(curMap, true);
+      // Send tiny ~60-byte `door_toggle` message instead of serializing the entire 126KB map!
+      sendWs({ type: 'door_toggle', doorId, open: nextOpen });
 
       pushToast(
         nextOpen
@@ -1312,7 +1334,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             : '🚪 Door closed',
       );
     },
-    [broadcastMapPatch, pushToast, locale],
+    [sendWs, pushToast, locale],
   );
 
   const toggleDoorOpenRef = useRef(toggleDoorOpen);
@@ -1329,9 +1351,23 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
       const state = createCarDriveState(item);
       activeCarRef.current = state;
+      remoteCarsRef.current.delete(carId);
       pathRef.current = [];
       moveVelRef.current = { x: 0, y: 0 };
       selfRef.current.sittingSeatId = '__car_driver';
+      sendWs({
+        type: 'car_pose',
+        carId: state.carId,
+        x: state.x,
+        y: state.y,
+        rotation: state.heading,
+        vx: 0,
+        vy: 0,
+        steerAngle: 0,
+        speedMps: 0,
+        driftIntensity: 0,
+        driving: true,
+      });
       const cam3d = camera3DRef.current;
       cam3d.followSelf = true;
       cam3d.yaw = state.heading + Math.PI / 2;
@@ -1355,7 +1391,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           : '🚗 Driving Pride 131! (WASD drive · Space handbrake drift · E exit)',
       );
     },
-    [pushToast, locale],
+    [sendWs, pushToast, locale],
   );
 
   const exitCar = useCallback(
@@ -1387,12 +1423,25 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       pathRef.current = [];
 
       setHud((prev) => ({ ...prev, isSitting: false, drivingCar: null }));
-      broadcastMapPatch(curMap, true);
+      // Announce final parked car pose with tiny ~110-byte packet (no 126KB map dump!)
+      sendWs({
+        type: 'car_pose',
+        carId: st.carId,
+        x: st.x,
+        y: st.y,
+        rotation: st.heading,
+        vx: 0,
+        vy: 0,
+        steerAngle: 0,
+        speedMps: 0,
+        driftIntensity: 0,
+        driving: false,
+      });
       if (!silent) {
         pushToast(locale === 'fa' ? '🚶 از پراید پیاده شدید' : '🚶 Exited Pride 131');
       }
     },
-    [broadcastMapPatch, pushToast, locale],
+    [sendWs, pushToast, locale],
   );
 
   const enterCarRef = useRef(enterCar);
@@ -1636,6 +1685,11 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       onRemoteMedia: (peerId, bundle) => {
         remoteMediaRef.current.set(peerId, bundle);
 
+        if (bundle.connectionState === 'connected') {
+          // Tear down fallback WS relay cleanly once direct P2P WebRTC takes over (zero double audio)
+          audioEngine.detachPeerRelay(peerId);
+        }
+
         if (bundle.audioStream) {
           audioEngine.attachPeerStream(peerId, bundle.audioStream);
         } else {
@@ -1683,16 +1737,16 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
     meshRef.current = mesh;
 
-    // Automatic lightweight WebSocket µ-law voice relay ONLY for nearby peers whose P2P WebRTC is not connected yet
+    // Automatic lightweight Wideband 12kHz WebSocket µ-law voice relay ONLY for nearby peers without direct WebRTC
     const relay = new VoiceRelayCapture({
       isMicActive: () => micOnRef.current || pttRef.current,
-      getRelayTargets: () => mesh.getRelayNeededPeerIds(activeDesiredPeersRef.current, 1800),
-      onChunk: (targets, sr, data) => {
+      getRelayTargets: () => mesh.getRelayNeededPeerIds(activeDesiredPeersRef.current, 2800),
+      onChunk: (targets, sr, seq, data) => {
         const sock = wsRef.current;
         if (!sock || sock.readyState !== WebSocket.OPEN) return;
-        // Skip frame if socket send buffer is backed up so movement/game traffic never lags
-        if (sock.bufferedAmount > 48_000) return;
-        sock.send(JSON.stringify({ type: 'voice_chunk', targets, sr, data }));
+        // Skip only if socket buffer is heavily congested (> 96KB)
+        if (sock.bufferedAmount > 96_000) return;
+        sock.send(JSON.stringify({ type: 'voice_chunk', targets, sr, seq, data }));
       },
     });
     voiceRelayRef.current = relay;
@@ -1888,6 +1942,15 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           case 'peer_left': {
             peersRef.current.delete(msg.peerId);
             activeDesiredPeersRef.current.delete(msg.peerId);
+            for (const rc of remoteCarsRef.current.values()) {
+              if (rc.driverId === msg.peerId) {
+                rc.driverId = null;
+                rc.vx = 0;
+                rc.vy = 0;
+                rc.speedMps = 0;
+                rc.driftIntensity = 0;
+              }
+            }
             meshRef.current?.closePeer(msg.peerId);
             break;
           }
@@ -2011,6 +2074,78 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             break;
           }
 
+          case 'car_pose': {
+            // Smooth 60fps interpolated remote car pose (zero 126KB map patching, driver stays locked to seat!)
+            if (activeCarRef.current?.carId === msg.carId) break;
+            const curMap = mapRef.current;
+            const carFurn = curMap.furniture.find(
+              (f) => f.id === msg.carId && isDrivableCarKind(f.kind),
+            );
+            const nowMs = performance.now();
+            const existing = remoteCarsRef.current.get(msg.carId);
+            if (existing) {
+              existing.driverId = msg.driverId;
+              existing.targetX = msg.x;
+              existing.targetY = msg.y;
+              existing.targetRot = msg.rotation;
+              existing.vx = msg.vx;
+              existing.vy = msg.vy;
+              existing.steerAngle = msg.steerAngle;
+              existing.speedMps = msg.speedMps;
+              existing.driftIntensity = msg.driftIntensity;
+              existing.updatedAt = nowMs;
+            } else {
+              const startX = carFurn ? carFurn.x + carFurn.w * 0.5 : msg.x;
+              const startY = carFurn ? carFurn.y + carFurn.h * 0.5 : msg.y;
+              const startRot = carFurn?.rotation ?? msg.rotation;
+              remoteCarsRef.current.set(msg.carId, {
+                carId: msg.carId,
+                driverId: msg.driverId,
+                targetX: msg.x,
+                targetY: msg.y,
+                targetRot: msg.rotation,
+                vx: msg.vx,
+                vy: msg.vy,
+                steerAngle: msg.steerAngle,
+                speedMps: msg.speedMps,
+                driftIntensity: msg.driftIntensity,
+                renderX: startX,
+                renderY: startY,
+                renderRot: startRot,
+                updatedAt: nowMs,
+              });
+            }
+            if (msg.driverId === null) {
+              navGridRef.current = null;
+            }
+            break;
+          }
+
+          case 'door_toggle': {
+            const curMap = mapRef.current;
+            const idx = curMap.furniture.findIndex(
+              (f) => f.id === msg.doorId && isDoorKind(f.kind),
+            );
+            if (idx >= 0) {
+              const prevItem = curMap.furniture[idx];
+              const nextItem = { ...prevItem };
+              if (msg.open) {
+                delete nextItem.doorOpen;
+              } else {
+                nextItem.doorOpen = false;
+              }
+              curMap.furniture[idx] = nextItem;
+              navGridRef.current = null;
+              rendererRef.current?.invalidateCache();
+              world3dRef.current?.setDoorOpen(msg.doorId, msg.open);
+              if (nearestDoorRef.current && nearestDoorRef.current.id === msg.doorId) {
+                nearestDoorRef.current = { id: msg.doorId, isOpen: msg.open };
+                setHud((prev) => ({ ...prev, nearDoor: { id: msg.doorId, isOpen: msg.open } }));
+              }
+            }
+            break;
+          }
+
           case 'signal': {
             void meshRef.current?.handleSignal(msg.fromId, msg.payload);
             break;
@@ -2021,7 +2156,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             if (meshRef.current?.isPeerConnected(msg.fromId)) break;
             try {
               const samples = decodeMuLaw(base64ToBytes(msg.data));
-              audioEngine.pushRelayAudio(msg.fromId, samples, msg.sr);
+              audioEngine.pushRelayAudio(msg.fromId, samples, msg.sr, msg.seq);
             } catch {
               // ignore malformed audio frame
             }
@@ -2091,6 +2226,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           return await navigator.mediaDevices.getUserMedia({
             audio: {
               ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+              channelCount: 1,
               echoCancellation: true,
               noiseSuppression: true,
               autoGainControl: true,
@@ -2759,10 +2895,27 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           }
         }
 
-        // Smoothly sync moving car position to remote peers (~8Hz while moving)
-        if (activeCar.speedMps > 0.15 && now - lastCarSyncAtRef.current >= 120) {
+        // Ultra-lightweight ~110-byte live pose sync at 20Hz while driving (ZERO 126KB map serialization -> zero voice/car lag!)
+        if (now - lastCarSyncAtRef.current >= 50) {
           lastCarSyncAtRef.current = now;
-          broadcastMapPatch(curMap, false);
+          const sock = wsRef.current;
+          if (sock && sock.readyState === WebSocket.OPEN && sock.bufferedAmount < 64_000) {
+            sock.send(
+              JSON.stringify({
+                type: 'car_pose',
+                carId: activeCar.carId,
+                x: Number(activeCar.x.toFixed(1)),
+                y: Number(activeCar.y.toFixed(1)),
+                rotation: Number(activeCar.heading.toFixed(4)),
+                vx: Number(activeCar.vx.toFixed(1)),
+                vy: Number(activeCar.vy.toFixed(1)),
+                steerAngle: Number(activeCar.steerAngle.toFixed(3)),
+                speedMps: Number(activeCar.speedMps.toFixed(2)),
+                driftIntensity: Number(activeCar.driftIntensity.toFixed(2)),
+                driving: true,
+              }),
+            );
+          }
         }
       } else {
       let ix = joyVecRef.current.x;
@@ -3059,12 +3212,91 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         earHeadTracked,
       );
 
-      // 3. Smooth remote peers & update their spatial HRTF + wall occlusion filters
+      // 2.5. Smoothly interpolate remote peers' drivable Pride 131 cars at 60fps (with short dead-reckoning)
+      const driverSeatByPeer = new Map<string, { x: number; y: number; facing: number }>();
+      if (remoteCarsRef.current.size > 0) {
+        const carRenderPpm = Math.min(getMapPxPerMeter(curMap), 50);
+        const seatFwdPx = 0.06 * carRenderPpm;
+        const seatLeftPx = 0.35 * carRenderPpm;
+        for (const [cid, rc] of remoteCarsRef.current.entries()) {
+          if (activeCarRef.current?.carId === cid) {
+            remoteCarsRef.current.delete(cid);
+            continue;
+          }
+          const ageSec = Math.max(0, (now - rc.updatedAt) / 1000);
+          // Clamp velocity extrapolation to 120ms so packet hiccups glide smoothly without overshooting walls
+          const leadSec = rc.driverId ? Math.min(0.12, ageSec) : 0;
+          const predX = rc.targetX + rc.vx * leadSec;
+          const predY = rc.targetY + rc.vy * leadSec;
+          const distErr = Math.hypot(predX - rc.renderX, predY - rc.renderY);
+          if (distErr > 420) {
+            rc.renderX = predX;
+            rc.renderY = predY;
+            rc.renderRot = rc.targetRot;
+          } else {
+            const blend = 1 - Math.exp(-16 * dt);
+            rc.renderX += (predX - rc.renderX) * blend;
+            rc.renderY += (predY - rc.renderY) * blend;
+            rc.renderRot = lerpAngle(rc.renderRot, rc.targetRot, 1 - Math.exp(-15 * dt));
+          }
+
+          const carFurn = curMap.furniture.find((f) => f.id === cid);
+          if (carFurn) {
+            carFurn.x = rc.renderX - carFurn.w * 0.5;
+            carFurn.y = rc.renderY - carFurn.h * 0.5;
+            carFurn.rotation = rc.renderRot;
+          }
+          const liveSpeed = rc.driverId && ageSec < 0.35 ? rc.speedMps : 0;
+          const liveDrift = rc.driverId && ageSec < 0.35 ? rc.driftIntensity : 0;
+          if (is3DRef.current) {
+            world3dRef.current?.updateRemoteCarRig(
+              curMap,
+              cid,
+              rc.renderX,
+              rc.renderY,
+              rc.renderRot,
+              rc.steerAngle,
+              liveSpeed,
+              liveDrift,
+              rc.vx,
+              rc.vy,
+              dt,
+            );
+          } else if (distErr > 0.25) {
+            rendererRef.current?.invalidateCache();
+          }
+
+          // Pin the remote driver's avatar squarely onto this exact interpolated car's driver seat (ZERO desync/separation!)
+          if (rc.driverId) {
+            const cosH = Math.cos(rc.renderRot);
+            const sinH = Math.sin(rc.renderRot);
+            const leftX = sinH;
+            const leftY = -cosH;
+            driverSeatByPeer.set(rc.driverId, {
+              x: rc.renderX + cosH * seatFwdPx + leftX * seatLeftPx,
+              y: rc.renderY + sinH * seatFwdPx + leftY * seatLeftPx,
+              facing: rc.renderRot,
+            });
+          } else if (distErr < 0.15 && Math.abs(lerpAngle(rc.renderRot, rc.targetRot, 1) - rc.renderRot) < 0.002) {
+            remoteCarsRef.current.delete(cid);
+          }
+        }
+      }
+
+      // 3. Smooth remote peers & update their spatial panner + wall occlusion filters
       const peersArr: RenderPeer[] = [];
       for (const p of peersRef.current.values()) {
-        p.renderX += (p.x - p.renderX) * Math.min(1, dt * 13);
-        p.renderY += (p.y - p.renderY) * Math.min(1, dt * 13);
-        p.renderFacing = lerpAngle(p.renderFacing, p.facing, Math.min(1, dt * 12));
+        const pinnedSeat = driverSeatByPeer.get(p.id);
+        if (pinnedSeat) {
+          p.renderX = pinnedSeat.x;
+          p.renderY = pinnedSeat.y;
+          p.renderFacing = pinnedSeat.facing;
+          p.sittingSeatId = '__car_driver';
+        } else {
+          p.renderX += (p.x - p.renderX) * Math.min(1, dt * 13);
+          p.renderY += (p.y - p.renderY) * Math.min(1, dt * 13);
+          p.renderFacing = lerpAngle(p.renderFacing, p.facing, Math.min(1, dt * 12));
+        }
         p.audioLevel = audioEngine.getPeerAudioLevel(p.id);
 
         const link = computeAcousticLink({

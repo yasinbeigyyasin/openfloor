@@ -4768,8 +4768,103 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     b.sent.length = 0;
     rm.handleMessage(
       a.ws,
-      JSON.stringify({ type: 'voice_chunk', targets: [idB], sr: 8000, data: 'A'.repeat(3000) }),
+      JSON.stringify({ type: 'voice_chunk', targets: [idB], sr: 12000, seq: 9, data: 'A'.repeat(4500) }),
     );
     expect(b.sent.length).toBe(0);
+
+    // TCP burst of 5 consecutive voice chunks in the same millisecond MUST ALL pass token bucket without drops!
+    for (let s = 10; s < 15; s++) {
+      rm.handleMessage(
+        a.ws,
+        JSON.stringify({ type: 'voice_chunk', targets: [idB], sr: 12000, seq: s, data: b64 }),
+      );
+    }
+    const burstGot = b.sent.filter((m) => m.type === 'voice_chunk');
+    expect(burstGot.length).toBe(5);
+    expect(burstGot.map((m) => m.seq)).toEqual([10, 11, 12, 13, 14]);
+  });
+
+  it('52. broadcasts lightweight car_pose & door_toggle and persists them into locked playOnly room map', () => {
+    const base = cloneMap(getMap('blank'));
+    base.furniture.push(
+      {
+        id: 'door_1',
+        kind: 'single_door',
+        x: 300,
+        y: 300,
+        w: 58,
+        h: 20,
+        solid: false,
+        doorOpen: true,
+      },
+      {
+        id: 'car_1',
+        kind: 'pride_car',
+        x: 400,
+        y: 500,
+        w: 174,
+        h: 72,
+        rotation: 0,
+        solid: true,
+      },
+    );
+    const rm = new RoomManager({ playOnly: true, lockedMap: toCustomMapPatch(base) });
+    const makeMockWs = () => {
+      const sent: Array<Record<string, unknown>> = [];
+      const ws = {
+        readyState: 1,
+        send: (data: string) => sent.push(JSON.parse(data) as Record<string, unknown>),
+      } as unknown as import('ws').WebSocket;
+      return { ws, sent };
+    };
+    const driver = makeMockWs();
+    const watcher = makeMockWs();
+    rm.handleMessage(driver.ws, JSON.stringify({ type: 'join', roomId: 'school', mapId: 'blank', name: 'D', color: '#d97757', emoji: '', x: 450, y: 520, micOn: false, camOn: false }));
+    rm.handleMessage(watcher.ws, JSON.stringify({ type: 'join', roomId: 'school', mapId: 'blank', name: 'W', color: '#4a7c59', emoji: '', x: 500, y: 520, micOn: false, camOn: false }));
+    const driverId = (driver.sent.find((m) => m.type === 'welcome') as { selfId: string }).selfId;
+    watcher.sent.length = 0;
+
+    // Tiny car_pose broadcast carries driverId, velocity, steerAngle & driftIntensity
+    rm.handleMessage(
+      driver.ws,
+      JSON.stringify({
+        type: 'car_pose',
+        carId: 'car_1',
+        x: 720,
+        y: 640,
+        rotation: 0.72,
+        vx: 180,
+        vy: 140,
+        steerAngle: -0.35,
+        speedMps: 9.4,
+        driftIntensity: 0.85,
+        driving: true,
+      }),
+    );
+    const carMsg = watcher.sent.find((m) => m.type === 'car_pose');
+    expect(carMsg).toBeDefined();
+    expect(carMsg?.driverId).toBe(driverId);
+    expect(carMsg?.x).toBe(720);
+    expect(carMsg?.driftIntensity).toBeCloseTo(0.85, 2);
+
+    // Tiny door_toggle updates room state and broadcasts immediately
+    rm.handleMessage(driver.ws, JSON.stringify({ type: 'door_toggle', doorId: 'door_1', open: false }));
+    const doorMsg = watcher.sent.find((m) => m.type === 'door_toggle');
+    expect(doorMsg).toMatchObject({ type: 'door_toggle', doorId: 'door_1', open: false, byId: driverId });
+
+    // Unknown car/door IDs are rejected in playOnly mode
+    watcher.sent.length = 0;
+    rm.handleMessage(driver.ws, JSON.stringify({ type: 'door_toggle', doorId: 'fake_door', open: false }));
+    expect(watcher.sent.length).toBe(0);
+
+    // Late joiner receives persisted car & door position in welcome.customMap
+    const late = makeMockWs();
+    rm.handleMessage(late.ws, JSON.stringify({ type: 'join', roomId: 'school', mapId: 'blank', name: 'L', color: '#3b82f6', emoji: '', x: 400, y: 400, micOn: false, camOn: false }));
+    const lateWelcome = late.sent.find((m) => m.type === 'welcome') as { customMap: ReturnType<typeof toCustomMapPatch> };
+    const lateCar = lateWelcome.customMap.furniture.find((f) => f.id === 'car_1')!;
+    const lateDoor = lateWelcome.customMap.furniture.find((f) => f.id === 'door_1')!;
+    expect(lateCar.x + lateCar.w * 0.5).toBeCloseTo(720, 1);
+    expect(lateCar.y + lateCar.h * 0.5).toBeCloseTo(640, 1);
+    expect(lateDoor.doorOpen).toBe(false);
   });
 });

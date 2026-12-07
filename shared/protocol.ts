@@ -202,6 +202,24 @@ export type ClientMessage =
       customMap: CustomMapPatch;
     }
   | {
+      type: 'car_pose';
+      carId: string;
+      x: number;
+      y: number;
+      rotation: number;
+      vx: number;
+      vy: number;
+      steerAngle: number;
+      speedMps: number;
+      driftIntensity: number;
+      driving: boolean;
+    }
+  | {
+      type: 'door_toggle';
+      doorId: string;
+      open: boolean;
+    }
+  | {
       type: 'signal';
       targetId: string;
       payload: SignalPayload;
@@ -210,6 +228,7 @@ export type ClientMessage =
       type: 'voice_chunk';
       targets: string[];
       sr: number;
+      seq?: number;
       data: string;
     }
   | {
@@ -288,6 +307,25 @@ export type ServerMessage =
       byName: string;
     }
   | {
+      type: 'car_pose';
+      carId: string;
+      driverId: string | null;
+      x: number;
+      y: number;
+      rotation: number;
+      vx: number;
+      vy: number;
+      steerAngle: number;
+      speedMps: number;
+      driftIntensity: number;
+    }
+  | {
+      type: 'door_toggle';
+      doorId: string;
+      open: boolean;
+      byId: string;
+    }
+  | {
       type: 'signal';
       fromId: string;
       payload: SignalPayload;
@@ -296,6 +334,7 @@ export type ServerMessage =
       type: 'voice_chunk';
       fromId: string;
       sr: number;
+      seq?: number;
       data: string;
     }
   | {

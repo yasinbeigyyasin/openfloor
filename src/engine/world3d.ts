@@ -1262,6 +1262,86 @@ export class World3DEngine {
     if (changed) this.shadowDirty = true;
   }
 
+  /**
+   * Smoothly animates a remote player's drivable car every frame at 60fps
+   * (zero rebuilds, spinning wheels, steering angle, drift roll & optional pooled drift tire marks).
+   */
+  public updateRemoteCarRig(
+    map: MapDefinition,
+    carId: string,
+    cx: number,
+    cy: number,
+    heading: number,
+    steerAngle: number,
+    speedMps: number,
+    driftIntensity: number,
+    vx: number,
+    vy: number,
+    dt: number,
+  ) {
+    if (this.disposed) return;
+    const rig = this.carRigMap.get(carId);
+    if (!rig) return;
+    const f = map.furniture.find((it) => it.id === carId);
+    const lvl: StoryLevel = f?.level === 2 ? 2 : f?.level === 1 ? 1 : 0;
+    const elevY = getFloorElevation(map, cx, cy, undefined, lvl);
+    const nextX = cx * this.s;
+    const nextZ = cy * this.s;
+    const nextRot = -heading;
+
+    rig.root.position.set(nextX, elevY, nextZ);
+    rig.root.rotation.y = nextRot;
+    rig.baseY = elevY;
+
+    // Gentle body roll into turns & drifts
+    const targetRoll = Math.max(-0.085, Math.min(0.085, -steerAngle * Math.min(1, speedMps / 8) * 0.14));
+    rig.bodyGroup.rotation.x += (targetRoll - rig.bodyGroup.rotation.x) * Math.min(1, dt * 10);
+    rig.bodyGroup.rotation.z *= Math.exp(-8 * dt);
+
+    for (let i = 0; i < rig.frontSteerPivots.length; i++) {
+      rig.frontSteerPivots[i].rotation.y = -steerAngle;
+    }
+    if (speedMps > 0.05) {
+      const spinDelta = (speedMps / 0.285) * dt;
+      for (let i = 0; i < rig.wheelSpinGroups.length; i++) {
+        rig.wheelSpinGroups[i].rotation.z -= spinDelta;
+      }
+    }
+
+    const idleTail = this.currentMood === 'night' ? 0.65 : 0.28;
+    rig.brakeLightMat.emissiveIntensity = driftIntensity > 0.25 ? 2.4 : idleTail;
+    rig.reverseLightMat.emissiveIntensity = 0;
+    rig.root.updateMatrix();
+    rig.root.updateMatrixWorld(true);
+
+    // Emit pooled rear tire skid marks while a remote peer drifts!
+    if (driftIntensity > 0.25 && speedMps > 2.2) {
+      this.skidEmitAcc += dt * (14 + speedMps * 1.8);
+      if (this.skidEmitAcc >= 1) {
+        this.skidEmitAcc = 0;
+        const cosH = Math.cos(heading);
+        const sinH = Math.sin(heading);
+        const rightX = -sinH;
+        const rightZ = cosH;
+        const velAngle = Math.hypot(vx, vy) > 4 ? Math.atan2(vy, vx) : heading;
+        const lenScale = Math.min(2.0, Math.max(0.75, speedMps * 0.14));
+        for (const side of [-1, 1]) {
+          const wx = nextX + cosH * rig.rearAxleX + rightX * (side * rig.halfTrackZ);
+          const wz = nextZ + sinH * rig.rearAxleX + rightZ * (side * rig.halfTrackZ);
+          this.fxDummy.position.set(wx, elevY + 0.022, wz);
+          this.fxDummy.rotation.set(0, -velAngle, 0);
+          this.fxDummy.scale.set(lenScale, 1, 0.72 + driftIntensity * 0.35);
+          this.fxDummy.updateMatrix();
+          this.skidMesh.setMatrixAt(this.skidCursor, this.fxDummy.matrix);
+          this.skidCursor = (this.skidCursor + 1) % this.skidMax;
+          if (this.skidCount < this.skidMax) this.skidCount++;
+        }
+        this.skidMesh.count = this.skidCount;
+        this.skidMesh.instanceMatrix.needsUpdate = true;
+      }
+    }
+  }
+
   /** Clears pooled drift skid marks & tire smoke particles (e.g. when switching maps). */
   public clearDriftFx() {
     this.skidCursor = 0;
