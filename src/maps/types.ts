@@ -118,6 +118,8 @@ export type FurnitureKind =
   | 'plant'
   | 'tree'
   | 'bookshelf'
+  | 'library_shelf'
+  | 'library_wall_shelf'
   | 'counter'
   | 'vinyl'
   | 'fountain'

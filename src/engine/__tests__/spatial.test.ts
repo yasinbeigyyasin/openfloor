@@ -4186,4 +4186,59 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
       expect(getWallWorldBaseY(m, pw) + (pw.heightM ?? 0)).toBeCloseTo(8.05, 2);
     }
   });
+
+  it('45. provides library_shelf (double-sided) & library_wall_shelf (cabinet bookcase) in catalog with round-trip & upper-floor support', () => {
+    const doublePreset = FURNITURE_CATALOG.find((p) => p.kind === 'library_shelf');
+    const wallPreset = FURNITURE_CATALOG.find((p) => p.kind === 'library_wall_shelf');
+    expect(doublePreset).toBeDefined();
+    expect(wallPreset).toBeDefined();
+    expect(doublePreset!.category).toBe('school');
+    expect(wallPreset!.category).toBe('school');
+    expect(doublePreset!.solid).toBe(true);
+    expect(wallPreset!.solid).toBe(true);
+
+    const m = cloneMap(getMap('blank'));
+    m.floors.push({
+      id: 'fl_lib_f2',
+      x: 400,
+      y: 400,
+      w: 500,
+      h: 400,
+      surface: 'ceramic',
+      color: '#C7A074',
+      level: 1,
+    });
+    const shelfA = {
+      id: 'lib_a',
+      kind: 'library_shelf' as const,
+      x: 520,
+      y: 520,
+      w: doublePreset!.w,
+      h: doublePreset!.h,
+      color: doublePreset!.defaultColor,
+      accent: doublePreset!.defaultAccent,
+      solid: true,
+      level: 1 as const,
+    };
+    const shelfB = {
+      id: 'lib_b',
+      kind: 'library_wall_shelf' as const,
+      x: 460,
+      y: 416,
+      w: wallPreset!.w,
+      h: wallPreset!.h,
+      color: wallPreset!.defaultColor,
+      accent: wallPreset!.defaultAccent,
+      solid: true,
+      level: 1 as const,
+    };
+    expect(isUpperLevelItemSupported(m, shelfA, 1)).toBe(true);
+    expect(isUpperLevelItemSupported(m, shelfB, 1)).toBe(true);
+    expect(isUpperLevelItemSupported(m, { ...shelfA, x: 1400, y: 1400 }, 1)).toBe(false);
+
+    m.furniture.push(shelfA, shelfB);
+    const roundTripped = applyCustomMapPatch(toCustomMapPatch(m));
+    expect(roundTripped.furniture.some((f) => f.id === 'lib_a' && f.kind === 'library_shelf')).toBe(true);
+    expect(roundTripped.furniture.some((f) => f.id === 'lib_b' && f.kind === 'library_wall_shelf')).toBe(true);
+  });
 });

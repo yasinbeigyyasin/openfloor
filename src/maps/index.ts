@@ -224,7 +224,7 @@ const VALID_SURFACES = new Set<FloorSurfaceType>([
 ]);
 const VALID_FURNITURE = new Set<FurnitureKind>([
   'rect_table', 'round_table', 'desk', 'sofa', 'pouf', 'plant', 'tree',
-  'bookshelf', 'counter', 'vinyl', 'fountain', 'firepit', 'rug', 'screen',
+  'bookshelf', 'library_shelf', 'library_wall_shelf', 'counter', 'vinyl', 'fountain', 'firepit', 'rug', 'screen',
   'podium', 'umbrella_table', 'bench', 'planter', 'lamp',
   'school_desk', 'single_desk',
   'teacher_desk', 'teacher_desk_sm', 'teacher_desk_lg', 'teacher_desk_l', 'teacher_desk_lectern',

@@ -94,6 +94,8 @@ export const FURNITURE_CATALOG: FurniturePreset[] = [
   { kind: 'free_whiteboard', nameFa: 'وایت‌برد آزاد (ابعاد دلخواه)', nameEn: 'Free-Size Whiteboard', category: 'school', w: 106, h: 8, solid: false, defaultColor: '#F7F9FB', defaultAccent: '#C2C8CE', icon: '⬜' },
   { kind: 'chalkboard', nameFa: 'تخته سیاه / وایت‌برد', nameEn: 'Chalk / Whiteboard', category: 'school', w: 280, h: 16, solid: true, defaultColor: '#264E3B', defaultAccent: '#B88D61', icon: '🧑‍🏫' },
   { kind: 'locker', nameFa: 'کمد دانش‌آموز (۳تایی)', nameEn: 'Student Lockers', category: 'school', w: 118, h: 36, solid: true, defaultColor: '#48657C', defaultAccent: '#CBD4DC', icon: '🗄️' },
+  { kind: 'library_shelf', nameFa: 'شلف کتابخانه دوطرفه', nameEn: 'Double-Sided Library Shelf', category: 'school', w: 144, h: 42, solid: true, defaultColor: '#7C5A3C', defaultAccent: '#363E47', icon: '📚' },
+  { kind: 'library_wall_shelf', nameFa: 'شلف کتابخانه دیواری (کمددار)', nameEn: 'Wall Library Bookcase', category: 'school', w: 156, h: 32, solid: true, defaultColor: '#8B6542', defaultAccent: '#E7DFD2', icon: '📖' },
   { kind: 'noticeboard', nameFa: 'تابلوی اعلانات', nameEn: 'Noticeboard', category: 'school', w: 116, h: 12, solid: false, defaultColor: '#C69D72', defaultAccent: '#6B4E34', icon: '📌' },
   { kind: 'lab_table', nameFa: 'میز آزمایشگاه', nameEn: 'Science Lab Table', category: 'school', w: 164, h: 64, solid: true, defaultColor: '#2F343A', defaultAccent: '#4FA7B8', icon: '🧪', autoSeats: 2 },
   { kind: 'water_cooler', nameFa: 'آبسردکن مدرسه', nameEn: 'Water Cooler', category: 'school', w: 36, h: 36, solid: true, defaultColor: '#F2F4F6', defaultAccent: '#62B6DC', icon: '🚰' },

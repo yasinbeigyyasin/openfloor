@@ -1291,14 +1291,55 @@ function drawFurniture(ctx: CanvasRenderingContext2D, item: FurnitureItem) {
       break;
     }
 
-    case 'bookshelf': {
-      roundRectPath(ctx, item.x, item.y, item.w, item.h, 4);
-      ctx.fillStyle = item.color ?? '#8F6A49';
+    case 'bookshelf':
+    case 'library_shelf':
+    case 'library_wall_shelf': {
+      const isDouble = item.kind === 'library_shelf';
+      const isWall = item.kind === 'library_wall_shelf';
+      ctx.shadowColor = 'rgba(28, 22, 16, 0.16)';
+      ctx.shadowBlur = 7;
+      ctx.shadowOffsetY = 3;
+      roundRectPath(ctx, item.x, item.y, item.w, item.h, isDouble ? 5 : 4);
+      ctx.fillStyle = item.color ?? (isDouble ? '#7C5A3C' : isWall ? '#8B6542' : '#8F6A49');
       ctx.fill();
-      const colors = ['#D97757', '#3B6E8C', '#4A7C59', '#E6D6BE', '#C48B3F', '#7A5C8E'];
-      for (let bx = item.x + 6, i = 0; bx < item.x + item.w - 10; bx += 11, i++) {
-        ctx.fillStyle = colors[i % colors.length];
-        ctx.fillRect(bx, item.y + 5, 8, item.h - 10);
+      ctx.shadowColor = 'transparent';
+      // Crisp frame outline & metal end-caps on double-sided library shelf
+      ctx.strokeStyle = isDouble ? (item.accent ?? '#363E47') : 'rgba(35, 24, 15, 0.35)';
+      ctx.lineWidth = isDouble ? 2.2 : 1.3;
+      ctx.stroke();
+
+      const palette = ['#8E3B36', '#2C4E6C', '#3E6B52', '#C4923A', '#E7DCC8', '#6A4D73', '#336B7A', '#D97757'];
+      if (isDouble) {
+        // Two-sided book rows divided by a central spine rib
+        const midY = item.y + item.h / 2;
+        const rowH = Math.max(4, item.h / 2 - 6);
+        for (let bx = item.x + 6, i = 0; bx < item.x + item.w - 10; bx += 10, i++) {
+          ctx.fillStyle = palette[i % palette.length];
+          ctx.fillRect(bx, item.y + 4, 7, rowH);
+          ctx.fillStyle = palette[(i * 3 + 2) % palette.length];
+          ctx.fillRect(bx, midY + 2, 7, rowH);
+        }
+        ctx.fillStyle = item.accent ?? '#363E47';
+        ctx.fillRect(item.x + 3, midY - 1.5, item.w - 6, 3);
+        if (item.w >= 96) {
+          ctx.fillRect(item.x + item.w / 2 - 2, item.y + 2, 4, item.h - 4);
+        }
+      } else {
+        // Back panel strip on -Y edge and colorful book spines facing +Y
+        if (isWall) {
+          ctx.fillStyle = item.accent ?? '#E7DFD2';
+          ctx.fillRect(item.x + 3, item.y + 2, item.w - 6, 4);
+        }
+        const topPad = isWall ? 7 : 5;
+        for (let bx = item.x + 6, i = 0; bx < item.x + item.w - 10; bx += 10, i++) {
+          const bw = 6 + (i % 3);
+          ctx.fillStyle = palette[i % palette.length];
+          ctx.fillRect(bx, item.y + topPad, bw, Math.max(4, item.h - topPad - 4));
+        }
+        if (isWall && item.w >= 110) {
+          ctx.fillStyle = item.color ?? '#8B6542';
+          ctx.fillRect(item.x + item.w / 2 - 2, item.y + 2, 4, item.h - 4);
+        }
       }
       break;
     }

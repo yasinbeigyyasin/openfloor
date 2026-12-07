@@ -3964,35 +3964,349 @@ export class World3DEngine {
         break;
       }
 
-      case 'bookshelf': {
-        const wood = this.makeWoodMaterial(item.color ?? '#8F6A49', ghost, 0.56);
-        const frame = new THREE.Mesh(new RoundedBoxGeometry(w, 1.88, h, 2, 0.015), wood);
-        frame.position.y = 0.94;
-        frame.castShadow = !ghost;
-        frame.receiveShadow = !ghost;
-        group.add(frame);
+      case 'bookshelf':
+      case 'library_shelf':
+      case 'library_wall_shelf': {
+        // Architectural open-bay wooden library shelves with real recessed cubbies, varied book spines,
+        // angled bookends, horizontal stacks, archive binders, brass classification plates & mini decor!
+        const isDouble = item.kind === 'library_shelf';
+        const isWall = item.kind === 'library_wall_shelf';
+        const totalH = isWall ? 2.36 : isDouble ? 2.16 : 1.94;
+        const woodHex = item.color ?? (isDouble ? '#7C5A3C' : isWall ? '#8B6542' : '#8F6A49');
+        const wood = this.makeWoodMaterial(woodHex, ghost, 0.54);
+        const darkWood = this.makeWoodMaterial(woodHex, ghost, 0.72);
+        const sideT = isDouble ? 0.045 : 0.038;
+        const shelfT = 0.03;
+        const plinthH = isWall ? 0.07 : 0.09;
+        const baseCabinetH = isWall ? 0.48 : 0;
+        const crownH = isWall ? 0.085 : 0.065;
+        const sw = Math.max(0.65, w);
+        const sd = Math.max(isDouble ? 0.52 : 0.34, h);
 
-        if (!ghost) {
-          const bookColors = ['#D97757', '#3B6E8C', '#4A7C59', '#E8DAC2', '#C48B3F', '#7A5C8E'];
-          for (let row = 0; row < 4; row++) {
-            const ry = 0.32 + row * 0.42;
-            const shelf = new THREE.Mesh(new THREE.BoxGeometry(w - 0.06, 0.032, h + 0.025), wood);
-            shelf.position.y = ry - 0.15;
-            group.add(shelf);
-            const nBooks = Math.max(4, Math.floor(w / 0.2));
-            for (let i = 0; i < nBooks; i++) {
-              const bh = 0.24 + ((i + row) % 3) * 0.04;
-              const bk = new THREE.Mesh(
-                new RoundedBoxGeometry(0.12, bh, h + 0.03, 2, 0.005),
-                std(bookColors[(i + row * 2) % bookColors.length], 0.76),
+        // Deterministic per-item seed so adjacent library shelves look naturally curated (zero flicker)
+        let seed = 17;
+        for (let ci = 0; ci < item.id.length; ci++) {
+          seed = (seed * 31 + item.id.charCodeAt(ci)) | 0;
+        }
+        const rand = (k: number) => {
+          const x = Math.sin(seed * 0.13 + k * 12.9898) * 43758.5453;
+          return x - Math.floor(x);
+        };
+
+        const frameMetalHex = isDouble ? (item.accent ?? '#363E47') : '#383E46';
+        const frameMetal = std(frameMetalHex, 0.36, 0.62);
+        const brassMat = std('#C8A252', 0.28, 0.78);
+        const backMat = isWall
+          ? std(item.accent ?? '#E7DFD2', 0.84, 0.02)
+          : darkWood;
+
+        if (ghost) {
+          // Crisp lightweight semi-transparent preview silhouette (shows front indicator on wall shelf!)
+          const body = new THREE.Mesh(
+            new RoundedBoxGeometry(sw, totalH, sd, 2, 0.015),
+            wood,
+          );
+          body.position.y = totalH / 2;
+          group.add(body);
+          if (!isDouble) {
+            const frontStrip = new THREE.Mesh(
+              new THREE.BoxGeometry(sw * 0.86, 0.06, 0.03),
+              new THREE.MeshBasicMaterial({ color: '#D97757', transparent: true, opacity: 0.85 }),
+            );
+            frontStrip.position.set(0, totalH * 0.55, sd / 2 + 0.016);
+            group.add(frontStrip);
+          }
+          break;
+        }
+
+        // 1. Kick plinth
+        const plinth = new THREE.Mesh(
+          new THREE.BoxGeometry(sw - 0.02, plinthH, sd - 0.03),
+          isDouble ? frameMetal : std('#2D241C', 0.78, 0.12),
+        );
+        plinth.position.y = plinthH / 2;
+        plinth.castShadow = true;
+        plinth.receiveShadow = true;
+        group.add(plinth);
+
+        const bodyBotY = plinthH;
+        const shelfStartY = bodyBotY + baseCabinetH;
+        const bodyTopY = totalH - crownH;
+        const openH = bodyTopY - shelfStartY;
+
+        // 2. Lower enclosed archive cabinet for wall library bookcase (`library_wall_shelf`)
+        if (isWall) {
+          const cabBox = new THREE.Mesh(
+            new THREE.BoxGeometry(sw, baseCabinetH, sd),
+            wood,
+          );
+          cabBox.position.y = bodyBotY + baseCabinetH / 2;
+          cabBox.castShadow = true;
+          cabBox.receiveShadow = true;
+          group.add(cabBox);
+          // Slightly overhanging waist counter lip
+          const lip = new THREE.Mesh(
+            new RoundedBoxGeometry(sw + 0.03, 0.032, sd + 0.035, 2, 0.008),
+            wood,
+          );
+          lip.position.set(0, shelfStartY, 0.012);
+          lip.castShadow = true;
+          lip.receiveShadow = true;
+          group.add(lip);
+
+          const doorCount = sw >= 2.6 ? 4 : sw >= 1.65 ? 3 : 2;
+          const dw = (sw - 0.08) / doorCount;
+          const seamMat = std('#3B2A1C', 0.82);
+          for (let di = 0; di < doorCount; di++) {
+            const dx = -sw / 2 + 0.04 + dw * (di + 0.5);
+            const door = new THREE.Mesh(
+              new RoundedBoxGeometry(dw - 0.024, baseCabinetH - 0.055, 0.018, 2, 0.004),
+              wood,
+            );
+            door.position.set(dx, bodyBotY + baseCabinetH / 2 - 0.005, sd / 2 + 0.008);
+            door.receiveShadow = true;
+            const recess = new THREE.Mesh(
+              new THREE.BoxGeometry(dw - 0.095, baseCabinetH - 0.13, 0.006),
+              seamMat,
+            );
+            recess.position.set(dx, bodyBotY + baseCabinetH / 2 - 0.005, sd / 2 + 0.017);
+            const knobSide = di % 2 === 0 ? 1 : -1;
+            const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.022, 10), brassMat);
+            knob.rotation.x = Math.PI / 2;
+            knob.position.set(
+              dx + knobSide * Math.max(0.04, dw / 2 - 0.065),
+              bodyBotY + baseCabinetH * 0.62,
+              sd / 2 + 0.026,
+            );
+            group.add(door, recess, knob);
+          }
+        }
+
+        // 3. Open-bay structural uprights (outer sides + center vertical dividers)
+        const bays = sw >= 3.2 ? 3 : sw >= 1.75 ? 2 : 1;
+        const innerW = sw - sideT * 2;
+        const divT = 0.028;
+        const bayW = (innerW - divT * (bays - 1)) / bays;
+
+        for (const sx of [-1, 1]) {
+          const panel = new THREE.Mesh(new THREE.BoxGeometry(sideT, openH, sd), wood);
+          panel.position.set(sx * (sw / 2 - sideT / 2), shelfStartY + openH / 2, 0);
+          panel.castShadow = true;
+          panel.receiveShadow = true;
+          group.add(panel);
+          if (isDouble) {
+            // Slim powder-coated steel edge columns framing both sides of the double-sided library stack
+            for (const sz of [-1, 1]) {
+              const post = new THREE.Mesh(
+                new THREE.BoxGeometry(0.034, totalH - plinthH, 0.034),
+                frameMetal,
               );
-              bk.position.set(
-                -w / 2 + 0.16 + (i * (w - 0.32)) / Math.max(1, nBooks - 1),
-                ry - 0.13 + bh / 2,
-                0,
+              post.position.set(
+                sx * (sw / 2 - 0.008),
+                plinthH + (totalH - plinthH) / 2,
+                sz * (sd / 2 - 0.012),
               );
-              if ((i + row) % 7 === 0) bk.rotation.z = 0.12;
-              group.add(bk);
+              post.castShadow = true;
+              group.add(post);
+            }
+          }
+        }
+        for (let bi = 1; bi < bays; bi++) {
+          const divX = -innerW / 2 + bi * bayW + (bi - 0.5) * divT;
+          const div = new THREE.Mesh(new THREE.BoxGeometry(divT, openH, sd - 0.016), wood);
+          div.position.set(divX, shelfStartY + openH / 2, 0);
+          div.castShadow = true;
+          div.receiveShadow = true;
+          group.add(div);
+        }
+
+        // 4. Center spine divider (double-sided) OR rear panel (wall / single bookshelf)
+        const spineT = 0.022;
+        const spine = new THREE.Mesh(new THREE.BoxGeometry(innerW + 0.01, openH, spineT), backMat);
+        spine.position.set(
+          0,
+          shelfStartY + openH / 2,
+          isDouble ? 0 : -sd / 2 + spineT / 2 + 0.004,
+        );
+        spine.receiveShadow = true;
+        group.add(spine);
+
+        // 5. Horizontal shelves
+        const rows = isDouble ? 5 : 4;
+        const rowH = openH / rows;
+        for (let r = 0; r <= rows; r++) {
+          const sy = shelfStartY + r * rowH;
+          if (r === 0 && isWall) continue;
+          const board = new THREE.Mesh(
+            new THREE.BoxGeometry(innerW + 0.008, shelfT, sd - (isDouble ? 0.01 : 0.014)),
+            wood,
+          );
+          board.position.set(0, sy + (r === rows ? -shelfT / 2 : shelfT / 2), 0);
+          board.castShadow = true;
+          board.receiveShadow = true;
+          group.add(board);
+        }
+
+        // 6. Molded architectural crown cornice + brass library section plates!
+        const crownBase = new THREE.Mesh(
+          new THREE.BoxGeometry(sw + 0.024, crownH * 0.62, sd + 0.026),
+          isDouble ? frameMetal : wood,
+        );
+        crownBase.position.y = bodyTopY + crownH * 0.31;
+        crownBase.castShadow = true;
+        crownBase.receiveShadow = true;
+        const crownCap = new THREE.Mesh(
+          new RoundedBoxGeometry(sw + 0.075, crownH * 0.45, sd + 0.07, 2, 0.008),
+          wood,
+        );
+        crownCap.position.y = totalH - crownH * 0.22;
+        crownCap.castShadow = true;
+        crownCap.receiveShadow = true;
+        group.add(crownBase, crownCap);
+
+        if (isDouble || isWall) {
+          const labelSides = isDouble ? [-1, 1] : [1];
+          const labelCardMat = std('#F5EFE4', 0.85);
+          for (let bi = 0; bi < bays; bi++) {
+            const bayCx = -innerW / 2 + bi * (bayW + divT) + bayW / 2;
+            for (const ls of labelSides) {
+              const plate = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.034, 0.008), brassMat);
+              plate.position.set(bayCx, bodyTopY + crownH * 0.31, ls * (sd / 2 + 0.015));
+              const card = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.022, 0.004), labelCardMat);
+              card.position.set(bayCx, bodyTopY + crownH * 0.31, ls * (sd / 2 + 0.019));
+              group.add(plate, card);
+            }
+          }
+        }
+
+        // 7. Rich curated books, gilded spine bands, leaned volumes, bookends, stacks, binders & mini plant
+        const bookPalette = [
+          '#8E3B36', '#2C4E6C', '#3E6B52', '#C4923A', '#E7DCC8',
+          '#6B4C3B', '#4A5560', '#336B7A', '#6A4D73', '#B85A3A',
+          '#3B5978', '#5B7052', '#D8C7A8', '#7A2E3A',
+        ];
+        const bookMats = bookPalette.map((hex) => std(hex, 0.74, 0.04));
+        const pageMat = std('#F0E8D8', 0.92);
+        const goldBandMat = std('#DFC27A', 0.38, 0.65);
+        const binderMatA = std('#2E4A62', 0.58, 0.08);
+        const binderMatB = std('#6E3530', 0.58, 0.08);
+        const potMat = std('#C27452', 0.76);
+        const leafMat = std('#44744C', 0.72);
+        const faces = isDouble ? [-1, 1] : [1];
+        const slotDepth = isDouble ? (sd - spineT) / 2 - 0.022 : sd - spineT - 0.032;
+
+        let rk = 1;
+        for (const fSign of faces) {
+          const zBack = isDouble
+            ? fSign * (spineT / 2 + 0.004)
+            : -sd / 2 + spineT + 0.008;
+          for (let r = 0; r < rows; r++) {
+            const floorY = shelfStartY + r * rowH + (r === 0 && isWall ? 0.016 : shelfT);
+            const clearH = Math.max(0.22, rowH - shelfT - 0.025);
+            for (let bi = 0; bi < bays; bi++) {
+              const bayLeft = -innerW / 2 + bi * (bayW + divT) + 0.024;
+              const bayRight = bayLeft + bayW - 0.048;
+              const mode = Math.floor(rand(rk++) * 10);
+
+              // Leave occasional curated breathing space, horizontal stack, binders, or tiny plant
+              let curX = bayLeft;
+              const fillLimit = mode === 0 ? bayRight - 0.22 : mode === 1 ? bayRight - 0.26 : bayRight;
+              let idxInBay = 0;
+              while (curX + 0.042 < fillLimit) {
+                // Magazine / archive file box cluster on bottom or lower shelf
+                if (r === 0 && idxInBay < 3 && (bi + (fSign > 0 ? 0 : 1)) % 2 === 0 && curX + 0.085 < fillLimit) {
+                  const boxW = 0.072;
+                  const boxH = Math.min(clearH * 0.88, 0.31);
+                  const boxD = Math.min(slotDepth * 0.92, 0.22);
+                  const mBox = new THREE.Mesh(
+                    new THREE.BoxGeometry(boxW, boxH, boxD),
+                    idxInBay % 2 === 0 ? binderMatA : binderMatB,
+                  );
+                  mBox.position.set(curX + boxW / 2, floorY + boxH / 2, zBack + fSign * (boxD / 2 + 0.006));
+                  const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.005, 8), brassMat);
+                  ring.rotation.x = Math.PI / 2;
+                  ring.position.set(
+                    curX + boxW / 2,
+                    floorY + boxH * 0.26,
+                    zBack + fSign * (boxD + 0.008),
+                  );
+                  const tag = new THREE.Mesh(new THREE.BoxGeometry(boxW * 0.56, 0.055, 0.004), pageMat);
+                  tag.position.set(
+                    curX + boxW / 2,
+                    floorY + boxH * 0.68,
+                    zBack + fSign * (boxD + 0.008),
+                  );
+                  group.add(mBox, ring, tag);
+                  curX += boxW + 0.01;
+                  idxInBay++;
+                  continue;
+                }
+
+                // Short horizontal stack of 3-4 books every few bays for realism
+                if (mode === 2 && idxInBay === 4 && curX + 0.2 < fillLimit) {
+                  const stackW = 0.18;
+                  const stackD = Math.min(slotDepth * 0.84, 0.16);
+                  let sy = floorY;
+                  for (let sk = 0; sk < 3; sk++) {
+                    const sth = 0.026 + rand(rk++) * 0.012;
+                    const sm = bookMats[Math.floor(rand(rk++) * bookMats.length)];
+                    const sb = new THREE.Mesh(new THREE.BoxGeometry(stackW - sk * 0.014, sth, stackD), sm);
+                    sb.position.set(curX + stackW / 2, sy + sth / 2, zBack + fSign * (stackD / 2 + 0.01));
+                    sb.rotation.y = (rand(rk++) - 0.5) * 0.08;
+                    group.add(sb);
+                    sy += sth + 0.001;
+                  }
+                  curX += stackW + 0.025;
+                  idxInBay++;
+                  continue;
+                }
+
+                // Regular vertical book volume
+                const bw = 0.026 + rand(rk++) * 0.026;
+                if (curX + bw > fillLimit) break;
+                const bh = Math.min(clearH * 0.9, Math.max(0.16, clearH * (0.58 + rand(rk++) * 0.3)));
+                const bd = Math.min(slotDepth * 0.9, Math.max(0.11, slotDepth * (0.68 + rand(rk++) * 0.22)));
+                const matIdx = Math.floor(rand(rk++) * bookMats.length);
+                const book = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), bookMats[matIdx]);
+                const zOff = zBack + fSign * (bd / 2 + 0.008 + rand(rk++) * Math.max(0, slotDepth - bd - 0.012) * 0.35);
+                const shouldLean = curX + bw + 0.065 >= fillLimit && (mode === 0 || mode === 1) && bh < clearH * 0.82;
+                book.position.set(curX + bw / 2 + (shouldLean ? 0.022 : 0), floorY + bh / 2, zOff);
+                if (shouldLean) book.rotation.z = -0.22;
+                group.add(book);
+
+                // Subtle gilded spine rib on ~35% of books
+                if (!shouldLean && bw >= 0.032 && rand(rk++) < 0.36) {
+                  const stripe = new THREE.Mesh(new THREE.BoxGeometry(bw * 0.78, 0.012, 0.003), goldBandMat);
+                  stripe.position.set(
+                    curX + bw / 2,
+                    floorY + bh * 0.78,
+                    zOff + fSign * (bd / 2 + 0.0015),
+                  );
+                  group.add(stripe);
+                }
+
+                curX += bw + 0.004 + (rand(rk++) < 0.08 ? 0.018 : 0);
+                idxInBay++;
+              }
+
+              // Bookend & tiny potted accent in open gap of `mode === 0` or `mode === 1`
+              if ((mode === 0 || mode === 1) && bayRight - curX >= 0.14) {
+                const beX = curX + 0.022;
+                const be = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.13, 0.11), frameMetal);
+                be.position.set(beX, floorY + 0.065, zBack + fSign * Math.min(slotDepth * 0.5, 0.09));
+                group.add(be);
+
+                if (mode === 1 && r >= rows - 2 && bayRight - curX >= 0.18) {
+                  const px = bayRight - 0.085;
+                  const pz = zBack + fSign * Math.min(slotDepth * 0.55, 0.095);
+                  const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.036, 0.085, 10), potMat);
+                  pot.position.set(px, floorY + 0.0425, pz);
+                  const foliage = new THREE.Mesh(new THREE.DodecahedronGeometry(0.065, 0), leafMat);
+                  foliage.position.set(px, floorY + 0.12, pz);
+                  foliage.scale.set(1.05, 0.85, 1.05);
+                  group.add(pot, foliage);
+                }
+              }
             }
           }
         }
