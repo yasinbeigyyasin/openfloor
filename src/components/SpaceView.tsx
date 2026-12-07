@@ -60,6 +60,8 @@ import {
   getPillarHeightM,
   getStairTopElevOffsetForStory,
   getStoryBaseY,
+  getStoryBuildPlaneY,
+  getStoryFloorElevOffset,
   getZoneById,
   getDaisHeightM,
   getBalconyOpenSide,
@@ -115,11 +117,10 @@ import {
   isUpperLevelItemSupported,
   isUpperLevelPointSupported,
   isUpperLevelRoomSupported,
+  isUpperLevelWallPointSupported,
   isUpperLevelWallSupported,
   isUpperLevelZoneSupported,
   isWallWindowTarget,
-  hasUpperLevelStructureAt,
-  hasUpperLevelSurfaceAt,
   makeId,
   mergeRoomWalls,
   pickWallFace2D,
@@ -1111,6 +1112,32 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         camera3DRef.current.pitch = Math.max(camera3DRef.current.pitch, 0.88);
         const minBuildDist = mapRef.current.id === 'classroom' ? 19 : 21;
         camera3DRef.current.distance = Math.max(camera3DRef.current.distance, minBuildDist);
+        // Auto-sync active buildLevel to the story the avatar is currently standing on
+        // so entering Build Mode on Floor 2 / Rooftop immediately builds on that floor!
+        const avatarLvl = elevationToStoryLevel(selfElevRef.current, mapRef.current);
+        wallChainAnchorRef.current = null;
+        if (avatarLvl !== builderCfgRef.current.buildLevel || (avatarLvl >= 1 && !builderCfgRef.current.showUpperFloor)) {
+          const synced: BuilderConfig = {
+            ...builderCfgRef.current,
+            buildLevel: avatarLvl,
+            ...(avatarLvl >= 1 ? { showUpperFloor: true } : {}),
+          };
+          builderCfgRef.current = synced;
+          setBuilderCfg(synced);
+          if (avatarLvl >= 1) {
+            const planeY = getStoryBuildPlaneY(mapRef.current, avatarLvl);
+            const planeStr = Number.isInteger(planeY) ? `${planeY}` : planeY.toFixed(2).replace(/0$/, '');
+            pushToast(
+              locale === 'fa'
+                ? avatarLvl === 2
+                  ? `🏗️ ساخت روی پشت‌بام (+${planeStr}m) فعال شد`
+                  : `🏗️ ساخت روی طبقه ۲ (+${planeStr}m) فعال شد`
+                : avatarLvl === 2
+                  ? `🏗️ Building on Rooftop (+${planeStr}m)`
+                  : `🏗️ Building on Floor 2 (+${planeStr}m)`,
+            );
+          }
+        }
         setPanelTab(null);
       } else {
         builderPreviewRef.current = { kind: 'none' };
@@ -1145,7 +1172,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       }
       return next;
     });
-  }, []);
+  }, [locale, pushToast]);
 
   const toggleTopDownView = useCallback(() => {
     const cam = camera3DRef.current;
@@ -2844,7 +2871,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           : buildModeRef.current
             ? builderCfgRef.current.buildLevel
             : elevationToStoryLevel(selfElevRef.current, mapRef.current);
-      const planeY = getStoryBaseY(mapRef.current, targetLvl);
+      const planeY = getStoryBuildPlaneY(mapRef.current, targetLvl);
       const hit = world3dRef.current.screenToWorldPx(clientX, clientY, rect, planeY);
       if (hit) return hit;
     }
@@ -3276,6 +3303,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         const customColor = cfg.wallColor || undefined;
         const customHeight = cfg.wallHeightM;
         const lvl = cfg.buildLevel === 2 ? (2 as const) : cfg.buildLevel === 1 ? (1 as const) : undefined;
+        const groundWallBase =
+          cfg.buildLevel === 0 && cfg.floorElevM > 0.005
+            ? Number(cfg.floorElevM.toFixed(2))
+            : undefined;
         if (cfg.wallChain && wallChainAnchorRef.current) {
           const anchor = wallChainAnchorRef.current;
           const end = alignWallEnd(anchor.x, anchor.y, wClamped.x, wClamped.y, cfg);
@@ -3304,7 +3335,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 ...(customColor ? { color: customColor } : {}),
                 heightM: customHeight,
                 ...(lvl === 1 || lvl === 2 ? { level: lvl } : {}),
-                ...(cfg.floorElevM > 0.005 ? { baseElevM: Number(cfg.floorElevM.toFixed(2)) } : {}),
+                ...(groundWallBase ? { baseElevM: groundWallBase } : {}),
                 occlusionHz: wp.occlusionHz,
                 attenuation: wp.attenuation,
               });
@@ -3321,7 +3352,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
               color: customColor,
               heightM: customHeight,
               level: cfg.buildLevel,
-              ...(cfg.floorElevM > 0.005 ? { baseElevM: cfg.floorElevM } : {}),
+              ...(groundWallBase ? { baseElevM: groundWallBase } : {}),
             };
           }
           return;
@@ -3339,8 +3370,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         const startY = mag.snapped ? mag.y : sy;
         if (
           cfg.buildLevel >= 1 &&
-          !hasUpperLevelSurfaceAt(mapRef.current, startX, startY, cfg.buildLevel, 14) &&
-          !hasUpperLevelStructureAt(mapRef.current, startX, startY, cfg.buildLevel, 26)
+          !isUpperLevelWallPointSupported(mapRef.current, startX, startY, cfg.buildLevel, 26)
         ) {
           pushToast(
             locale === 'fa'
@@ -3360,7 +3390,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           color: customColor,
           heightM: customHeight,
           level: cfg.buildLevel,
-          ...(cfg.floorElevM > 0.005 ? { baseElevM: cfg.floorElevM } : {}),
+          ...(groundWallBase ? { baseElevM: groundWallBase } : {}),
         };
         dragRef.current = {
           active: true,
@@ -3414,7 +3444,15 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             withWindows: cfg.roomWithWindows,
             autoMerge: cfg.roomAutoMerge,
             level: cfg.buildLevel,
-            ...(cfg.floorElevM > 0.005 ? { elevM: cfg.floorElevM } : {}),
+            ...(() => {
+              const roomElev =
+                cfg.floorElevM > 0.005
+                  ? cfg.floorElevM
+                  : cfg.buildLevel >= 1
+                    ? getStoryFloorElevOffset(mapRef.current, cfg.buildLevel)
+                    : 0;
+              return roomElev > 0.005 ? { elevM: roomElev } : {};
+            })(),
           };
         } else {
           if (cfg.tool === 'floor' && cfg.buildLevel >= 1) {
@@ -4406,7 +4444,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           color: cfg.wallColor || undefined,
           heightM: cfg.wallHeightM,
           level: cfg.buildLevel,
-          ...(cfg.floorElevM > 0.005 ? { baseElevM: cfg.floorElevM } : {}),
+          ...(cfg.buildLevel === 0 && cfg.floorElevM > 0.005 ? { baseElevM: cfg.floorElevM } : {}),
           ...(invalidWall
             ? {
                 invalid: true,
@@ -4495,7 +4533,15 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             autoMerge: cfg.roomAutoMerge,
             openedSegments,
             level: cfg.buildLevel,
-            ...(cfg.floorElevM > 0.005 ? { elevM: cfg.floorElevM } : {}),
+            ...(() => {
+              const roomElev =
+                cfg.floorElevM > 0.005
+                  ? cfg.floorElevM
+                  : cfg.buildLevel >= 1
+                    ? getStoryFloorElevOffset(mapRef.current, cfg.buildLevel)
+                    : 0;
+              return roomElev > 0.005 ? { elevM: roomElev } : {};
+            })(),
           };
         } else {
           const floorFp = cfg.tool === 'floor' ? (FLOOR_PRESETS[cfg.floorPresetIdx] ?? FLOOR_PRESETS[0]) : null;
@@ -4848,8 +4894,46 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           color: cfg.wallColor || undefined,
           heightM: cfg.wallHeightM,
           level: cfg.buildLevel,
-          ...(cfg.floorElevM > 0.005 ? { baseElevM: cfg.floorElevM } : {}),
+          ...(cfg.buildLevel === 0 && cfg.floorElevM > 0.005 ? { baseElevM: cfg.floorElevM } : {}),
           ...(invalidChain
+            ? {
+                invalid: true,
+                invalidReason:
+                  locale === 'fa' ? 'فقط روی دیوار زیرین یا کف/سقف!' : 'Need wall or floor below!',
+              }
+            : {}),
+        };
+        eraseHoverRef.current = null;
+        setEraseHoverLabel((prev) => (prev === null ? prev : null));
+      } else if (cfg.tool === 'wall') {
+        const wp = WALL_PRESETS.find((p) => p.material === cfg.wallMaterial) ?? WALL_PRESETS[0];
+        const mag = snapToWallAnchor(
+          mapRef.current.walls,
+          clamped.x,
+          clamped.y,
+          28,
+          22,
+          cfg.buildLevel,
+          cfg.buildLevel >= 1,
+        );
+        const hx = mag.snapped ? mag.x : snapWithCfg(clamped.x, cfg);
+        const hy = mag.snapped ? mag.y : snapWithCfg(clamped.y, cfg);
+        const invalidStart =
+          cfg.buildLevel >= 1 &&
+          !isUpperLevelWallPointSupported(mapRef.current, hx, hy, cfg.buildLevel, 26);
+        builderPreviewRef.current = {
+          kind: 'wall',
+          x1: hx,
+          y1: hy,
+          x2: hx,
+          y2: hy,
+          thickness: wp.thickness,
+          material: wp.material,
+          color: cfg.wallColor || undefined,
+          heightM: cfg.wallHeightM,
+          level: cfg.buildLevel,
+          ...(cfg.buildLevel === 0 && cfg.floorElevM > 0.005 ? { baseElevM: cfg.floorElevM } : {}),
+          ...(invalidStart
             ? {
                 invalid: true,
                 invalidReason:
@@ -5321,7 +5405,9 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             ...(cfg.wallColor ? { color: cfg.wallColor } : {}),
             heightM: cfg.wallHeightM,
             ...(cfg.buildLevel === 1 || cfg.buildLevel === 2 ? { level: cfg.buildLevel } : {}),
-            ...(cfg.floorElevM > 0.005 ? { baseElevM: Number(cfg.floorElevM.toFixed(2)) } : {}),
+            ...(cfg.buildLevel === 0 && cfg.floorElevM > 0.005
+              ? { baseElevM: Number(cfg.floorElevM.toFixed(2)) }
+              : {}),
             occlusionHz: wp.occlusionHz,
             attenuation: wp.attenuation,
           });
@@ -5518,6 +5604,12 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           );
           return;
         }
+        const resolvedRoomElev =
+          cfg.floorElevM > 0.005
+            ? cfg.floorElevM
+            : cfg.buildLevel >= 1
+              ? getStoryFloorElevOffset(mapRef.current, cfg.buildLevel)
+              : 0;
         const built = buildRoomElements({
           x: pv.x,
           y: pv.y,
@@ -5533,7 +5625,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           withPrivateZone: cfg.roomWithPrivateZone,
           roomName: cfg.roomName,
           level: cfg.buildLevel,
-          ...(cfg.floorElevM > 0.005 ? { elevM: cfg.floorElevM } : {}),
+          ...(resolvedRoomElev > 0.005 ? { elevM: resolvedRoomElev } : {}),
         });
         let openedCount = 0;
         let newFloorIdx = -1;
@@ -6229,6 +6321,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 setRoomActionHint(null);
                 setEraseHoverLabel(null);
               }
+              if (patch.buildLevel !== undefined && patch.buildLevel !== builderCfgRef.current.buildLevel) {
+                wallChainAnchorRef.current = null;
+                builderPreviewRef.current = { kind: 'none' };
+              }
               setBuilderCfg((prev) => ({ ...prev, ...patch }));
             }}
             onChangeMapTitle={setMapTitle}
@@ -6596,13 +6692,14 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             <div className="pointer-events-auto glass-strong flex items-center gap-1 rounded-2xl px-2 py-1 text-[11px] font-semibold text-[#1c1917] shadow-lg">
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  wallChainAnchorRef.current = null;
                   setBuilderCfg((prev) => ({
                     ...prev,
                     buildLevel: prev.buildLevel === 0 ? 1 : prev.buildLevel === 1 ? 2 : 0,
                     showUpperFloor: true,
-                  }))
-                }
+                  }));
+                }}
                 className={`rounded-xl px-2 py-1 text-[10.5px] font-bold transition cursor-pointer ${
                   builderCfg.buildLevel === 2
                     ? 'bg-sky-700 text-white'
@@ -6611,17 +6708,19 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                       : 'bg-black/6 text-[#1c1917] hover:bg-black/10'
                 }`}
               >
-                {builderCfg.buildLevel === 2
-                  ? locale === 'fa'
-                    ? 'بام (+۶m)'
-                    : 'Roof (+6m)'
-                  : builderCfg.buildLevel === 1
-                    ? locale === 'fa'
-                      ? 'ط۲ (+۳m)'
-                      : 'F2 (+3m)'
-                    : locale === 'fa'
-                      ? 'ط۱'
-                      : 'F1'}
+                {(() => {
+                  const fmtY = (lvl: 1 | 2) => {
+                    const y = getStoryBuildPlaneY(map, lvl);
+                    return Number.isInteger(y) ? `${y}` : y.toFixed(2).replace(/0$/, '');
+                  };
+                  if (builderCfg.buildLevel === 2) {
+                    return locale === 'fa' ? `بام (+${fmtY(2)}m)` : `Roof (+${fmtY(2)}m)`;
+                  }
+                  if (builderCfg.buildLevel === 1) {
+                    return locale === 'fa' ? `ط۲ (+${fmtY(1)}m)` : `F2 (+${fmtY(1)}m)`;
+                  }
+                  return locale === 'fa' ? 'ط۱' : 'F1';
+                })()}
               </button>
               <span className="h-3.5 w-px bg-black/15" />
               <button

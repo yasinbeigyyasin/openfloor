@@ -4916,8 +4916,64 @@ function hasSameLevelWallNear(
 }
 
 /**
+ * Returns true if `(x, y)` sits on or immediately beside an elevated stairwell flight or landing
+ * platform climbing from `level - 1` toward `level`, allowing walls/parapets to frame stairwell rims.
+ */
+function hasUpperLevelStairEdgeAt(
+  map: Pick<MapDefinition, 'furniture'>,
+  x: number,
+  y: number,
+  level: StoryLevel,
+  marginPx = 24,
+): boolean {
+  if (level === 0) return false;
+  const lowerLvl: StoryLevel = (level - 1) as StoryLevel;
+  for (let i = 0; i < map.furniture.length; i++) {
+    const it = map.furniture[i];
+    const itLvl: StoryLevel = it.level === 2 ? 2 : it.level === 1 ? 1 : 0;
+    if (itLvl !== lowerLvl) continue;
+    if (it.kind !== 'stairs' && it.kind !== 'platform') continue;
+    const base = typeof it.baseElevM === 'number' && Number.isFinite(it.baseElevM) ? it.baseElevM : 0;
+    const h =
+      typeof it.heightM === 'number' && Number.isFinite(it.heightM)
+        ? it.heightM
+        : it.kind === 'stairs'
+          ? STAIR_FLIGHT_RISE_M
+          : 0.4;
+    // Only upper flights/landings that climb well toward the upper story count (never low garden steps)
+    if (base < 1.0 && base + h < 2.0) continue;
+    if (isPointInsideRotatedRect(x, y, it, marginPx)) return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true if a single point `(x, y)` on `level >= 1` can host a wall endpoint or interior sample:
+ * resting on an upper-story floor/roof/balcony slab (with grid-snap edge tolerance), a lower-story
+ * structural wall/pillar/opening lintel, an elevated stairwell landing/flight rim, or an adjoining
+ * same-level structural wall.
+ */
+export function isUpperLevelWallPointSupported(
+  map: Pick<MapDefinition, 'floors' | 'walls' | 'furniture'>,
+  x: number,
+  y: number,
+  level: StoryLevel,
+  tolPx = 24,
+): boolean {
+  if (level === 0) return true;
+  const edgeTol = Math.max(24, tolPx);
+  return (
+    hasUpperLevelSurfaceAt(map, x, y, level, edgeTol) ||
+    hasUpperLevelStructureAt(map, x, y, level, edgeTol) ||
+    hasUpperLevelStairEdgeAt(map, x, y, level, edgeTol) ||
+    hasSameLevelWallNear(map, x, y, level, 24)
+  );
+}
+
+/**
  * Checks whether a wall drawn from `(x1,y1)` to `(x2,y2)` on `level >= 1` is continuously supported
- * along its entire span by lower-story walls/pillars/lintels OR by an upper-story floor/roof slab.
+ * along its entire span by lower-story walls/pillars/lintels, stairwell landings, adjoining same-level
+ * walls, or an upper-story floor/roof/balcony slab.
  */
 export function isUpperLevelWallSupported(
   map: Pick<MapDefinition, 'floors' | 'walls' | 'furniture'>,
@@ -4935,10 +4991,7 @@ export function isUpperLevelWallSupported(
     const t = s / steps;
     const px = x1 + (x2 - x1) * t;
     const py = y1 + (y2 - y1) * t;
-    if (
-      !hasUpperLevelSurfaceAt(map, px, py, level, 12) &&
-      !hasUpperLevelStructureAt(map, px, py, level, tolPx)
-    ) {
+    if (!isUpperLevelWallPointSupported(map, px, py, level, tolPx)) {
       return false;
     }
   }

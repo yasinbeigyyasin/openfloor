@@ -217,6 +217,54 @@ export function getStairTopElevOffsetForStory(
 }
 
 /**
+ * Returns the dominant raised `elevM` offset (m) shared by existing `FloorRegion` slabs on an upper
+ * story (`level >= 1`), weighted by slab area — e.g. `0.40m` when Floor 2 slabs sit at `4.45m` above
+ * a `4.05m` ground-story wall ceiling to meet chained stairs flush. Returns `0` for ground floor or
+ * standard non-raised upper stories.
+ */
+export function getStoryFloorElevOffset(
+  map: Pick<MapDefinition, 'floors'>,
+  level: StoryLevel,
+): number {
+  if (level === 0) return 0;
+  const buckets = new Map<number, number>();
+  for (let i = 0; i < map.floors.length; i++) {
+    const fl = map.floors[i];
+    const flLvl: StoryLevel = fl.level === 2 ? 2 : fl.level === 1 ? 1 : 0;
+    if (flLvl !== level) continue;
+    const rawElev =
+      typeof fl.elevM === 'number' && Number.isFinite(fl.elevM) && fl.elevM > 0.005
+        ? Math.min(2.0, Math.round(fl.elevM * 100) / 100)
+        : 0;
+    const area = Math.max(1, fl.w * fl.h);
+    buckets.set(rawElev, (buckets.get(rawElev) ?? 0) + area);
+  }
+  if (buckets.size === 0) return 0;
+  let bestElev = 0;
+  let bestArea = -1;
+  for (const [elev, area] of buckets.entries()) {
+    if (area > bestArea || (area === bestArea && elev > bestElev)) {
+      bestArea = area;
+      bestElev = elev;
+    }
+  }
+  return bestElev;
+}
+
+/**
+ * Returns the world-space Y plane (m) used for 3D raycasting, orbit focus, and the active build grid
+ * on `level`. Matches the actual walkable upper-story slab top (e.g. `4.45m` when `getStoryBaseY` is
+ * `4.05m` and Floor 2 slabs carry `elevM: 0.40`), preventing cursor parallax misses and buried grids.
+ */
+export function getStoryBuildPlaneY(
+  map: Pick<MapDefinition, 'floors' | 'walls'>,
+  level: StoryLevel,
+): number {
+  if (level === 0) return 0;
+  return Number((getStoryBaseY(map, level) + getStoryFloorElevOffset(map, level)).toFixed(3));
+}
+
+/**
  * Checks if an upper-story wall (`level >= 1`) sits directly along a structural lower-story wall
  * (`level - 1`), returning the exact world-space top Y (m) of that lower wall so upper walls connect
  * flush on top with zero clipping into the lower wall and zero floating air gap.

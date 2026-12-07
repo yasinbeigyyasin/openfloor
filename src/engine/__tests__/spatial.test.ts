@@ -18,6 +18,8 @@ import {
   getPillarHeightM,
   getStairTopElevOffsetForStory,
   getStoryBaseY,
+  getStoryBuildPlaneY,
+  getStoryFloorElevOffset,
   getWallBaseElevation,
   getWallMountBaseElevation,
   getWallWorldBaseY,
@@ -73,6 +75,7 @@ import {
   isUpperLevelItemSupported,
   isUpperLevelPointSupported,
   isUpperLevelRoomSupported,
+  isUpperLevelWallPointSupported,
   isUpperLevelWallSupported,
   isUpperLevelZoneSupported,
   isWallPlasterable,
@@ -3977,5 +3980,108 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     // 12 wall-top classroom/hall ceilings (4.05m) + 2 flat dropped kitchen ceilings (3.16m) = 14
     const roofs = m.furniture.filter((it) => it.kind === 'roof_slab' && (it.level ?? 0) === 0);
     expect(roofs.length).toBe(14);
+  });
+
+  it('43. upper-story wall building: build-plane Y, stairwell rims, grid-snapped edges, and rooftop support', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    // Standard blank map keeps exact 0 / 3 / 6m build planes with 0m raised offset
+    const blank = cloneMap(getMap('blank'));
+    expect(getStoryFloorElevOffset(blank, 0)).toBe(0);
+    expect(getStoryFloorElevOffset(blank, 1)).toBe(0);
+    expect(getStoryBuildPlaneY(blank, 0)).toBe(0);
+    expect(getStoryBuildPlaneY(blank, 1)).toBe(3);
+    expect(getStoryBuildPlaneY(blank, 2)).toBe(6);
+
+    // Real 2-story school map with 4.05m structural ceiling + 0.40m raised Floor 2 slabs (4.45m top)
+    const raw = fs.readFileSync(
+      path.resolve(process.cwd(), 'public/school-stairs-f2-fixed.openfloor.json'),
+      'utf8',
+    );
+    const parsed = parseMapFile(raw);
+    expect(parsed).toBeTruthy();
+    const m = applyCustomMapPatch(parsed!.patch);
+
+    expect(getStoryBaseY(m, 1)).toBeCloseTo(4.05, 2);
+    expect(getStoryFloorElevOffset(m, 1)).toBeCloseTo(0.4, 2);
+    expect(getStoryBuildPlaneY(m, 1)).toBeCloseTo(4.45, 2);
+    expect(getStoryBaseY(m, 2)).toBeCloseTo(8.05, 2);
+    expect(getStoryFloorElevOffset(m, 2)).toBe(0);
+    expect(getStoryBuildPlaneY(m, 2)).toBeCloseTo(8.05, 2);
+
+    // Avatar standing on Floor 2 / Rooftop maps directly to matching buildLevel
+    expect(elevationToStoryLevel(0.45, m)).toBe(0);
+    expect(elevationToStoryLevel(4.45, m)).toBe(1);
+    expect(elevationToStoryLevel(8.05, m)).toBe(2);
+
+    // Floor 2 interior partitions across west wing, east wing, and main corridor are all supported
+    expect(isUpperLevelWallSupported(m, 7616, 8400, 7968, 8400, 1)).toBe(true);
+    expect(isUpperLevelWallSupported(m, 8352, 8600, 8704, 8600, 1)).toBe(true);
+    expect(isUpperLevelWallSupported(m, 8000, 8800, 8320, 8800, 1)).toBe(true);
+    // Corridor walls directly above ground-floor corridor walls
+    expect(isUpperLevelWallSupported(m, 8000, 8096, 8000, 9600, 1)).toBe(true);
+    expect(isUpperLevelWallSupported(m, 8320, 7744, 8320, 9600, 1)).toBe(true);
+
+    // Stairwell-edge walls (including 32px grid-snapped coordinates near slab boundaries!) are allowed
+    expect(isUpperLevelWallPointSupported(m, 8096, 7840, 1)).toBe(true); // 8px past fl_f2_kitchen_w (8088)
+    expect(isUpperLevelWallPointSupported(m, 8224, 8032, 1)).toBe(true); // 24px past fl_f2_stair_exit (8200)
+    expect(isUpperLevelWallSupported(m, 8088, 7744, 8088, 7968, 1)).toBe(true); // west rim of stairwell
+    expect(isUpperLevelWallSupported(m, 8096, 7744, 8096, 7968, 1)).toBe(true); // 32px snapped west rim
+    expect(isUpperLevelWallSupported(m, 8200, 7968, 8200, 8096, 1)).toBe(true); // exit divider rim
+    expect(isUpperLevelWallSupported(m, 8224, 7968, 8224, 8096, 1)).toBe(true); // 32px snapped exit rim
+    expect(isUpperLevelWallSupported(m, 8088, 7968, 8320, 7968, 1)).toBe(true); // across top of flights 3 & 4
+
+    // Newly drawn Floor 2 interior wall (without leaked ground floorElevM) sits flush at 4.45m
+    const newInterior = {
+      id: 'wall_f2_partition_test',
+      x1: 7584,
+      y1: 8600,
+      x2: 8000,
+      y2: 8600,
+      thickness: 16,
+      material: 'brick' as const,
+      heightM: 3.6,
+      level: 1 as const,
+    };
+    expect(getWallWorldBaseY(m, newInterior)).toBeCloseTo(4.45, 2);
+
+    // Existing stacked north exterior wall stays flush at 4.05m -> 8.05m (no regression)
+    const northF2 = m.walls.find((w) => w.id === 'wall_mxcgtv4u_rjh0');
+    expect(northF2).toBeDefined();
+    expect(getWallWorldBaseY(m, northF2!)).toBeCloseTo(4.05, 2);
+
+    // Rooftop (level = 2) wall stacked on Floor 2 north perimeter wall is supported & seated at 8.05m
+    expect(isUpperLevelWallSupported(m, 7584, 7744, 8736, 7744, 2)).toBe(true);
+    expect(
+      getWallWorldBaseY(m, {
+        id: 'wall_roof_test',
+        x1: 7584,
+        y1: 7744,
+        x2: 8736,
+        y2: 7744,
+        thickness: 20,
+        level: 2,
+      }),
+    ).toBeCloseTo(8.05, 2);
+
+    // Mid-air walls out in open yard remain rejected on both Floor 2 and Rooftop
+    expect(isUpperLevelWallPointSupported(m, 6200, 8500, 1)).toBe(false);
+    expect(isUpperLevelWallSupported(m, 6000, 8500, 6400, 8500, 1)).toBe(false);
+    expect(isUpperLevelWallSupported(m, 6000, 8500, 6400, 8500, 2)).toBe(false);
+
+    // Low garden step platform (baseElevM = 0, heightM = 0.4) must NOT falsely support Floor 2 walls
+    blank.furniture.push({
+      id: 'low_step',
+      kind: 'platform',
+      x: 1000,
+      y: 1000,
+      w: 200,
+      h: 200,
+      color: '#CBD5E1',
+      solid: false,
+      baseElevM: 0,
+      heightM: 0.4,
+    });
+    expect(isUpperLevelWallSupported(blank, 1020, 1100, 1180, 1100, 1)).toBe(false);
   });
 });

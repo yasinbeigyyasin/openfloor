@@ -28,6 +28,7 @@ import {
   getMapPxPerMeter,
   getPillarHeightM,
   getStoryBaseY,
+  getStoryBuildPlaneY,
   getWallBaseElevation,
   getWallMountBaseElevation,
   getWallWorldBaseY,
@@ -368,6 +369,7 @@ export class World3DEngine {
   private smoothOrbitDist = Number.NaN;
   private smoothTargetX = Number.NaN;
   private smoothTargetZ = Number.NaN;
+  private smoothTargetY = Number.NaN;
   private fpEyeY = 1.58;
   private fpBobAmp = 0;
   private fpLastX = Number.NaN;
@@ -1105,6 +1107,7 @@ export class World3DEngine {
       this.smoothOrbitDist = cameraState.distance;
       this.smoothTargetX = cameraState.targetX * this.s;
       this.smoothTargetZ = cameraState.targetY * this.s;
+      this.smoothTargetY = buildMode ? getStoryBuildPlaneY(map, buildLevel) : 0;
     }
 
     const yawDelta = normalizeAngleDelta(cameraState.yaw - this.smoothYaw);
@@ -1159,22 +1162,27 @@ export class World3DEngine {
         this.camera.updateProjectionMatrix();
       }
       const orbAlpha = 1 - Math.exp(-14 * rDt);
+      const desiredTargetY = buildMode ? getStoryBuildPlaneY(map, buildLevel) : 0;
       this.smoothOrbitPitch += (cameraState.pitch - this.smoothOrbitPitch) * orbAlpha;
       this.smoothOrbitDist += (cameraState.distance - this.smoothOrbitDist) * orbAlpha;
       this.smoothTargetX += (cameraState.targetX * this.s - this.smoothTargetX) * orbAlpha;
       this.smoothTargetZ += (cameraState.targetY * this.s - this.smoothTargetZ) * orbAlpha;
+      this.smoothTargetY += (desiredTargetY - this.smoothTargetY) * orbAlpha;
 
       const horiz = this.smoothOrbitDist * Math.cos(this.smoothOrbitPitch);
       this.camera.position.set(
         this.smoothTargetX - fwdX * horiz,
-        0.75 + this.smoothOrbitDist * Math.sin(this.smoothOrbitPitch),
+        this.smoothTargetY + 0.75 + this.smoothOrbitDist * Math.sin(this.smoothOrbitPitch),
         this.smoothTargetZ - fwdZ * horiz,
       );
-      this.camera.lookAt(this.smoothTargetX, 0.55, this.smoothTargetZ);
+      this.camera.lookAt(this.smoothTargetX, this.smoothTargetY + 0.55, this.smoothTargetZ);
     }
 
     // 3b. Keep sky dome, drifting 3D clouds, horizon hills & crisp build grid cleanly positioned
-    const activeGridY = buildMode ? this.getStoryY(buildLevel) : 0;
+    const activeBuildPlaneY = buildMode ? getStoryBuildPlaneY(map, buildLevel) : 0;
+    const activeGridY = buildMode
+      ? activeBuildPlaneY + (buildLevel >= 1 ? 0.015 : 0)
+      : 0;
     this.horizonHillsGroup.visible = this.isOpenWorld;
     if (this.isOpenWorld) {
       const focusX = isFirstPerson ? self.renderX * this.s : this.smoothTargetX;
