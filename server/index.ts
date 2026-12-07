@@ -14,7 +14,7 @@ const PORT = Number(process.env.PORT || 3001);
 const HOST = process.env.HOST || '0.0.0.0';
 const PLAY_ONLY = process.env.PLAY_ONLY === 'true' || process.env.PLAY_ONLY === '1';
 const DEFAULT_ROOM_ID = sanitizeRoomId(process.env.DEFAULT_ROOM || 'school');
-const DEFAULT_MAP_FILE = 'school-stairs-f2-fixed.openfloor.json';
+const DEFAULT_MAP_FILE = 'online-map.openfloor.json';
 
 function loadBundledCustomMap(): { patch: CustomMapPatch; title: string; source: string } | null {
   const candidates: string[] = [];

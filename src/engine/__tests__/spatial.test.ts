@@ -4607,13 +4607,23 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     base.furniture.push(
       {
         id: 'door_main',
-        kind: 'iron_glass_door',
+        kind: 'single_door',
         x: 420,
         y: 289,
-        w: 74,
-        h: 22,
+        w: 58,
+        h: 20,
         solid: false,
         doorOpen: false,
+      },
+      {
+        id: 'door_yard',
+        kind: 'iron_double_door',
+        x: 320,
+        y: 289,
+        w: 112,
+        h: 22,
+        solid: false,
+        doorOpen: true,
       },
       {
         id: 'car_131',
@@ -4676,8 +4686,10 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     // Mixed payload containing vandalism + real door toggle & Pride drive strips vandalism and broadcasts ONLY runtime changes!
     const runtimePayload = JSON.parse(JSON.stringify(vandalized)) as typeof lockedPatch;
     const dItem = runtimePayload.furniture.find((f) => f.id === 'door_main');
+    const dyItem = runtimePayload.furniture.find((f) => f.id === 'door_yard');
     const cItem = runtimePayload.furniture.find((f) => f.id === 'car_131');
     if (dItem) dItem.doorOpen = true;
+    if (dyItem) dyItem.doorOpen = false;
     if (cItem) {
       cItem.x = 610;
       cItem.y = 540;
@@ -4689,6 +4701,7 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(updateMsg?.customMap?.walls.some((w) => w.id === 'w_hack')).toBe(false);
     expect(updateMsg?.customMap?.furniture.some((f) => f.id === 'desk_hack')).toBe(false);
     expect(updateMsg?.customMap?.furniture.find((f) => f.id === 'door_main')?.doorOpen).toBe(true);
+    expect(updateMsg?.customMap?.furniture.find((f) => f.id === 'door_yard')?.doorOpen).toBe(false);
     expect(updateMsg?.customMap?.furniture.find((f) => f.id === 'car_131')?.x).toBe(610);
     expect(updateMsg?.customMap?.furniture.find((f) => f.id === 'car_131')?.rotation).toBeCloseTo(0.45, 3);
   });

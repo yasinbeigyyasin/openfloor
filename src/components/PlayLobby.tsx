@@ -68,8 +68,8 @@ export const PlayLobby: React.FC<PlayLobbyProps> = ({
       const candidates = Array.from(
         new Set([
           mapUrl,
-          `${import.meta.env.BASE_URL}school-stairs-f2-fixed.openfloor.json`,
-          '/school-stairs-f2-fixed.openfloor.json',
+          `${import.meta.env.BASE_URL}online-map.openfloor.json`,
+          '/online-map.openfloor.json',
         ]),
       ).filter(Boolean);
 

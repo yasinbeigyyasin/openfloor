@@ -22,11 +22,11 @@ const VALID_STATUSES = new Set<UserStatus>(['available', 'busy', 'away']);
 const VALID_SCOPES = new Set<ChatScope>(['nearby', 'zone', 'all']);
 const HINGED_DOOR_KINDS = new Set<string>([
   'doorway',
-  'door_single',
+  'single_door',
+  'double_door',
   'iron_door',
   'iron_glass_door',
-  'double_door',
-  'classroom_door',
+  'iron_double_door',
 ]);
 
 export interface RoomManagerOptions {
@@ -155,7 +155,7 @@ export class RoomManager {
   }
 
   public handleMessage(ws: WebSocket, raw: string) {
-    if (raw.length > 320_000) return;
+    if (raw.length > 900_000) return;
 
     let msg: ClientMessage;
     try {
