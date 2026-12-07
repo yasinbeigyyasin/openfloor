@@ -1,65 +1,572 @@
-import type { FurnitureItem, MapDefinition, MapZone, WallMaterial, WallSegment } from '../maps/types';
+import type {
+  FloorSurfaceType,
+  FurnitureItem,
+  MapDefinition,
+  MapZone,
+  StoryLevel,
+  WallMaterial,
+  WallSegment,
+} from '../maps/types';
 
 export const AVATAR_RADIUS = 20;
 export const PX_PER_METER = 44;
 export const LEVEL_HEIGHT_M = 3.0;
+/** Exact vertical rise of one modular stone `stairs` flight — 3 chained flights reach 3.0m (Floor 2)! */
+export const STAIR_FLIGHT_RISE_M = 1.0;
+/** Single-step low stone classroom teacher dais height (نیم‌سن سنگی جای معلم — 1 comfortable step = 22cm). */
+export const STONE_DAIS_HEIGHT_M = 0.22;
+/** Default 3-step free-size school stage / platform height (سن آزاد ۳ پله = 45cm, matching raised building plinth). */
+export const DEFAULT_FREE_STAGE_HEIGHT_M = 0.45;
+/** Default architectural school brick pillar height (meters, matching standard wall height). */
+export const DEFAULT_PILLAR_HEIGHT_M = 2.92;
+/** Classic Iranian terracotta brick hex used as the default brick pillar face finish. */
+export const DEFAULT_PILLAR_BRICK_COLOR = '#B46248';
+
+/** Outdoor yard / sports / water surfaces kept at ground yard elevation during building plinth lifts. */
+export const OUTDOOR_GROUND_SURFACES = new Set<FloorSurfaceType>([
+  'grass',
+  'football_turf',
+  'sport_court',
+  'asphalt',
+  'cement_tile',
+  'gravel',
+  'water',
+]);
+
+export function isOutdoorGroundSurface(surface: FloorSurfaceType | string): boolean {
+  return OUTDOOR_GROUND_SURFACES.has(surface as FloorSurfaceType);
+}
+
+/** Resolves effective vertical height (meters) for `pillar` (0.8..6.5m, synced with wall heights). */
+export function getPillarHeightM(item: Pick<FurnitureItem, 'heightM'>): number {
+  if (typeof item.heightM === 'number' && Number.isFinite(item.heightM) && item.heightM >= 0.4) {
+    return Number(Math.max(0.8, Math.min(6.5, item.heightM)).toFixed(2));
+  }
+  return DEFAULT_PILLAR_HEIGHT_M;
+}
+
+/**
+ * Returns the dominant (most common / longest total length) structural wall height in meters
+ * on the requested story level so brick pillars snap effortlessly to school wall heights.
+ */
+export function getDominantWallHeightM(
+  walls: readonly WallSegment[],
+  level: StoryLevel = 0,
+  fallback = DEFAULT_PILLAR_HEIGHT_M,
+): number {
+  const buckets = new Map<number, number>();
+  for (const w of walls) {
+    if ((w.level ?? 0) !== level) continue;
+    if (w.material === 'half' || w.material === 'hedge') continue;
+    const h =
+      typeof w.heightM === 'number' && Number.isFinite(w.heightM)
+        ? Math.round(Math.max(0.8, Math.min(6.5, w.heightM)) * 100) / 100
+        : DEFAULT_PILLAR_HEIGHT_M;
+    const len = Math.max(12, Math.hypot(w.x2 - w.x1, w.y2 - w.y1));
+    buckets.set(h, (buckets.get(h) ?? 0) + len);
+  }
+  if (buckets.size === 0) return fallback;
+  let bestH = fallback;
+  let bestWeight = -1;
+  for (const [h, weight] of buckets.entries()) {
+    if (weight > bestWeight) {
+      bestWeight = weight;
+      bestH = h;
+    }
+  }
+  return bestH;
+}
+
+/** Default parapet wall height (meters) for `brick_balcony`. */
+export const DEFAULT_BALCONY_PARAPET_M = 1.05;
+
+export type BalconyOpenSide = 'north' | 'east' | 'south' | 'west';
+
+/** Resolves effective brick parapet height (meters) for `brick_balcony`. */
+export function getBalconyParapetHeightM(item: Pick<FurnitureItem, 'heightM'>): number {
+  if (typeof item.heightM === 'number' && Number.isFinite(item.heightM) && item.heightM >= 0.3) {
+    return Math.max(0.35, Math.min(2.2, item.heightM));
+  }
+  return DEFAULT_BALCONY_PARAPET_M;
+}
+
+/**
+ * Decodes which cardinal side of a `brick_balcony` is left open (connecting to the building/door).
+ * The balcony's bounding box `(x, y, w, h)` always remains axis-aligned so 4-corner resizing works identically in every orientation!
+ */
+export function getBalconyOpenSide(rotation?: number): BalconyOpenSide {
+  const raw = typeof rotation === 'number' && Number.isFinite(rotation) ? rotation : 0;
+  const norm = ((raw % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+  const quad = Math.round(norm / (Math.PI / 2)) % 4;
+  if (quad === 1) return 'east';
+  if (quad === 2) return 'south';
+  if (quad === 3) return 'west';
+  return 'north';
+}
+
+/** Resolves effective vertical height (meters) for `stone_dais` or `free_stage` (honoring custom `heightM`). */
+export function getDaisHeightM(item: Pick<FurnitureItem, 'kind' | 'heightM'>): number {
+  if (typeof item.heightM === 'number' && Number.isFinite(item.heightM) && item.heightM > 0.05) {
+    return Math.max(0.08, Math.min(2.0, item.heightM));
+  }
+  return item.kind === 'free_stage' ? DEFAULT_FREE_STAGE_HEIGHT_M : STONE_DAIS_HEIGHT_M;
+}
+
+/**
+ * Returns the effective vertical height (meters) of any wall segment, matching the 3D builder defaults.
+ */
+export function getWallEffectiveHeightM(
+  wall: Pick<WallSegment, 'id' | 'material' | 'heightM'>,
+): number {
+  if (typeof wall.heightM === 'number' && Number.isFinite(wall.heightM)) {
+    return Math.max(0.8, Math.min(6.5, wall.heightM));
+  }
+  if (wall.material === 'half') return 1.08;
+  if (wall.material === 'hedge') return 1.4;
+  if (wall.material === 'glass') return 2.55;
+  if (wall.material === 'brick' || wall.material === 'cement') return 2.92;
+  if (wall.id.startsWith('cls_wall_')) return 2.92;
+  if (wall.id.includes('outer_')) return 2.45;
+  return 2.15;
+}
+
+/**
+ * Returns the dynamic world-space base elevation (meters) of story level `0`, `1` (Floor 2), or `2` (Rooftop).
+ * Automatically adapts to actual lower-story structural wall heights + raised floor plinths (e.g. a school
+ * with `baseElevM = 0.45m` + `heightM = 3.60m` brick walls yields `4.05m` for Floor 2 instead of clipping
+ * inside the ground floor at hardcoded `3.0m`!), while staying `3.0m` / `6.0m` on standard/empty maps.
+ */
+export function getStoryBaseY(
+  map: Pick<MapDefinition, 'floors' | 'walls'>,
+  level: StoryLevel,
+): number {
+  if (level === 0) return 0;
+
+  const computeNextStoryY = (lowerLevel: StoryLevel, lowerBaseY: number): number => {
+    const minY = lowerBaseY + LEVEL_HEIGHT_M;
+    const allBuckets = new Map<number, number>();
+    const buildingBuckets = new Map<number, number>();
+    let buildingWeightTotal = 0;
+    for (let i = 0; i < map.walls.length; i++) {
+      const w = map.walls[i];
+      const wLvl: StoryLevel = w.level === 2 ? 2 : w.level === 1 ? 1 : 0;
+      if (wLvl !== lowerLevel) continue;
+      if (w.material === 'half' || w.material === 'hedge') continue;
+      // Ignore tiny inserted framed window infill segments unless no solid/brick walls exist
+      const wBase = getWallBaseElevation(map, w);
+      const wTop = Math.round((lowerBaseY + wBase + getWallEffectiveHeightM(w)) * 100) / 100;
+      const len = Math.max(12, Math.hypot(w.x2 - w.x1, w.y2 - w.y1));
+      const weight = w.material === 'glass' ? len * 0.2 : len;
+      allBuckets.set(wTop, (allBuckets.get(wTop) ?? 0) + weight);
+      // On the ground story, walls seated on a raised interior floor plinth (base > 5cm) belong
+      // to the main building — don't let long yard perimeter fences at y=0 drag ceiling height down!
+      if (lowerLevel === 0 && wBase > 0.05) {
+        buildingBuckets.set(wTop, (buildingBuckets.get(wTop) ?? 0) + weight);
+        buildingWeightTotal += weight;
+      }
+    }
+    const buckets = buildingWeightTotal >= 180 ? buildingBuckets : allBuckets;
+    if (buckets.size === 0) return minY;
+    let bestTop = minY;
+    let bestWeight = -1;
+    for (const [topY, weight] of buckets.entries()) {
+      if (weight > bestWeight || (weight === bestWeight && topY > bestTop)) {
+        bestWeight = weight;
+        bestTop = topY;
+      }
+    }
+    return bestTop > minY + 0.02 ? Number(bestTop.toFixed(2)) : minY;
+  };
+
+  const floor2Y = computeNextStoryY(0, 0);
+  if (level === 1) return floor2Y;
+  return computeNextStoryY(1, floor2Y);
+}
+
+/**
+ * Returns the recommended `elevM` offset above `getStoryBaseY(map, level)` so an upper-story floor
+ * starts flush with the top of the highest chained `stairs` flight climbing from `level - 1`
+ * (e.g. `0.40m` when ground walls finish at `4.05m` while 4 chained flights reach `4.45m`).
+ * Returns `null` when no flight rises noticeably above the story's wall-top ceiling.
+ */
+export function getStairTopElevOffsetForStory(
+  map: Pick<MapDefinition, 'floors' | 'walls' | 'furniture'>,
+  level: StoryLevel,
+): number | null {
+  if (level === 0) return null;
+  const lowerLvl = (level - 1) as StoryLevel;
+  const lowerStoryY = getStoryBaseY(map, lowerLvl);
+  const targetStoryY = getStoryBaseY(map, level);
+  let bestTopY = -Infinity;
+  for (let i = 0; i < map.furniture.length; i++) {
+    const it = map.furniture[i];
+    if (it.kind !== 'stairs') continue;
+    const itLvl: StoryLevel = it.level === 2 ? 2 : it.level === 1 ? 1 : 0;
+    if (itLvl !== lowerLvl) continue;
+    const cx = it.x + it.w / 2;
+    const cy = it.y + it.h / 2;
+    const slabBase = getFloorSlabBaseElevation(map, cx, cy, lowerLvl, 12);
+    const offset = typeof it.baseElevM === 'number' && Number.isFinite(it.baseElevM) ? it.baseElevM : 0;
+    const topY = lowerStoryY + slabBase + offset + STAIR_FLIGHT_RISE_M;
+    if (topY > bestTopY) bestTopY = topY;
+  }
+  if (!Number.isFinite(bestTopY)) return null;
+  const diff = Number((bestTopY - targetStoryY).toFixed(2));
+  if (diff >= 0.05 && diff <= 1.8) return diff;
+  return null;
+}
+
+/**
+ * Checks if an upper-story wall (`level >= 1`) sits directly along a structural lower-story wall
+ * (`level - 1`), returning the exact world-space top Y (m) of that lower wall so upper walls connect
+ * flush on top with zero clipping into the lower wall and zero floating air gap.
+ */
+export function findSupportingLowerWallTopY(
+  map: Pick<MapDefinition, 'floors' | 'walls'>,
+  wall: Pick<WallSegment, 'id' | 'x1' | 'y1' | 'x2' | 'y2' | 'thickness' | 'level'>,
+  tolPx = 20,
+): number | null {
+  const lvl: StoryLevel = wall.level === 2 ? 2 : wall.level === 1 ? 1 : 0;
+  if (lvl === 0) return null;
+  const lowerLvl: StoryLevel = (lvl - 1) as StoryLevel;
+  const lowerStoryY = getStoryBaseY(map, lowerLvl);
+
+  const ux = wall.x2 - wall.x1;
+  const uy = wall.y2 - wall.y1;
+  const uLen = Math.hypot(ux, uy);
+  if (uLen < 4) return null;
+  const uDirX = ux / uLen;
+  const uDirY = uy / uLen;
+
+  const samples = [0.15, 0.35, 0.5, 0.65, 0.85];
+  let bestTopY: number | null = null;
+  let bestScore = 0;
+
+  for (let i = 0; i < map.walls.length; i++) {
+    const lw = map.walls[i];
+    const lwLvl: StoryLevel = lw.level === 2 ? 2 : lw.level === 1 ? 1 : 0;
+    if (lwLvl !== lowerLvl) continue;
+    if (lw.material === 'half' || lw.material === 'hedge') continue;
+    const lx = lw.x2 - lw.x1;
+    const ly = lw.y2 - lw.y1;
+    const lLenSq = lx * lx + ly * ly;
+    if (lLenSq < 16) continue;
+    const lLen = Math.sqrt(lLenSq);
+    const dot = Math.abs((uDirX * lx + uDirY * ly) / lLen);
+    if (dot < 0.72) continue; // Only stack-align onto roughly collinear/parallel supporting walls
+
+    const maxDist = Math.max(tolPx, ((wall.thickness ?? 16) + (lw.thickness ?? 16)) * 0.62);
+    const maxDistSq = maxDist * maxDist;
+    let hits = 0;
+    for (const s of samples) {
+      const px = wall.x1 + ux * s;
+      const py = wall.y1 + uy * s;
+      const t = Math.max(0, Math.min(1, ((px - lw.x1) * lx + (py - lw.y1) * ly) / lLenSq));
+      const nx = lw.x1 + lx * t;
+      const ny = lw.y1 + ly * t;
+      if ((px - nx) * (px - nx) + (py - ny) * (py - ny) <= maxDistSq) {
+        hits++;
+      }
+    }
+    if (hits >= 1) {
+      const lwBaseY =
+        lowerLvl === 0
+          ? getWallBaseElevation(map, lw)
+          : (findSupportingLowerWallTopY(map, lw, tolPx) ??
+              lowerStoryY + getWallBaseElevation(map, lw));
+      const topY = Number((lwBaseY + getWallEffectiveHeightM(lw)).toFixed(3));
+      const score = hits * (lw.material === 'glass' ? 0.5 : 1);
+      if (score > bestScore || (score === bestScore && (bestTopY === null || topY > bestTopY))) {
+        bestScore = score;
+        bestTopY = topY;
+      }
+    }
+  }
+  return bestTopY;
+}
+
+/**
+ * Returns true if any structural wall on `lowerWall.level + 1` rests directly on top of `lowerWall`,
+ * so the 3D renderer can suppress the overhanging roof-style coping cap and fuse both stories seamlessly.
+ */
+export function hasStackedUpperWall(
+  map: Pick<MapDefinition, 'walls'>,
+  lowerWall: Pick<WallSegment, 'id' | 'x1' | 'y1' | 'x2' | 'y2' | 'thickness' | 'level' | 'material'>,
+  tolPx = 20,
+): boolean {
+  const lvl: StoryLevel = lowerWall.level === 2 ? 2 : lowerWall.level === 1 ? 1 : 0;
+  if (lvl >= 2) return false;
+  if (lowerWall.material === 'half' || lowerWall.material === 'hedge') return false;
+  const upperLvl: StoryLevel = (lvl + 1) as StoryLevel;
+
+  const lx = lowerWall.x2 - lowerWall.x1;
+  const ly = lowerWall.y2 - lowerWall.y1;
+  const lLenSq = lx * lx + ly * ly;
+  if (lLenSq < 16) return false;
+  const lLen = Math.sqrt(lLenSq);
+
+  for (let i = 0; i < map.walls.length; i++) {
+    const uw = map.walls[i];
+    const uwLvl: StoryLevel = uw.level === 2 ? 2 : uw.level === 1 ? 1 : 0;
+    if (uwLvl !== upperLvl) continue;
+    if (uw.material === 'half' || uw.material === 'hedge') continue;
+    const ux = uw.x2 - uw.x1;
+    const uy = uw.y2 - uw.y1;
+    const uLen = Math.hypot(ux, uy);
+    if (uLen < 8) continue;
+    const dot = Math.abs((ux * lx + uy * ly) / (uLen * lLen));
+    if (dot < 0.72) continue;
+
+    const maxDist = Math.max(tolPx, ((lowerWall.thickness ?? 16) + (uw.thickness ?? 16)) * 0.62);
+    const maxDistSq = maxDist * maxDist;
+    // Check overlap: midpoint of lowerWall near upperWall OR midpoint of upperWall near lowerWall
+    const checkNear = (
+      px: number,
+      py: number,
+      ax: number,
+      ay: number,
+      bx: number,
+      by: number,
+    ) => {
+      const dx = bx - ax;
+      const dy = by - ay;
+      const lenSq = dx * dx + dy * dy;
+      const t = lenSq > 1e-4 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq)) : 0;
+      const nx = ax + dx * t;
+      const ny = ay + dy * t;
+      return (px - nx) * (px - nx) + (py - ny) * (py - ny) <= maxDistSq;
+    };
+    const lmx = (lowerWall.x1 + lowerWall.x2) / 2;
+    const lmy = (lowerWall.y1 + lowerWall.y2) / 2;
+    const umx = (uw.x1 + uw.x2) / 2;
+    const umy = (uw.y1 + uw.y2) / 2;
+    if (
+      checkNear(lmx, lmy, uw.x1, uw.y1, uw.x2, uw.y2) ||
+      checkNear(umx, umy, lowerWall.x1, lowerWall.y1, lowerWall.x2, lowerWall.y2)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns the exact world-space Y (meters) where a wall segment starts.
+ * - Floor 1 (`level === 0`): raised floor plinth / explicit `baseElevM`.
+ * - Floor 2 / Rooftop (`level >= 1`): flush on top of its supporting lower-story wall when stacked
+ *   directly on one, otherwise seated cleanly at `getStoryBaseY(map, level) + getWallBaseElevation(map, wall)`.
+ */
+export function getWallWorldBaseY(
+  map: Pick<MapDefinition, 'floors' | 'walls'>,
+  wall: Pick<WallSegment, 'id' | 'x1' | 'y1' | 'x2' | 'y2' | 'thickness' | 'level' | 'baseElevM'>,
+): number {
+  const lvl: StoryLevel = wall.level === 2 ? 2 : wall.level === 1 ? 1 : 0;
+  const localBase = getWallBaseElevation(map, wall);
+  if (lvl === 0) return localBase;
+
+  const storyY = getStoryBaseY(map, lvl);
+  const lowerTopY = findSupportingLowerWallTopY(map, wall);
+  if (lowerTopY !== null) {
+    if (localBase > 0.005) {
+      return Math.max(lowerTopY, storyY + localBase);
+    }
+    return lowerTopY;
+  }
+  return storyY + localBase;
+}
+
+/** Converts a continuous avatar elevation (m) to its active discrete story level (0=F1, 1=F2, 2=Roof). */
+export function elevationToStoryLevel(
+  elevM: number,
+  map?: Pick<MapDefinition, 'floors' | 'walls'>,
+): StoryLevel {
+  const y1 = map ? getStoryBaseY(map, 1) : LEVEL_HEIGHT_M;
+  const y2 = map ? getStoryBaseY(map, 2) : LEVEL_HEIGHT_M * 2;
+  if (elevM >= y2 - 1.15) return 2;
+  if (elevM >= y1 - 1.15) return 1;
+  return 0;
+}
+
+/**
+ * Returns the highest custom raised plinth elevation (`FloorRegion.elevM`, meters) covering `(px, py)`
+ * on story `level`. Pass `edgeTolerancePx > 0` for perimeter walls, doors, windows, and wall mounts
+ * sitting right along a raised building slab's outer edge.
+ */
+export function getFloorSlabBaseElevation(
+  map: Pick<MapDefinition, 'floors'>,
+  px: number,
+  py: number,
+  level: StoryLevel = 0,
+  edgeTolerancePx = 0,
+): number {
+  let maxSlab = 0;
+  const tol = Math.max(0, edgeTolerancePx);
+  for (let i = 0; i < map.floors.length; i++) {
+    const fl = map.floors[i];
+    const flElev = typeof fl.elevM === 'number' && Number.isFinite(fl.elevM) ? fl.elevM : 0;
+    if (flElev <= 0.005) continue;
+    const flLvl: StoryLevel = fl.level === 2 ? 2 : fl.level === 1 ? 1 : 0;
+    if (flLvl !== level) continue;
+    if (
+      px >= fl.x - tol &&
+      px <= fl.x + fl.w + tol &&
+      py >= fl.y - tol &&
+      py <= fl.y + fl.h + tol
+    ) {
+      const clamped = Math.min(2.0, flElev);
+      if (clamped > maxSlab) maxSlab = clamped;
+    }
+  }
+  return maxSlab;
+}
+
+/**
+ * Returns the raised floor plinth elevation (m) supporting a wall segment on its story level.
+ * Combines explicit `wall.baseElevM` (so walls raised uniformly without a `FloorRegion` underneath
+ * still align!) with the midpoint floor slab lookup (`12px` tolerance so raised perimeter/interior
+ * building walls lift with their slab while perpendicular yard fences stay grounded at 0m).
+ */
+export function getWallBaseElevation(
+  map: Pick<MapDefinition, 'floors'>,
+  wall: Pick<WallSegment, 'x1' | 'y1' | 'x2' | 'y2' | 'level' | 'baseElevM'>,
+): number {
+  const lvl: StoryLevel = wall.level === 2 ? 2 : wall.level === 1 ? 1 : 0;
+  const mx = (wall.x1 + wall.x2) / 2;
+  const my = (wall.y1 + wall.y2) / 2;
+  const slabElev = getFloorSlabBaseElevation(map, mx, my, lvl, 12);
+  const explicitElev =
+    typeof wall.baseElevM === 'number' && Number.isFinite(wall.baseElevM) && wall.baseElevM > 0.005
+      ? Math.min(2.0, wall.baseElevM)
+      : 0;
+  return Math.max(slabElev, explicitElev);
+}
+
+/**
+ * Returns the raised base elevation (m) for doors, angled corner posts, and wall-mounted items
+ * (whiteboards, noticeboards, cabinets, radiators, windows), honoring BOTH raised `FloorRegion`s
+ * AND adjacent walls that carry an explicit `baseElevM`.
+ */
+export function getWallMountBaseElevation(
+  map: Pick<MapDefinition, 'floors' | 'walls'>,
+  px: number,
+  py: number,
+  level: StoryLevel = 0,
+  tolPx = 20,
+): number {
+  let best = getFloorSlabBaseElevation(map, px, py, level, tolPx);
+  for (let i = 0; i < map.walls.length; i++) {
+    const wl = map.walls[i];
+    const wlLvl: StoryLevel = wl.level === 2 ? 2 : wl.level === 1 ? 1 : 0;
+    if (wlLvl !== level) continue;
+    const wlElev =
+      typeof wl.baseElevM === 'number' && Number.isFinite(wl.baseElevM) && wl.baseElevM > 0.005
+        ? Math.min(2.0, wl.baseElevM)
+        : 0;
+    if (wlElev <= best) continue;
+    const dx = wl.x2 - wl.x1;
+    const dy = wl.y2 - wl.y1;
+    const lenSq = dx * dx + dy * dy;
+    const t = lenSq > 1e-4 ? Math.max(0, Math.min(1, ((px - wl.x1) * dx + (py - wl.y1) * dy) / lenSq)) : 0;
+    const nx = wl.x1 + dx * t;
+    const ny = wl.y1 + dy * t;
+    const maxDist = tolPx + (wl.thickness ?? 16) * 0.5;
+    if ((px - nx) * (px - nx) + (py - ny) * (py - ny) <= maxDist * maxDist) {
+      best = wlElev;
+    }
+  }
+  return best;
+}
 
 /**
  * Computes exact walkable vertical elevation (in meters) at world pixel `(px, py)`.
- * Supports ground-floor raised teacher step (`stage_wood` +0.22m), `step_stairs` (0->0.22m),
- * `stairs` (0->1.10m), `platform` (+1.10m), full-story `tall_stairs` (0->3.0m), and
- * full walkable second-floor slabs (`FloorRegion.level === 1`, 3.0m).
- *
- * Pass `currentElevM` when simulating a walking avatar so walking UNDER a 2nd-floor slab
- * keeps them on the ground floor instead of teleporting up through the ceiling!
+ * Supports raised school plinth slabs (`FloorRegion.elevM`), ground-floor stage (`+0.22m`),
+ * stone teacher dais (`+0.22m` stacked on top of raised slab!), adjustable `step_stairs`
+ * (`0→heightM`, default `0.42m`), chainable stone `stairs` (`baseElevM → baseElevM + 1.0m`),
+ * `platform` (`baseElevM + 1.0m`), single-flight `tall_stairs` (`+3.0m`), walkable upper-story
+ * `FloorRegion` slabs (`level 1` at `3.0m`, `level 2` rooftop at `6.0m`), and `rooftop_deck`.
  */
 export function getFloorElevation(
   map: MapDefinition,
   px: number,
   py: number,
   currentElevM?: number,
-  forceLevel?: 0 | 1,
+  forceLevel?: StoryLevel,
 ): number {
-  const targetLvl: 0 | 1 | null = forceLevel ?? null;
-  let maxElev = targetLvl === 1 ? LEVEL_HEIGHT_M : 0;
+  const story1Y = getStoryBaseY(map, 1);
+  const story2Y = getStoryBaseY(map, 2);
+  const storyYOf = (l: StoryLevel) => (l === 2 ? story2Y : l === 1 ? story1Y : 0);
+  const targetLvl: StoryLevel | null = forceLevel ?? null;
+  let maxElev = targetLvl !== null ? storyYOf(targetLvl) : 0;
 
-  // Check if avatar is standing inside a walkable second-floor deck slab
-  let onUpperDeck = false;
+  let onFloor2Deck = false;
+  let onRoofDeck = false;
   for (let i = 0; i < map.floors.length; i++) {
     const fl = map.floors[i];
     if (px < fl.x || px > fl.x + fl.w || py < fl.y || py > fl.y + fl.h) continue;
-    const flLvl = fl.level ?? 0;
-    if (flLvl === 1) {
-      onUpperDeck = true;
-      if (targetLvl === 1 || (currentElevM !== undefined && currentElevM >= 1.85)) {
-        const deckY = fl.surface === 'stage_wood' ? LEVEL_HEIGHT_M + 0.22 : LEVEL_HEIGHT_M;
+    const flLvl: StoryLevel = fl.level === 2 ? 2 : fl.level === 1 ? 1 : 0;
+    const flElev =
+      typeof fl.elevM === 'number' && Number.isFinite(fl.elevM) && fl.elevM > 0.005
+        ? Math.min(2.0, fl.elevM)
+        : 0;
+    const stageLift = fl.surface === 'stage_wood' ? 0.22 : 0;
+    if (flLvl === 2) {
+      onRoofDeck = true;
+      if (targetLvl === 2 || (currentElevM !== undefined && currentElevM >= story2Y - 1.15)) {
+        const deckY = story2Y + flElev + stageLift;
         if (deckY > maxElev) maxElev = deckY;
       }
-    } else if (fl.surface === 'stage_wood' && targetLvl !== 1) {
-      if (0.22 > maxElev) maxElev = 0.22;
+    } else if (flLvl === 1) {
+      onFloor2Deck = true;
+      if (
+        targetLvl === 1 ||
+        (currentElevM !== undefined && currentElevM >= story1Y - 1.15 && currentElevM < story2Y - 1.15)
+      ) {
+        const deckY = story1Y + flElev + stageLift;
+        if (deckY > maxElev) maxElev = deckY;
+      }
+    } else if (targetLvl === null || targetLvl === 0) {
+      if (currentElevM === undefined || currentElevM < story1Y - 1.15) {
+        const groundY = flElev + stageLift;
+        if (groundY > maxElev) maxElev = groundY;
+      }
     }
   }
 
-  // Smooth walkable elevation across raised platforms, mid stairs, tall 2nd-floor stairs & entry steps
+  // Smooth walkable elevation across platforms, chained modular stone stairs, tall stairs, entry steps & rooftop decks
+  let bestStairElev: number | null = null;
+  let bestStairDelta = Infinity;
+
   for (let i = 0; i < map.furniture.length; i++) {
     const it = map.furniture[i];
     if (
       it.kind !== 'platform' &&
       it.kind !== 'stairs' &&
       it.kind !== 'tall_stairs' &&
-      it.kind !== 'step_stairs'
+      it.kind !== 'step_stairs' &&
+      it.kind !== 'stone_dais' &&
+      it.kind !== 'free_stage' &&
+      it.kind !== 'rooftop_deck' &&
+      it.kind !== 'brick_balcony' &&
+      it.kind !== 'roof_slab'
     ) {
       continue;
     }
-    const itLvl = it.level ?? 0;
-    if (targetLvl !== null && itLvl !== targetLvl && it.kind !== 'tall_stairs') continue;
-    if (currentElevM !== undefined && itLvl === 1 && currentElevM < 1.85) continue;
+    const itLvl: StoryLevel = it.level === 2 ? 2 : it.level === 1 ? 1 : 0;
+    if (
+      targetLvl !== null &&
+      itLvl !== targetLvl &&
+      it.kind !== 'tall_stairs' &&
+      it.kind !== 'stairs' &&
+      !(it.kind === 'roof_slab' && itLvl + 1 === targetLvl)
+    ) {
+      continue;
+    }
 
     const cx = it.x + it.w / 2;
     const cy = it.y + it.h / 2;
     const dx = px - cx;
     const dy = py - cy;
-    const rot = -(it.rotation ?? 0);
+    const rot = it.kind === 'brick_balcony' || it.kind === 'roof_slab' ? 0 : -(it.rotation ?? 0);
     const cos = Math.cos(rot);
     const sin = Math.sin(rot);
     const lx = dx * cos - dy * sin;
@@ -68,28 +575,141 @@ export function getFloorElevation(
     const hh = it.h / 2;
     if (Math.abs(lx) > hw || Math.abs(ly) > hh) continue;
 
-    const base = itLvl * LEVEL_HEIGHT_M;
-    if (it.kind === 'platform') {
-      if (base + 1.1 > maxElev) maxElev = base + 1.1;
-    } else if (it.kind === 'tall_stairs') {
-      const t = Math.max(0, Math.min(1, (ly + hh) / Math.max(1, it.h)));
-      const elev = t * LEVEL_HEIGHT_M;
-      // When descending from the 2nd floor onto the staircase, follow the stair ramp smoothly
-      if (onUpperDeck && currentElevM !== undefined && currentElevM >= 1.85) {
-        return elev;
+    const base = storyYOf(itLvl);
+    const offset = typeof it.baseElevM === 'number' && Number.isFinite(it.baseElevM) ? it.baseElevM : 0;
+
+    if (it.kind === 'roof_slab') {
+      // A roof slab placed on story L creates a walkable top ceiling deck right at story L + 1,
+      // UNLESS it carries an explicit lower `heightM` (an interior dropped ceiling such as under a stair landing).
+      if (itLvl <= 1) {
+        const topLvl = (itLvl + 1) as StoryLevel;
+        const deckY = storyYOf(topLvl);
+        const isDroppedCeiling =
+          typeof it.heightM === 'number' &&
+          Number.isFinite(it.heightM) &&
+          it.heightM > 0.8 &&
+          it.heightM < deckY - base - 0.12;
+        if (!isDroppedCeiling) {
+          if (topLvl === 2) onRoofDeck = true;
+          else if (topLvl === 1) onFloor2Deck = true;
+          if (
+            targetLvl === topLvl ||
+            (currentElevM !== undefined && currentElevM >= deckY - 1.15 && currentElevM <= deckY + 0.9)
+          ) {
+            if (deckY > maxElev) maxElev = deckY;
+          }
+        }
       }
-      if (elev > maxElev) maxElev = elev;
+    } else if (it.kind === 'rooftop_deck' || it.kind === 'brick_balcony') {
+      const deckSlab = getFloorSlabBaseElevation(map, cx, cy, itLvl, 16);
+      const deckY = base + deckSlab;
+      if (itLvl === 2) onRoofDeck = true;
+      else if (itLvl === 1) onFloor2Deck = true;
+      if (
+        targetLvl === itLvl ||
+        (currentElevM !== undefined && currentElevM >= deckY - 1.15 && currentElevM <= deckY + 0.9)
+      ) {
+        if (deckY > maxElev) maxElev = deckY;
+      }
+    } else if (it.kind === 'stone_dais' || it.kind === 'free_stage') {
+      // Stacks cleanly ON TOP of yard (0m) or any raised floor plinth (`elevM`) using custom `heightM`!
+      const slabBase = getFloorSlabBaseElevation(map, px, py, itLvl);
+      const daisH = getDaisHeightM(it);
+      const topY = base + slabBase + daisH;
+      if (
+        currentElevM === undefined ||
+        (currentElevM >= base + slabBase - 0.35 && currentElevM <= topY + 0.95)
+      ) {
+        if (topY > maxElev) maxElev = topY;
+      }
+    } else if (it.kind === 'platform') {
+      const slabBase = getFloorSlabBaseElevation(map, cx, cy, itLvl, 12);
+      const topY = base + slabBase + offset + STAIR_FLIGHT_RISE_M;
+      if (
+        currentElevM === undefined ||
+        (currentElevM >= base + slabBase + offset - 0.3 && currentElevM <= topY + 0.65)
+      ) {
+        if (topY > maxElev) maxElev = topY;
+      }
+    } else if (it.kind === 'tall_stairs') {
+      const slabBase = getFloorSlabBaseElevation(map, cx, cy, itLvl, 12);
+      const t = Math.max(0, Math.min(1, (ly + hh) / Math.max(1, it.h)));
+      const botY = base + slabBase;
+      const nextY = itLvl === 0 ? story1Y : itLvl === 1 ? story2Y : story2Y + LEVEL_HEIGHT_M;
+      const spanH = Math.max(LEVEL_HEIGHT_M, nextY - botY);
+      const elev = botY + t * spanH;
+      const topY = botY + spanH;
+      if (currentElevM !== undefined) {
+        if (itLvl === 1 && onRoofDeck && currentElevM >= story2Y - 1.15) return elev;
+        if (itLvl === 0 && onFloor2Deck && currentElevM >= story1Y - 1.15 && currentElevM < story2Y - 1.15) return elev;
+        if (currentElevM >= botY - 0.5 && currentElevM <= topY + 0.65) {
+          const delta = Math.abs(elev - currentElevM);
+          if (delta < bestStairDelta) {
+            bestStairDelta = delta;
+            bestStairElev = elev;
+          }
+        }
+      } else if (elev > maxElev) {
+        maxElev = elev;
+      }
     } else if (it.kind === 'stairs') {
+      const slabBase = getFloorSlabBaseElevation(map, cx, cy, itLvl, 12);
       const t = Math.max(0, Math.min(1, (ly + hh) / Math.max(1, it.h)));
-      const elev = base + t * 1.1;
-      if (elev > maxElev) maxElev = elev;
+      const botY = base + slabBase + offset;
+      const topY = botY + STAIR_FLIGHT_RISE_M;
+      const elev = botY + t * STAIR_FLIGHT_RISE_M;
+      if (currentElevM !== undefined) {
+        // Allow stepping smoothly onto this flight when walking up from bottom OR down from top / upper slab
+        const reachable =
+          (currentElevM >= botY - 0.55 && currentElevM <= topY + 0.65) ||
+          (itLvl === 0 &&
+            (Math.abs(topY - (story1Y + slabBase)) < 0.45 || Math.abs(topY - story1Y) < 0.55) &&
+            onFloor2Deck &&
+            currentElevM >= story1Y - 1.15 &&
+            currentElevM < story2Y - 1.15) ||
+          (itLvl === 1 &&
+            (Math.abs(topY - (story2Y + slabBase)) < 0.45 || Math.abs(topY - story2Y) < 0.55) &&
+            onRoofDeck &&
+            currentElevM >= story2Y - 1.15);
+        if (reachable) {
+          const delta = Math.abs(elev - currentElevM);
+          if (delta < bestStairDelta) {
+            bestStairDelta = delta;
+            bestStairElev = elev;
+          }
+        }
+      } else if (targetLvl === null || itLvl === targetLvl) {
+        if (elev > maxElev) maxElev = elev;
+      }
     } else {
+      // `step_stairs`: yard-to-building entry steps (default 0.42m, customizable via `heightM` to match 2-3+ raised floor steps!)
+      const fRot = it.rotation ?? 0;
+      const botX = cx + Math.sin(fRot) * hh;
+      const botYWorld = cy - Math.cos(fRot) * hh;
+      const lowerBase = getFloorSlabBaseElevation(map, botX, botYWorld, itLvl, 0);
+      const riseH =
+        typeof it.heightM === 'number' && Number.isFinite(it.heightM) && it.heightM > 0.08
+          ? Math.max(0.12, Math.min(2.0, it.heightM))
+          : 0.42;
+      const startY = base + lowerBase + offset;
+      const endY = startY + riseH;
       const t = Math.max(0, Math.min(1, (ly + hh) / Math.max(1, it.h)));
-      const elev = base + t * 0.42;
-      if (elev > maxElev) maxElev = elev;
+      const elev = startY + t * riseH;
+      if (currentElevM !== undefined) {
+        if (currentElevM >= startY - 0.55 && currentElevM <= endY + 0.65) {
+          const delta = Math.abs(elev - currentElevM);
+          if (delta < bestStairDelta) {
+            bestStairDelta = delta;
+            bestStairElev = elev;
+          }
+        }
+      } else if (elev > maxElev) {
+        maxElev = elev;
+      }
     }
   }
 
+  if (bestStairElev !== null) return bestStairElev;
   return maxElev;
 }
 
@@ -622,7 +1242,7 @@ export function resolveCollisions(
   x: number,
   y: number,
   radius = AVATAR_RADIUS,
-  floorLevel: 0 | 1 = 0,
+  floorLevel: StoryLevel = 0,
 ): { x: number; y: number } {
   let rx = x;
   let ry = y;
@@ -736,7 +1356,7 @@ export function isPointWalkable(
   x: number,
   y: number,
   radius = AVATAR_RADIUS * 0.85,
-  floorLevel: 0 | 1 = 0,
+  floorLevel: StoryLevel = 0,
 ): boolean {
   const pad = radius + 8;
   if (

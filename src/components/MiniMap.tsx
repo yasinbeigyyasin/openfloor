@@ -135,11 +135,13 @@ export const MiniMap: React.FC<MiniMapProps> = ({
             stroke={
               w.material === 'brick'
                 ? '#a84e3a'
-                : w.material === 'glass'
-                  ? '#6a96a6'
-                  : w.material === 'hedge'
-                    ? '#3a623c'
-                    : '#3c352e'
+                : w.material === 'cement'
+                  ? '#73797f'
+                  : w.material === 'glass'
+                    ? '#6a96a6'
+                    : w.material === 'hedge'
+                      ? '#3a623c'
+                      : '#3c352e'
             }
             strokeWidth={Math.max(18, w.thickness * 1.4)}
             strokeLinecap="round"

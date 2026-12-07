@@ -50,13 +50,25 @@ import type {
 } from '../maps/types';
 import {
   computeAcousticLink,
+  DEFAULT_PILLAR_BRICK_COLOR,
   findZoneAt,
   getFloorElevation,
+  getFloorSlabBaseElevation,
+  elevationToStoryLevel,
+  getDominantWallHeightM,
   getMapPxPerMeter,
+  getPillarHeightM,
+  getStairTopElevOffsetForStory,
+  getStoryBaseY,
   getZoneById,
+  getDaisHeightM,
+  getBalconyOpenSide,
+  getBalconyParapetHeightM,
+  getWallBaseElevation,
+  getWallWorldBaseY,
   isCircularFurniture,
+  isOutdoorGroundSurface,
   lerpAngle,
-  LEVEL_HEIGHT_M,
   pickSafeSpawn,
   PX_PER_METER,
   resolveCollisions,
@@ -85,7 +97,9 @@ import {
   computeResizedRect,
   computeResizedRoomFromSnapshot,
   computeWallCornerJoins,
+  computeWallMountedBoardItem,
   describeHitTarget,
+  findAdjacentRaisedFloorElev,
   FLOOR_PRESETS,
   FURNITURE_CATALOG,
   getEffectiveWallFrame,
@@ -93,16 +107,34 @@ import {
   getWallPlasterVerticalBounds,
   hitTestMapElement,
   hitTestRoomCorner2D,
+  insertFreeWallWindow,
+  isDaisOrStageKind,
+  isDoorKind,
+  isRadiatorKind,
+  isUpperLevelFloorSupported,
+  isUpperLevelItemSupported,
+  isUpperLevelPointSupported,
+  isUpperLevelRoomSupported,
+  isUpperLevelWallSupported,
+  isUpperLevelZoneSupported,
+  isWallWindowTarget,
+  hasUpperLevelStructureAt,
+  hasUpperLevelSurfaceAt,
   makeId,
   mergeRoomWalls,
   pickWallFace2D,
   removeWallPlaster,
+  resizeWindowWallWidth,
   resolvePlasterBandV,
   resolveResizableBounds,
+  setAllWallsBaseElevation,
+  setSchoolBuildingElevation,
   snapCoord,
   snapOpeningToWall,
+  snapStairChain,
   snapPointToWallLines,
   snapToWallAnchor,
+  snapWallMountToWall,
   splitWallsForDoorway,
   splitWallsForWindow,
   WALL_PRESETS,
@@ -219,16 +251,29 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     wallAngleSnap: true,
     wallChain: false,
     plasterMode: 'apply',
+    plasterFinish: 'plaster',
     plasterColor: '#F4EFE6',
     plasterBand: 'full',
     furnitureKind: 'doorway',
     color: '#8A6340',
     rotationRad: 0,
+    boardHeightM: 1.2,
+    boardMountY: 0.95,
+    windowHeightM: 1.45,
+    windowSillM: 0.86,
+    windowFrameColor: '#F3EFE7',
     seatStyle: 'wood',
     zoneKind: 'private',
     zoneName: '',
     zoneStyleIdx: 0,
     floorPresetIdx: 0,
+    floorElevM: 0,
+    stepStairsHeightM: 0.45,
+    stageHeightM: 0.45,
+    daisHeightM: 0.22,
+    pillarHeightM: 2.92,
+    balconyHeightM: 1.05,
+    balconyFloorColor: '#6E747A',
     roomDoorSide: 'south',
     roomWithDoorFrame: true,
     roomWithWindows: true,
@@ -244,6 +289,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     () => config.initialMapTitle || config.initialScratch?.title || '',
   );
   const [onFloor2, setOnFloor2] = useState(false);
+  const [onRooftop, setOnRooftop] = useState(false);
   const [selectedTarget, setSelectedTarget] = useState<HitTarget | null>(null);
   const [eraseHoverLabel, setEraseHoverLabel] = useState<string | null>(null);
   const [cornerCursor, setCornerCursor] = useState<'nwse-resize' | 'nesw-resize' | 'grabbing' | null>(null);
@@ -437,6 +483,9 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       | 'build_wall'
       | 'build_plaster'
       | 'build_rect'
+      | 'build_dais'
+      | 'build_board'
+      | 'build_wall_window'
       | 'build_move'
       | 'build_resize_room'
       | 'build_erase';
@@ -456,16 +505,24 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     moveOrigY: number;
     moveOrigX2?: number;
     moveOrigY2?: number;
+    moveLastSnapX?: number;
+    moveLastSnapY?: number;
+    movePending?: boolean;
     moveRecordedUndo: boolean;
     eraseAllowSurface?: boolean;
     resizeCorner?: RectCorner;
     resizeSnapshot?: RoomResizeSnapshot;
     resizeLastRect?: RoomRect;
+    resizeLastCommitMs?: number;
     plasterWallId?: string;
     plasterSide?: WallPlasterSide;
     plasterStartU?: number;
     plasterStartV?: number;
     plasterEffLenPx?: number;
+    winSpanS1?: number;
+    winSpanS2?: number;
+    winDragSillM?: number;
+    winDragHeightM?: number;
   }>({
     active: false,
     mode: 'pan',
@@ -587,7 +644,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       setMapVersion(mapVersionRef.current);
 
       // Gently nudge local avatar out if a wall/table was placed on top of them
-      const curLvl: 0 | 1 = selfElevRef.current >= 1.85 ? 1 : 0;
+      const curLvl = elevationToStoryLevel(selfElevRef.current);
       const pushed = resolveCollisions(draft, selfRef.current.x, selfRef.current.y, undefined, curLvl);
       selfRef.current.x = pushed.x;
       selfRef.current.y = pushed.y;
@@ -1071,7 +1128,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           (curMap.width > 4096 || curMap.height > 4096) &&
           Math.hypot(cam.targetX - self.x, cam.targetY - self.y) > 420
         ) {
-          const exitLvl: 0 | 1 = selfElevRef.current >= 1.85 ? 1 : 0;
+          const exitLvl = elevationToStoryLevel(selfElevRef.current);
           const safe = resolveCollisions(curMap, cam.targetX, cam.targetY, undefined, exitLvl);
           self.x = safe.x;
           self.y = safe.y;
@@ -1475,7 +1532,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
               mapVersionRef.current += 1;
               setMap(patched);
               setMapVersion(mapVersionRef.current);
-              const curLvl: 0 | 1 = selfElevRef.current >= 1.85 ? 1 : 0;
+              const curLvl = elevationToStoryLevel(selfElevRef.current);
               const pushed = resolveCollisions(patched, selfRef.current.x, selfRef.current.y, undefined, curLvl);
               selfRef.current.x = pushed.x;
               selfRef.current.y = pushed.y;
@@ -1626,7 +1683,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             mapVersionRef.current += 1;
             setMap(patched);
             setMapVersion(mapVersionRef.current);
-            const curLvl: 0 | 1 = selfElevRef.current >= 1.85 ? 1 : 0;
+            const curLvl = elevationToStoryLevel(selfElevRef.current);
             const pushed = resolveCollisions(patched, selfRef.current.x, selfRef.current.y, undefined, curLvl);
             selfRef.current.x = pushed.x;
             selfRef.current.y = pushed.y;
@@ -2253,7 +2310,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           moveVelRef.current.x += (wxDir * moveSpeed - moveVelRef.current.x) * accel;
           moveVelRef.current.y += (wyDir * moveSpeed - moveVelRef.current.y) * accel;
 
-      const selfFloorLevel: 0 | 1 = selfElevRef.current >= 1.85 ? 1 : 0;
+      const selfFloorLevel = elevationToStoryLevel(selfElevRef.current);
       const nextPos = resolveCollisions(
         curMap,
         self.x + moveVelRef.current.x * dt,
@@ -2292,7 +2349,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         } else {
           const nx = dx / dist;
           const ny = dy / dist;
-          const selfLvl: 0 | 1 = selfElevRef.current >= 1.85 ? 1 : 0;
+          const selfLvl = elevationToStoryLevel(selfElevRef.current);
           const resolved = resolveCollisions(curMap, self.x + nx * step, self.y + ny * step, undefined, selfLvl);
           // Abort path if wedged unexpectedly
           if (Math.hypot(resolved.x - self.x, resolved.y - self.y) < step * 0.12) {
@@ -2310,7 +2367,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       if (inputMag <= 0.05 && pathRef.current.length === 0 && !buildModeRef.current && !self.sittingSeatId) {
         const mv = moveVelRef.current;
         if (Math.hypot(mv.x, mv.y) > 2) {
-          const selfLvl: 0 | 1 = selfElevRef.current >= 1.85 ? 1 : 0;
+          const selfLvl = elevationToStoryLevel(selfElevRef.current);
           const nextPos = resolveCollisions(curMap, self.x + mv.x * dt, self.y + mv.y * dt, undefined, selfLvl);
           self.x = nextPos.x;
           self.y = nextPos.y;
@@ -2328,7 +2385,13 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         ? curMap.seats.find((s) => s.id === self.sittingSeatId)
         : undefined;
       const targetSelfElev = sittingSeat
-        ? getFloorElevation(curMap, sittingSeat.x, sittingSeat.y, undefined, sittingSeat.level === 1 ? 1 : 0)
+        ? getFloorElevation(
+            curMap,
+            sittingSeat.x,
+            sittingSeat.y,
+            undefined,
+            sittingSeat.level === 2 ? 2 : sittingSeat.level === 1 ? 1 : 0,
+          )
         : getFloorElevation(curMap, self.x, self.y, selfElevRef.current);
       if (Math.abs(targetSelfElev - selfElevRef.current) > 0.002) {
         selfElevRef.current += (targetSelfElev - selfElevRef.current) * Math.min(1, dt * 16);
@@ -2665,8 +2728,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       // 9. Throttled HUD snapshot update (~7 Hz)
       if (now - lastHudSync >= 140) {
         lastHudSync = now;
-        const isUpstairs = selfElevRef.current >= 1.85;
+        const isUpstairs = selfElevRef.current >= 1.85 && selfElevRef.current < 4.85;
+        const isRoof = selfElevRef.current >= 4.85;
         setOnFloor2((prev) => (prev === isUpstairs ? prev : isUpstairs));
+        setOnRooftop((prev) => (prev === isRoof ? prev : isRoof));
 
         const sortedPeers: PeerListItem[] = peersArr
           .map((p) => {
@@ -2768,19 +2833,18 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   }, [audioEngine, pushToast, sendWs]);
 
   // Convert screen pointer coords -> world map pixel coords (3D floor raycast at active floor plane OR 2D inverse projection)
-  const screenToWorld = useCallback((clientX: number, clientY: number, planeLevelOverride?: 0 | 1) => {
+  const screenToWorld = useCallback((clientX: number, clientY: number, planeLevelOverride?: 0 | 1 | 2) => {
     const canvas = canvasRef.current;
     if (!canvas) return { x: 0, y: 0 };
     const rect = canvas.getBoundingClientRect();
     if (is3DRef.current && world3dRef.current) {
-      const planeY =
+      const targetLvl =
         planeLevelOverride !== undefined
-          ? planeLevelOverride * LEVEL_HEIGHT_M
+          ? planeLevelOverride
           : buildModeRef.current
-            ? builderCfgRef.current.buildLevel * LEVEL_HEIGHT_M
-            : selfElevRef.current >= 1.85
-              ? LEVEL_HEIGHT_M
-              : 0;
+            ? builderCfgRef.current.buildLevel
+            : elevationToStoryLevel(selfElevRef.current, mapRef.current);
+      const planeY = getStoryBaseY(mapRef.current, targetLvl);
       const hit = world3dRef.current.screenToWorldPx(clientX, clientY, rect, planeY);
       if (hit) return hit;
     }
@@ -2806,8 +2870,9 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
   const alignWallEnd = useCallback(
     (sx: number, sy: number, rawX: number, rawY: number, cfg: BuilderConfig) => {
-      // 1. Magnet-snap directly onto any nearby existing wall endpoint OR segment (T-junction!) on the same floor
-      const endMag = snapToWallAnchor(mapRef.current.walls, rawX, rawY, 28, 20, cfg.buildLevel);
+      // 1. Magnet-snap directly onto any nearby existing wall endpoint OR segment (same floor, or lower story on Floor 2 / Roof!)
+      const snapLower = cfg.buildLevel >= 1;
+      const endMag = snapToWallAnchor(mapRef.current.walls, rawX, rawY, 28, 22, cfg.buildLevel, snapLower);
       if (endMag.snapped) return { x: endMag.x, y: endMag.y };
 
       let ex = snapWithCfg(rawX, cfg);
@@ -2824,7 +2889,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           ex = Math.round(sx + Math.cos(oct) * snappedLen);
           ey = Math.round(sy + Math.sin(oct) * snappedLen);
           // Also pull orthogonal ray endpoint flush onto any crossed/nearby perpendicular wall line!
-          const rayMag = snapToWallAnchor(mapRef.current.walls, ex, ey, 24, 18, cfg.buildLevel);
+          const rayMag = snapToWallAnchor(mapRef.current.walls, ex, ey, 24, 18, cfg.buildLevel, snapLower);
           if (rayMag.snapped) {
             if (Math.abs(Math.cos(oct)) > 0.95) ex = rayMag.x;
             else if (Math.abs(Math.sin(oct)) > 0.95) ey = rayMag.y;
@@ -2901,9 +2966,17 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       const preset = FURNITURE_CATALOG.find((p) => p.kind === cfg.furnitureKind) ?? FURNITURE_CATALOG[0];
       const sx = snapWithCfg(wx, cfg);
       const sy = snapWithCfg(wy, cfg);
-      // tall_stairs always connects Floor 1 (0m) up to Floor 2 (+3.0m)
-      const itemLevel: 0 | 1 | undefined =
-        preset.kind === 'tall_stairs' ? undefined : cfg.buildLevel === 1 ? 1 : undefined;
+      // tall_stairs connects Floor 1->2 (on F1) OR Floor 2->Rooftop (on F2/Rooftop)
+      const itemLevel: 0 | 1 | 2 | undefined =
+        preset.kind === 'tall_stairs'
+          ? cfg.buildLevel >= 1
+            ? 1
+            : undefined
+          : cfg.buildLevel === 2
+            ? 2
+            : cfg.buildLevel === 1
+              ? 1
+              : undefined;
       const temp: FurnitureItem = {
         id: '__ghost__',
         kind: preset.kind,
@@ -2915,14 +2988,14 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         color: cfg.color || preset.defaultColor,
         accent: preset.defaultAccent,
         solid: preset.solid,
-        ...(itemLevel === 1 ? { level: 1 as const } : {}),
+        ...(itemLevel === 1 || itemLevel === 2 ? { level: itemLevel } : {}),
       };
       if (!isCircularFurniture(temp)) {
         temp.x = sx - preset.w / 2;
         temp.y = sy - preset.h / 2;
       }
       if (preset.autoCutWall) {
-        // Preview-align doors, double doors & framed windows right onto the nearest wall on the active floor!
+        // Preview-align doors, painted/iron doors & framed windows right onto the nearest wall on the active floor!
         const rawCenter: FurnitureItem = {
           ...temp,
           x: wx - preset.w / 2,
@@ -2930,6 +3003,81 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         };
         const aligned = snapOpeningToWall(mapRef.current.walls, rawCenter, 40);
         if (aligned.snapped) return aligned.item;
+      }
+      if (isRadiatorKind(preset.kind)) {
+        // Auto-snap radiators flush onto either face of the nearest wall or under a window knee wall!
+        const rawCenter: FurnitureItem = {
+          ...temp,
+          x: wx - preset.w / 2,
+          y: wy - preset.h / 2,
+        };
+        const mounted = snapWallMountToWall(mapRef.current.walls, rawCenter, {
+          tolerance: 48,
+          allowWindowWalls: true,
+          faceGapPx: 1.5,
+        });
+        if (mounted.snapped) return mounted.item;
+      }
+      if (preset.kind === 'free_whiteboard') {
+        temp.heightM = cfg.boardHeightM;
+        temp.mountY = cfg.boardMountY;
+        const rawCenter: FurnitureItem = {
+          ...temp,
+          x: wx - preset.w / 2,
+          y: wy - preset.h / 2,
+        };
+        const mounted = snapWallMountToWall(mapRef.current.walls, rawCenter, {
+          tolerance: 44,
+          allowWindowWalls: false,
+          faceGapPx: 1.5,
+        });
+        if (mounted.snapped) return mounted.item;
+      }
+      if (preset.kind === 'stairs' || preset.kind === 'platform') {
+        // Auto-chain straight, 90° L-turn, or 180° U-turn switchback stone stairs & turning landings!
+        const rawCenter: FurnitureItem = {
+          ...temp,
+          x: wx - preset.w / 2,
+          y: wy - preset.h / 2,
+        };
+        const chained = snapStairChain(mapRef.current.furniture, rawCenter, 128);
+        if (chained.snapped) return chained.item;
+      }
+      if (preset.kind === 'step_stairs') {
+        const adjElev = findAdjacentRaisedFloorElev(
+          mapRef.current.floors,
+          temp,
+          56,
+          mapRef.current.furniture,
+        );
+        const riseH = adjElev ?? cfg.stepStairsHeightM;
+        return {
+          ...temp,
+          heightM: Number(Math.max(0.12, Math.min(2.0, riseH)).toFixed(2)),
+        };
+      }
+      if (isDaisOrStageKind(preset.kind)) {
+        const hVal = preset.kind === 'free_stage' ? cfg.stageHeightM : cfg.daisHeightM;
+        return {
+          ...temp,
+          heightM: Number(Math.max(0.08, Math.min(2.0, hVal)).toFixed(2)),
+        };
+      }
+      if (preset.kind === 'pillar') {
+        const ph = Number(Math.max(0.8, Math.min(6.5, cfg.pillarHeightM)).toFixed(2));
+        return {
+          ...temp,
+          heightM: ph,
+        };
+      }
+      if (preset.kind === 'brick_balcony') {
+        const bh = Number(Math.max(0.35, Math.min(2.2, cfg.balconyHeightM)).toFixed(2));
+        return {
+          ...temp,
+          color: cfg.color || preset.defaultColor,
+          accent: cfg.balconyFloorColor || preset.defaultAccent,
+          heightM: bh,
+        };
       }
       return temp;
     },
@@ -3127,11 +3275,22 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         const wp = WALL_PRESETS.find((p) => p.material === cfg.wallMaterial) ?? WALL_PRESETS[0];
         const customColor = cfg.wallColor || undefined;
         const customHeight = cfg.wallHeightM;
-        const lvl = cfg.buildLevel === 1 ? (1 as const) : undefined;
+        const lvl = cfg.buildLevel === 2 ? (2 as const) : cfg.buildLevel === 1 ? (1 as const) : undefined;
         if (cfg.wallChain && wallChainAnchorRef.current) {
           const anchor = wallChainAnchorRef.current;
           const end = alignWallEnd(anchor.x, anchor.y, wClamped.x, wClamped.y, cfg);
           if (Math.hypot(end.x - anchor.x, end.y - anchor.y) >= 24) {
+            if (
+              cfg.buildLevel >= 1 &&
+              !isUpperLevelWallSupported(mapRef.current, anchor.x, anchor.y, end.x, end.y, cfg.buildLevel)
+            ) {
+              pushToast(
+                locale === 'fa'
+                  ? '⛔ در طبقات بالا فقط روی دیوارهای زیرین یا کف/سقف می‌توان دیوار کشید!'
+                  : '⛔ Upper-story walls must rest on lower walls/pillars or an existing floor slab!',
+              );
+              return;
+            }
             const isWin = cfg.wallMaterial === 'glass' && cfg.wallFramedWindow;
             mutateMap((draft) => {
               draft.walls.push({
@@ -3144,7 +3303,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 material: wp.material,
                 ...(customColor ? { color: customColor } : {}),
                 heightM: customHeight,
-                ...(lvl === 1 ? { level: 1 as const } : {}),
+                ...(lvl === 1 || lvl === 2 ? { level: lvl } : {}),
+                ...(cfg.floorElevM > 0.005 ? { baseElevM: Number(cfg.floorElevM.toFixed(2)) } : {}),
                 occlusionHz: wp.occlusionHz,
                 attenuation: wp.attenuation,
               });
@@ -3161,13 +3321,34 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
               color: customColor,
               heightM: customHeight,
               level: cfg.buildLevel,
+              ...(cfg.floorElevM > 0.005 ? { baseElevM: cfg.floorElevM } : {}),
             };
           }
           return;
         }
-        const mag = snapToWallAnchor(mapRef.current.walls, wClamped.x, wClamped.y, 28, 20, cfg.buildLevel);
+        const mag = snapToWallAnchor(
+          mapRef.current.walls,
+          wClamped.x,
+          wClamped.y,
+          28,
+          22,
+          cfg.buildLevel,
+          cfg.buildLevel >= 1,
+        );
         const startX = mag.snapped ? mag.x : sx;
         const startY = mag.snapped ? mag.y : sy;
+        if (
+          cfg.buildLevel >= 1 &&
+          !hasUpperLevelSurfaceAt(mapRef.current, startX, startY, cfg.buildLevel, 14) &&
+          !hasUpperLevelStructureAt(mapRef.current, startX, startY, cfg.buildLevel, 26)
+        ) {
+          pushToast(
+            locale === 'fa'
+              ? '⛔ در طبقات بالا فقط روی دیوارهای زیرین، ستون یا کف/سقف می‌توان دیوار کشید!'
+              : '⛔ Start upper-story walls on a lower wall, pillar, or floor slab!',
+          );
+          return;
+        }
         builderPreviewRef.current = {
           kind: 'wall',
           x1: startX,
@@ -3179,6 +3360,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           color: customColor,
           heightM: customHeight,
           level: cfg.buildLevel,
+          ...(cfg.floorElevM > 0.005 ? { baseElevM: cfg.floorElevM } : {}),
         };
         dragRef.current = {
           active: true,
@@ -3210,8 +3392,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             mapRef.current.walls,
             wClamped.x,
             wClamped.y,
-            18,
+            22,
             cfg.buildLevel,
+            undefined,
+            cfg.buildLevel >= 1,
           );
           if (lineSnap.snappedX) startRoomX = lineSnap.x;
           if (lineSnap.snappedY) startRoomY = lineSnap.y;
@@ -3230,23 +3414,46 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             withWindows: cfg.roomWithWindows,
             autoMerge: cfg.roomAutoMerge,
             level: cfg.buildLevel,
+            ...(cfg.floorElevM > 0.005 ? { elevM: cfg.floorElevM } : {}),
           };
         } else {
-          const previewColor =
-            cfg.tool === 'floor'
-              ? (FLOOR_PRESETS[cfg.floorPresetIdx] ?? FLOOR_PRESETS[0]).color
-              : cfg.zoneKind === 'stage'
-                ? '#D97757'
-                : (ZONE_STYLE_PRESETS.private[cfg.zoneStyleIdx] ?? ZONE_STYLE_PRESETS.private[0]).swatch;
+          if (cfg.tool === 'floor' && cfg.buildLevel >= 1) {
+            const lineSnap = snapPointToWallLines(
+              mapRef.current.walls,
+              wClamped.x,
+              wClamped.y,
+              24,
+              cfg.buildLevel,
+              undefined,
+              true,
+            );
+            if (lineSnap.snappedX) startRoomX = lineSnap.x;
+            if (lineSnap.snappedY) startRoomY = lineSnap.y;
+          }
+          const floorFp = cfg.tool === 'floor' ? (FLOOR_PRESETS[cfg.floorPresetIdx] ?? FLOOR_PRESETS[0]) : null;
+          const previewColor = floorFp
+            ? floorFp.color
+            : cfg.zoneKind === 'stage'
+              ? '#D97757'
+              : (ZONE_STYLE_PRESETS.private[cfg.zoneStyleIdx] ?? ZONE_STYLE_PRESETS.private[0]).swatch;
+          const autoFloorElev =
+            floorFp && floorFp.surface !== 'water'
+              ? cfg.floorElevM > 0.005
+                ? cfg.floorElevM
+                : !isOutdoorGroundSurface(floorFp.surface) && cfg.buildLevel === 0
+                  ? getFloorSlabBaseElevation(mapRef.current, sx, sy, 0, 0)
+                  : 0
+              : 0;
           builderPreviewRef.current = {
             kind: 'rect',
-            x: sx,
-            y: sy,
+            x: startRoomX,
+            y: startRoomY,
             w: 32,
             h: 32,
             color: previewColor,
             mode: cfg.tool === 'floor' ? 'floor' : cfg.zoneKind,
             level: cfg.tool === 'floor' ? cfg.buildLevel : 0,
+            ...(autoFloorElev > 0.005 ? { elevM: autoFloorElev } : {}),
           };
         }
         dragRef.current = {
@@ -3271,14 +3478,290 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         return;
       }
 
+      if (cfg.tool === 'furniture' && cfg.furnitureKind === 'wall_window') {
+        // Strictly wall-only free-size window: must start on a solid or brick wall!
+        const hit = pickWallFaceAt(e.clientX, e.clientY, wClamped);
+        const walls = mapRef.current.walls;
+        const wi = hit ? walls.findIndex((x) => x.id === hit.wallId) : -1;
+        const wl = wi >= 0 ? walls[wi] : undefined;
+        if (!hit || !wl || !isWallWindowTarget(wl)) {
+          builderPreviewRef.current = { kind: 'none' };
+          setRoomActionHint({
+            label:
+              locale === 'fa'
+                ? '🪟 پنجره فقط روی دیوار قابل نصب است!'
+                : '🪟 Windows can only be placed on a wall!',
+            tone: 'orange',
+          });
+          pushToast(
+            locale === 'fa'
+              ? '🪟 پنجره فقط روی دیوار آجری یا گچی قابل نصب است — ماوس را روی دیوار ببرید و بکشید.'
+              : '🪟 Wall-only window — click & drag directly on a solid or brick wall.',
+          );
+          return;
+        }
+        const { joins } = computeWallCornerJoins(walls);
+        const join = joins[wi];
+        const rawLen = Math.hypot(wl.x2 - wl.x1, wl.y2 - wl.y1);
+        const ppm = getMapPxPerMeter(mapRef.current);
+        const sCenter = Math.max(
+          0,
+          Math.min(rawLen, hit.u * hit.effLenPx - (join?.extStartPx ?? 0)),
+        );
+        const defaultW = Math.min(rawLen, Math.max(18, Math.round(1.6 * ppm)));
+        const s1 = Math.max(0, sCenter - defaultW / 2);
+        const s2 = Math.min(rawLen, s1 + defaultW);
+        const wallH = wl.heightM ?? 2.92;
+        const sillM = Number(Math.max(0.12, Math.min(wallH - 0.45, cfg.windowSillM)).toFixed(2));
+        const winH = Number(
+          Math.max(0.3, Math.min(wallH - sillM - 0.12, cfg.windowHeightM)).toFixed(2),
+        );
+        const ux = (wl.x2 - wl.x1) / Math.max(1, rawLen);
+        const uy = (wl.y2 - wl.y1) / Math.max(1, rawLen);
+        const midS = (s1 + s2) / 2;
+        const ghostW = Math.max(16, s2 - s1);
+        builderPreviewRef.current = {
+          kind: 'furniture',
+          item: {
+            id: '__ghost__',
+            kind: 'wall_window',
+            x: wl.x1 + ux * midS - ghostW / 2,
+            y: wl.y1 + uy * midS - wl.thickness / 2,
+            w: ghostW,
+            h: wl.thickness,
+            rotation: Math.atan2(uy, ux),
+            color: cfg.windowFrameColor || '#F3EFE7',
+            accent: '#8BBAC7',
+            solid: false,
+            heightM: winH,
+            mountY: sillM,
+            ...(wl.level === 1 || wl.level === 2 ? { level: wl.level } : {}),
+          },
+        };
+        dragRef.current = {
+          active: true,
+          mode: 'build_wall_window',
+          moved: false,
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          worldStartX: wClamped.x,
+          worldStartY: wClamped.y,
+          camStartX: cam3d.targetX,
+          camStartY: cam3d.targetY,
+          yawStart: cam3d.yaw,
+          pitchStart: cam3d.pitch,
+          fpPitchStart: cam3d.fpPitch,
+          moveTarget: null,
+          moveOrigX: 0,
+          moveOrigY: 0,
+          moveRecordedUndo: false,
+          plasterWallId: hit.wallId,
+          plasterSide: hit.side,
+          plasterStartU: hit.u,
+          plasterStartV: hit.v,
+          plasterEffLenPx: hit.effLenPx,
+          winSpanS1: s1,
+          winSpanS2: s2,
+          winDragSillM: sillM,
+          winDragHeightM: winH,
+        };
+        return;
+      }
+
+      if (cfg.tool === 'furniture' && cfg.furnitureKind === 'free_whiteboard') {
+        // Free-size drag-to-draw whiteboard: snaps flush onto wall face if started on a wall, OR drags freely anywhere!
+        const hit = pickWallFaceAt(e.clientX, e.clientY, wClamped);
+        const walls = mapRef.current.walls;
+        const wi = hit ? walls.findIndex((x) => x.id === hit.wallId) : -1;
+        const wl = wi >= 0 ? walls[wi] : undefined;
+        const preset =
+          FURNITURE_CATALOG.find((p) => p.kind === 'free_whiteboard') ?? FURNITURE_CATALOG[0];
+        if (hit && wl) {
+          const { joins } = computeWallCornerJoins(walls);
+          const ppm = getMapPxPerMeter(mapRef.current);
+          const halfU = Math.min(0.48, (1.1 * ppm) / Math.max(16, hit.effLenPx));
+          const ghostBoard = computeWallMountedBoardItem({
+            id: '__ghost__',
+            wall: wl,
+            join: joins[wi],
+            side: hit.side,
+            u1: Math.max(0, hit.u - halfU),
+            u2: Math.min(1, hit.u + halfU),
+            heightM: cfg.boardHeightM,
+            mountY: cfg.boardMountY,
+            color: cfg.color || preset.defaultColor,
+            accent: preset.defaultAccent,
+            level: wl.level,
+          });
+          builderPreviewRef.current = { kind: 'furniture', item: ghostBoard };
+          dragRef.current = {
+            active: true,
+            mode: 'build_board',
+            moved: false,
+            pointerId: e.pointerId,
+            startX: e.clientX,
+            startY: e.clientY,
+            worldStartX: wClamped.x,
+            worldStartY: wClamped.y,
+            camStartX: cam3d.targetX,
+            camStartY: cam3d.targetY,
+            yawStart: cam3d.yaw,
+            pitchStart: cam3d.pitch,
+            fpPitchStart: cam3d.fpPitch,
+            moveTarget: null,
+            moveOrigX: 0,
+            moveOrigY: 0,
+            moveRecordedUndo: false,
+            plasterWallId: hit.wallId,
+            plasterSide: hit.side,
+            plasterStartU: hit.u,
+            plasterStartV: hit.v,
+            plasterEffLenPx: hit.effLenPx,
+          };
+          return;
+        }
+        // Free-space drag anywhere on the active floor
+        const startX = sx;
+        const startY = sy;
+        builderPreviewRef.current = {
+          kind: 'furniture',
+          item: {
+            id: '__ghost__',
+            kind: 'free_whiteboard',
+            x: startX - preset.w / 2,
+            y: startY - 3,
+            w: preset.w,
+            h: 6,
+            rotation: cfg.rotationRad,
+            color: cfg.color || preset.defaultColor,
+            accent: preset.defaultAccent,
+            solid: false,
+            heightM: cfg.boardHeightM,
+            mountY: cfg.boardMountY,
+            ...(cfg.buildLevel === 1 || cfg.buildLevel === 2 ? { level: cfg.buildLevel } : {}),
+          },
+        };
+        dragRef.current = {
+          active: true,
+          mode: 'build_board',
+          moved: false,
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          worldStartX: startX,
+          worldStartY: startY,
+          camStartX: cam3d.targetX,
+          camStartY: cam3d.targetY,
+          yawStart: cam3d.yaw,
+          pitchStart: cam3d.pitch,
+          fpPitchStart: cam3d.fpPitch,
+          moveTarget: null,
+          moveOrigX: 0,
+          moveOrigY: 0,
+          moveRecordedUndo: false,
+        };
+        return;
+      }
+
+      if (
+        cfg.tool === 'furniture' &&
+        (isDaisOrStageKind(cfg.furnitureKind) ||
+          cfg.furnitureKind === 'brick_balcony' ||
+          cfg.furnitureKind === 'roof_slab')
+      ) {
+        // Drag-to-draw free-size stage (`free_stage` / `stone_dais`), cantilevered `brick_balcony`, or classroom `roof_slab`!
+        const kind = cfg.furnitureKind;
+        const lineSnap = snapPointToWallLines(
+          mapRef.current.walls,
+          wClamped.x,
+          wClamped.y,
+          kind === 'brick_balcony' || kind === 'roof_slab' ? 24 : 18,
+          cfg.buildLevel,
+          undefined,
+          cfg.buildLevel >= 1,
+        );
+        const startX = lineSnap.snappedX ? lineSnap.x : sx;
+        const startY = lineSnap.snappedY ? lineSnap.y : sy;
+        const preset =
+          FURNITURE_CATALOG.find((p) => p.kind === kind) ?? FURNITURE_CATALOG[0];
+        const stageH =
+          kind === 'brick_balcony'
+            ? Number(Math.max(0.35, Math.min(2.2, cfg.balconyHeightM)).toFixed(2))
+            : kind === 'roof_slab'
+              ? undefined
+              : Number(
+                  Math.max(
+                    0.08,
+                    Math.min(2.0, kind === 'free_stage' ? cfg.stageHeightM : cfg.daisHeightM),
+                  ).toFixed(2),
+                );
+        const ghostDais: FurnitureItem = {
+          id: '__ghost__',
+          kind,
+          x: startX,
+          y: startY,
+          w: kind === 'roof_slab' ? 64 : 44,
+          h: kind === 'roof_slab' ? 64 : 44,
+          rotation: kind === 'brick_balcony' ? cfg.rotationRad : 0,
+          color: cfg.color || preset.defaultColor,
+          accent:
+            kind === 'brick_balcony'
+              ? cfg.balconyFloorColor || preset.defaultAccent
+              : preset.defaultAccent,
+          ...(stageH !== undefined ? { heightM: stageH } : {}),
+          solid: false,
+          ...(cfg.buildLevel === 1 || cfg.buildLevel === 2 ? { level: cfg.buildLevel } : {}),
+        };
+        builderPreviewRef.current = { kind: 'furniture', item: ghostDais };
+        dragRef.current = {
+          active: true,
+          mode: 'build_dais',
+          moved: false,
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          worldStartX: startX,
+          worldStartY: startY,
+          camStartX: cam3d.targetX,
+          camStartY: cam3d.targetY,
+          yawStart: cam3d.yaw,
+          pitchStart: cam3d.pitch,
+          fpPitchStart: cam3d.fpPitch,
+          moveTarget: null,
+          moveOrigX: 0,
+          moveOrigY: 0,
+          moveRecordedUndo: false,
+        };
+        return;
+      }
+
       if (cfg.tool === 'furniture') {
         const placed = buildFurnitureFromCursor(wClamped.x, wClamped.y, cfg);
         placed.id = makeId('item');
+        if (cfg.buildLevel >= 1 && !isUpperLevelItemSupported(mapRef.current, placed, cfg.buildLevel)) {
+          pushToast(
+            locale === 'fa'
+              ? isDoorKind(placed.kind) ||
+                placed.kind === 'window_frame' ||
+                placed.kind === 'chalkboard' ||
+                placed.kind === 'noticeboard' ||
+                isRadiatorKind(placed.kind)
+                ? '⛔ این مورد باید روی یکی از دیوارهای همین طبقه قرار بگیرد!'
+                : placed.kind === 'pillar' || placed.kind === 'railing'
+                  ? '⛔ در طبقات بالا ستون و نرده فقط روی کف/سقف یا دیوار زیرین قابل نصب است!'
+                  : placed.kind === 'roof_slab' || placed.kind === 'rooftop_deck'
+                    ? '⛔ سقف/بام باید روی دیوارها یا ستون‌های طبقه زیرین قرار بگیرد (نه روی هوا)!'
+                    : '⛔ در طبقات بالا فقط روی کف یا سقف موجود می‌توان وسایل گذاشت (نه روی هوا)!'
+              : '⛔ Cannot place floating in mid-air on upper floors — build a floor slab or snap to a wall first!',
+          );
+          return;
+        }
         const pairedSeats = cfg.autoSeats ? buildAutoSeatsForFurniture(placed) : [];
         let windowWasCut = false;
         mutateMap((draft) => {
-          if (placed.kind === 'doorway' || placed.kind === 'double_door') {
-            // Auto-cut a clean walkable doorway opening right through any wall underneath!
+          if (isDoorKind(placed.kind)) {
+            // Auto-cut a clean walkable doorway opening right through any wall underneath (wood, painted single & iron doors)!
             const res = splitWallsForDoorway(draft.walls, placed);
             draft.walls = res.walls;
             draft.furniture.push(res.door);
@@ -3287,7 +3770,13 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             const res = splitWallsForWindow(draft.walls, placed);
             draft.walls = res.walls;
             windowWasCut = res.didCut;
-          } else if (placed.kind === 'rug' || placed.kind === 'platform') {
+          } else if (
+            placed.kind === 'rug' ||
+            isDaisOrStageKind(placed.kind) ||
+            placed.kind === 'platform' ||
+            placed.kind === 'brick_balcony' ||
+            placed.kind === 'rooftop_deck'
+          ) {
             draft.furniture.unshift(placed);
           } else {
             draft.furniture.push(placed);
@@ -3298,11 +3787,41 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         });
         if (windowWasCut) {
           pushToast(tRef.current.builder.windowCutToast);
+        } else if (placed.kind === 'platform') {
+          const top = (typeof placed.baseElevM === 'number' ? placed.baseElevM : 0) + 1;
+          const fmt = Math.abs(top - Math.round(top)) < 0.04 ? top.toFixed(0) : top.toFixed(1);
+          pushToast(
+            locale === 'fa'
+              ? `🧱 پاگرد پیچش در تراز +${fmt}m ثبت شد — حالا پله بعدی را کنار یا روی هر لبه بگذارید!`
+              : `🧱 Turn landing placed at +${fmt}m — snap the next upward flight off any edge!`,
+          );
+        } else if (placed.kind === 'stairs' && typeof placed.baseElevM === 'number' && placed.baseElevM > 0.05) {
+          const base = placed.baseElevM;
+          const top = base + 1;
+          const fmt = (v: number) => (Math.abs(v - Math.round(v)) < 0.04 ? v.toFixed(0) : v.toFixed(1));
+          const flightNo = Math.max(1, Math.round(top));
+          pushToast(
+            locale === 'fa'
+              ? flightNo === 3
+                ? `🪜 پله ۳ متصل شد (+${fmt(base)}→${fmt(top)}m · آماده پاگرد یا طبقه بعد!)`
+                : `🪜 پله ${flightNo} متصل شد (+${fmt(base)}→${fmt(top)}m)`
+              : flightNo === 3
+                ? `🪜 Flight 3 chained (+${fmt(base)}→${fmt(top)}m · Ready for landing or next story!)`
+                : `🪜 Flight ${flightNo} chained (+${fmt(base)}→${fmt(top)}m)`,
+          );
         }
         return;
       }
 
       if (cfg.tool === 'seat') {
+        if (cfg.buildLevel >= 1 && !isUpperLevelPointSupported(mapRef.current, sx, sy, cfg.buildLevel)) {
+          pushToast(
+            locale === 'fa'
+              ? '⛔ در طبقات بالا صندلی را فقط می‌توان روی کف یا سقف موجود گذاشت!'
+              : '⛔ Upper-story seats must be placed on an existing floor or roof slab!',
+          );
+          return;
+        }
         const seat: SeatPoint = {
           id: makeId('seat'),
           x: sx,
@@ -3310,7 +3829,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           facing: cfg.rotationRad,
           color: cfg.color,
           style: cfg.seatStyle,
-          ...(cfg.buildLevel === 1 ? { level: 1 as const } : {}),
+          ...(cfg.buildLevel === 1 || cfg.buildLevel === 2 ? { level: cfg.buildLevel } : {}),
         };
         mutateMap((draft) => {
           draft.seats.push(seat);
@@ -3593,12 +4112,289 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         return;
       }
 
+      if (d.mode === 'build_wall_window' && d.plasterWallId && d.plasterSide) {
+        const pt = screenToWorld(e.clientX, e.clientY);
+        const cfg = builderCfgRef.current;
+        const cur = pickWallFaceAt(e.clientX, e.clientY, pt, d.plasterWallId, d.plasterSide);
+        const walls = mapRef.current.walls;
+        const wi = walls.findIndex((x) => x.id === d.plasterWallId);
+        const wl = wi >= 0 ? walls[wi] : undefined;
+        if (cur && wl && isWallWindowTarget(wl)) {
+          const { joins } = computeWallCornerJoins(walls);
+          const join = joins[wi];
+          const rawLen = Math.hypot(wl.x2 - wl.x1, wl.y2 - wl.y1);
+          const extS = join?.extStartPx ?? 0;
+          const effLen = d.plasterEffLenPx ?? cur.effLenPx;
+          const su = d.plasterStartU ?? cur.u;
+          const sv = d.plasterStartV ?? cur.v;
+          const rawSStart = Math.max(0, Math.min(rawLen, su * effLen - extS));
+          const rawSCur = Math.max(0, Math.min(rawLen, cur.u * effLen - extS));
+          const ppm = getMapPxPerMeter(mapRef.current);
+          const minW = Math.min(rawLen, Math.max(16, Math.round(0.38 * ppm)));
+          let s1 = Math.min(rawSStart, rawSCur);
+          let s2 = Math.max(rawSStart, rawSCur);
+          if (cfg.snapGrid && s2 - s1 >= minW) {
+            const snappedW = Math.max(minW, Math.round(((s2 - s1) / ppm) * 20) / 20 * ppm);
+            if (rawSCur >= rawSStart) {
+              s2 = Math.min(rawLen, s1 + snappedW);
+            } else {
+              s1 = Math.max(0, s2 - snappedW);
+            }
+          }
+          if (s2 - s1 < minW) {
+            const mid = (s1 + s2) / 2;
+            s1 = Math.max(0, mid - minW / 2);
+            s2 = Math.min(rawLen, s1 + minW);
+            s1 = Math.max(0, s2 - minW);
+          }
+
+          const vBounds = getWallPlasterVerticalBounds(wl);
+          const wallH = vBounds.wallH;
+          const shaft = Math.max(0.2, vBounds.topY - vBounds.baseY);
+          const yA = vBounds.baseY + sv * shaft;
+          const yB = vBounds.baseY + cur.v * shaft;
+          const vertDelta = is3DRef.current ? Math.abs(yB - yA) : 0;
+
+          let sillM = Math.max(0.12, Math.min(wallH - 0.42, cfg.windowSillM));
+          let winH = Math.max(0.3, Math.min(wallH - sillM - 0.12, cfg.windowHeightM));
+          if (vertDelta >= 0.24) {
+            const yLo = Math.max(0.12, Math.min(wallH - 0.42, Math.min(yA, yB)));
+            const yHi = Math.max(yLo + 0.3, Math.min(wallH - 0.12, Math.max(yA, yB)));
+            sillM = Math.round(yLo * 20) / 20;
+            winH = Math.max(0.3, Math.round((yHi - sillM) * 20) / 20);
+          }
+          sillM = Number(sillM.toFixed(2));
+          winH = Number(Math.min(wallH - sillM - 0.1, winH).toFixed(2));
+
+          d.winSpanS1 = s1;
+          d.winSpanS2 = s2;
+          d.winDragSillM = sillM;
+          d.winDragHeightM = winH;
+
+          const ux = (wl.x2 - wl.x1) / Math.max(1, rawLen);
+          const uy = (wl.y2 - wl.y1) / Math.max(1, rawLen);
+          const midS = (s1 + s2) / 2;
+          const gw = Math.max(14, s2 - s1);
+          builderPreviewRef.current = {
+            kind: 'furniture',
+            item: {
+              id: '__ghost__',
+              kind: 'wall_window',
+              x: wl.x1 + ux * midS - gw / 2,
+              y: wl.y1 + uy * midS - wl.thickness / 2,
+              w: gw,
+              h: wl.thickness,
+              rotation: Math.atan2(uy, ux),
+              color: cfg.windowFrameColor || '#F3EFE7',
+              accent: '#8BBAC7',
+              solid: false,
+              heightM: winH,
+              mountY: sillM,
+              ...(wl.level === 1 || wl.level === 2 ? { level: wl.level } : {}),
+            },
+          };
+          const wM = (gw / ppm).toFixed(2);
+          const label =
+            locale === 'fa'
+              ? `🪟 پنجره روی دیوار: ${wM} × ${winH.toFixed(2)} متر (کف ${sillM.toFixed(2)}m)`
+              : `🪟 Wall Window: ${wM} × ${winH.toFixed(2)} m (sill ${sillM.toFixed(2)}m)`;
+          setRoomActionHint((prev) => (prev?.label === label ? prev : { label, tone: 'emerald' }));
+        }
+        return;
+      }
+
+      if (d.mode === 'build_board') {
+        const pt = screenToWorld(e.clientX, e.clientY);
+        const cfg = builderCfgRef.current;
+        const preset =
+          FURNITURE_CATALOG.find((p) => p.kind === 'free_whiteboard') ?? FURNITURE_CATALOG[0];
+        const ppm = getMapPxPerMeter(mapRef.current);
+        if (d.plasterWallId && d.plasterSide) {
+          const cur = pickWallFaceAt(e.clientX, e.clientY, pt, d.plasterWallId, d.plasterSide);
+          const walls = mapRef.current.walls;
+          const wi = walls.findIndex((x) => x.id === d.plasterWallId);
+          const wl = wi >= 0 ? walls[wi] : undefined;
+          if (cur && wl) {
+            const { joins } = computeWallCornerJoins(walls);
+            const su = d.plasterStartU ?? cur.u;
+            const sv = d.plasterStartV ?? cur.v;
+            const vBounds = getWallPlasterVerticalBounds(wl);
+            const shaft = Math.max(0.2, vBounds.topY - vBounds.baseY);
+            const yA = vBounds.baseY + sv * shaft;
+            const yB = vBounds.baseY + cur.v * shaft;
+            const vertDelta = is3DRef.current ? Math.abs(yB - yA) : 0;
+            let mountY = cfg.boardMountY;
+            let heightM = cfg.boardHeightM;
+            if (vertDelta >= 0.22) {
+              const yLo = Math.max(0.15, Math.min(vBounds.wallH - 0.4, Math.min(yA, yB)));
+              const yHi = Math.max(yLo + 0.3, Math.min(vBounds.wallH - 0.08, Math.max(yA, yB)));
+              mountY = Math.round(yLo * 20) / 20;
+              heightM = Math.max(0.3, Math.round((yHi - mountY) * 20) / 20);
+            }
+            const ghostBoard = computeWallMountedBoardItem({
+              id: '__ghost__',
+              wall: wl,
+              join: joins[wi],
+              side: d.plasterSide,
+              u1: su,
+              u2: cur.u,
+              heightM,
+              mountY,
+              color: cfg.color || preset.defaultColor,
+              accent: preset.defaultAccent,
+              level: wl.level,
+              minWidthPx: Math.max(14, Math.round(0.38 * ppm)),
+            });
+            builderPreviewRef.current = { kind: 'furniture', item: ghostBoard };
+            const label =
+              locale === 'fa'
+                ? `⬜ وایت‌برد آزاد: ${(ghostBoard.w / ppm).toFixed(2)} × ${(ghostBoard.heightM ?? 1.2).toFixed(2)} متر (کف ${(ghostBoard.mountY ?? 0.95).toFixed(2)}m)`
+                : `⬜ Whiteboard: ${(ghostBoard.w / ppm).toFixed(2)} × ${(ghostBoard.heightM ?? 1.2).toFixed(2)} m (y ${(ghostBoard.mountY ?? 0.95).toFixed(2)}m)`;
+            setRoomActionHint((prev) => (prev?.label === label ? prev : { label, tone: 'emerald' }));
+          }
+          return;
+        }
+        // Free-space floor drag (like drawing a wall!)
+        const w = clampToFloor(pt.x, pt.y);
+        const end = alignWallEnd(d.worldStartX, d.worldStartY, w.x, w.y, cfg);
+        const dx = end.x - d.worldStartX;
+        const dy = end.y - d.worldStartY;
+        const dist = Math.max(Math.round(0.4 * ppm), Math.min(2400, Math.hypot(dx, dy)));
+        const rot = dist > 4 ? Math.atan2(dy, dx) : cfg.rotationRad;
+        const cx = (d.worldStartX + end.x) / 2;
+        const cy = (d.worldStartY + end.y) / 2;
+        const ghostBoard: FurnitureItem = {
+          id: '__ghost__',
+          kind: 'free_whiteboard',
+          x: Number((cx - dist / 2).toFixed(1)),
+          y: Number((cy - 3).toFixed(1)),
+          w: Number(dist.toFixed(1)),
+          h: 6,
+          rotation: rot,
+          color: cfg.color || preset.defaultColor,
+          accent: preset.defaultAccent,
+          solid: false,
+          heightM: cfg.boardHeightM,
+          mountY: cfg.boardMountY,
+          ...(cfg.buildLevel === 1 || cfg.buildLevel === 2 ? { level: cfg.buildLevel } : {}),
+        };
+        builderPreviewRef.current = { kind: 'furniture', item: ghostBoard };
+        const label =
+          locale === 'fa'
+            ? `⬜ وایت‌برد آزاد: ${(ghostBoard.w / ppm).toFixed(2)} × ${cfg.boardHeightM.toFixed(2)} متر`
+            : `⬜ Whiteboard: ${(ghostBoard.w / ppm).toFixed(2)} × ${cfg.boardHeightM.toFixed(2)} m`;
+        setRoomActionHint((prev) => (prev?.label === label ? prev : { label, tone: 'emerald' }));
+        return;
+      }
+
+      if (d.mode === 'build_dais') {
+        const pt = screenToWorld(e.clientX, e.clientY);
+        const w = clampToFloor(pt.x, pt.y);
+        const cfg = builderCfgRef.current;
+        const kind =
+          cfg.furnitureKind === 'brick_balcony'
+            ? 'brick_balcony'
+            : cfg.furnitureKind === 'roof_slab'
+              ? 'roof_slab'
+              : cfg.furnitureKind === 'free_stage'
+                ? 'free_stage'
+                : 'stone_dais';
+        const lineSnap = snapPointToWallLines(
+          mapRef.current.walls,
+          w.x,
+          w.y,
+          kind === 'brick_balcony' || kind === 'roof_slab' ? 24 : 18,
+          cfg.buildLevel,
+          undefined,
+          cfg.buildLevel >= 1,
+        );
+        const ex = lineSnap.snappedX ? lineSnap.x : snapWithCfg(w.x, cfg);
+        const ey = lineSnap.snappedY ? lineSnap.y : snapWithCfg(w.y, cfg);
+        const rx = Math.min(d.worldStartX, ex);
+        const ry = Math.min(d.worldStartY, ey);
+        const minSide = kind === 'roof_slab' ? 56 : kind === 'brick_balcony' ? 40 : 28;
+        const rw = Math.max(minSide, Math.min(2400, Math.abs(ex - d.worldStartX)));
+        const rh = Math.max(minSide, Math.min(2400, Math.abs(ey - d.worldStartY)));
+        const preset =
+          FURNITURE_CATALOG.find((p) => p.kind === kind) ?? FURNITURE_CATALOG[0];
+        const stageH =
+          kind === 'brick_balcony'
+            ? Number(Math.max(0.35, Math.min(2.2, cfg.balconyHeightM)).toFixed(2))
+            : Number(
+                Math.max(
+                  0.08,
+                  Math.min(2.0, kind === 'free_stage' ? cfg.stageHeightM : cfg.daisHeightM),
+                ).toFixed(2),
+              );
+        const stCount = Math.max(1, Math.round(stageH / 0.15));
+        const draftItem: FurnitureItem = {
+          id: '__ghost__',
+          kind,
+          x: rx,
+          y: ry,
+          w: rw,
+          h: rh,
+          rotation: kind === 'brick_balcony' ? cfg.rotationRad : 0,
+          color: cfg.color || preset.defaultColor,
+          accent:
+            kind === 'brick_balcony'
+              ? cfg.balconyFloorColor || preset.defaultAccent
+              : preset.defaultAccent,
+          ...(kind === 'roof_slab' ? {} : { heightM: stageH }),
+          solid: false,
+          ...(cfg.buildLevel === 1 || cfg.buildLevel === 2 ? { level: cfg.buildLevel } : {}),
+        };
+        const isInv =
+          cfg.buildLevel >= 1 && !isUpperLevelItemSupported(mapRef.current, draftItem, cfg.buildLevel);
+        builderPreviewRef.current = {
+          kind: 'furniture',
+          item: draftItem,
+          ...(isInv
+            ? {
+                invalid: true,
+                invalidReason:
+                  locale === 'fa' ? 'روی دیوارهای زیرین یا کف بکشید!' : 'Need wall or floor below!',
+              }
+            : {}),
+        };
+        const ppm = getMapPxPerMeter(mapRef.current);
+        const openSide = getBalconyOpenSide(cfg.rotationRad);
+        const openFa =
+          openSide === 'north'
+            ? 'شمال'
+            : openSide === 'south'
+              ? 'جنوب'
+              : openSide === 'east'
+                ? 'شرق'
+                : 'غرب';
+        setRoomActionHint({
+          label:
+            kind === 'brick_balcony'
+              ? locale === 'fa'
+                ? `🧱 بالکن آجری: ${(rw / ppm).toFixed(1)} × ${(rh / ppm).toFixed(1)} متر · دیواره ${Math.round(stageH * 100)}cm · باز: ${openFa}`
+                : `🧱 Brick Balcony: ${(rw / ppm).toFixed(1)} × ${(rh / ppm).toFixed(1)} m · H ${stageH.toFixed(2)}m · open ${openSide}`
+              : kind === 'roof_slab'
+                ? locale === 'fa'
+                  ? `🏠 سقف کلاس: ${(rw / ppm).toFixed(1)} × ${(rh / ppm).toFixed(1)} متر`
+                  : `🏠 Roof Slab: ${(rw / ppm).toFixed(1)} × ${(rh / ppm).toFixed(1)} m`
+                : locale === 'fa'
+                  ? `${kind === 'free_stage' ? '🎭 سن آزاد' : '🪨 نیم‌سن سنگی'}: ${(rw / ppm).toFixed(1)} × ${(rh / ppm).toFixed(1)} متر (+${Math.round(stageH * 100)}cm · ${stCount} پله)`
+                  : `${kind === 'free_stage' ? '🎭 Free Stage' : '🪨 Stone Dais'}: ${(rw / ppm).toFixed(1)} × ${(rh / ppm).toFixed(1)} m (+${Math.round(stageH * 100)}cm · ${stCount} st)`,
+          tone: kind === 'stone_dais' || kind === 'roof_slab' ? 'emerald' : 'orange',
+        });
+        return;
+      }
+
       if (d.mode === 'build_wall') {
         const pt = screenToWorld(e.clientX, e.clientY);
         const w = clampToFloor(pt.x, pt.y);
         const cfg = builderCfgRef.current;
         const end = alignWallEnd(d.worldStartX, d.worldStartY, w.x, w.y, cfg);
         const wp = WALL_PRESETS.find((p) => p.material === cfg.wallMaterial) ?? WALL_PRESETS[0];
+        const invalidWall =
+          cfg.buildLevel >= 1 &&
+          Math.hypot(end.x - d.worldStartX, end.y - d.worldStartY) >= 12 &&
+          !isUpperLevelWallSupported(mapRef.current, d.worldStartX, d.worldStartY, end.x, end.y, cfg.buildLevel);
         builderPreviewRef.current = {
           kind: 'wall',
           x1: d.worldStartX,
@@ -3610,6 +4406,14 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           color: cfg.wallColor || undefined,
           heightM: cfg.wallHeightM,
           level: cfg.buildLevel,
+          ...(cfg.floorElevM > 0.005 ? { baseElevM: cfg.floorElevM } : {}),
+          ...(invalidWall
+            ? {
+                invalid: true,
+                invalidReason:
+                  locale === 'fa' ? 'فقط روی دیوار زیرین یا کف/سقف!' : 'Need wall or floor below!',
+              }
+            : {}),
         };
         return;
       }
@@ -3620,8 +4424,16 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         const cfg = builderCfgRef.current;
         let ex = snapWithCfg(w.x, cfg);
         let ey = snapWithCfg(w.y, cfg);
-        if (cfg.tool === 'room') {
-          const lineSnap = snapPointToWallLines(mapRef.current.walls, w.x, w.y, 18, cfg.buildLevel);
+        if (cfg.tool === 'room' || (cfg.tool === 'floor' && cfg.buildLevel >= 1)) {
+          const lineSnap = snapPointToWallLines(
+            mapRef.current.walls,
+            w.x,
+            w.y,
+            cfg.buildLevel >= 1 ? 24 : 18,
+            cfg.buildLevel,
+            undefined,
+            cfg.buildLevel >= 1,
+          );
           if (lineSnap.snappedX) ex = lineSnap.x;
           if (lineSnap.snappedY) ey = lineSnap.y;
         }
@@ -3631,8 +4443,11 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         const rh = Math.min(2400, Math.max(cfg.tool === 'room' ? 64 : 32, Math.abs(ey - d.worldStartY)));
         if (cfg.tool === 'room') {
           const fp = FLOOR_PRESETS[cfg.floorPresetIdx] ?? FLOOR_PRESETS[0];
+          const invalidRoom =
+            cfg.buildLevel >= 1 &&
+            !isUpperLevelRoomSupported(mapRef.current, rx, ry, rw, rh, cfg.buildLevel);
           let openedSegments: OpenedWallHighlight[] = [];
-          if (cfg.roomAutoMerge && rw >= 96 && rh >= 96) {
+          if (!invalidRoom && cfg.roomAutoMerge && rw >= 96 && rh >= 96) {
             const previewMerge = mergeRoomWalls({
               existingWalls: mapRef.current.walls,
               existingFloors: mapRef.current.floors,
@@ -3644,8 +4459,15 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           }
           const ppm = getMapPxPerMeter(mapRef.current);
           const dimText = `${(rw / ppm).toFixed(1)} × ${(rh / ppm).toFixed(1)} m`;
-          const nextHint =
-            openedSegments.length > 0
+          const nextHint = invalidRoom
+            ? {
+                label:
+                  locale === 'fa'
+                    ? `⛔ روی دیوارهای زیرین یا کف طبقه بکشید · ${dimText}`
+                    : `⛔ Align on lower walls or floor slab · ${dimText}`,
+                tone: 'orange' as const,
+              }
+            : openedSegments.length > 0
               ? { label: `↔ ${tRef.current.builder.wallWillOpen} · ${dimText}`, tone: 'emerald' as const }
               : { label: dimText, tone: 'orange' as const };
           setRoomActionHint((prev) =>
@@ -3663,17 +4485,38 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             floorColor: fp.color,
             doorSide: cfg.roomDoorSide,
             withWindows: cfg.roomWithWindows,
+            ...(invalidRoom
+              ? {
+                  invalid: true,
+                  invalidReason:
+                    locale === 'fa' ? 'فقط روی دیوارهای زیرین یا کف!' : 'No support below!',
+                }
+              : {}),
             autoMerge: cfg.roomAutoMerge,
             openedSegments,
             level: cfg.buildLevel,
+            ...(cfg.floorElevM > 0.005 ? { elevM: cfg.floorElevM } : {}),
           };
         } else {
-          const previewColor =
-            cfg.tool === 'floor'
-              ? (FLOOR_PRESETS[cfg.floorPresetIdx] ?? FLOOR_PRESETS[0]).color
-              : cfg.zoneKind === 'stage'
-                ? '#D97757'
-                : (ZONE_STYLE_PRESETS.private[cfg.zoneStyleIdx] ?? ZONE_STYLE_PRESETS.private[0]).swatch;
+          const floorFp = cfg.tool === 'floor' ? (FLOOR_PRESETS[cfg.floorPresetIdx] ?? FLOOR_PRESETS[0]) : null;
+          const previewColor = floorFp
+            ? floorFp.color
+            : cfg.zoneKind === 'stage'
+              ? '#D97757'
+              : (ZONE_STYLE_PRESETS.private[cfg.zoneStyleIdx] ?? ZONE_STYLE_PRESETS.private[0]).swatch;
+          const autoFloorElev =
+            floorFp && floorFp.surface !== 'water'
+              ? cfg.floorElevM > 0.005
+                ? cfg.floorElevM
+                : !isOutdoorGroundSurface(floorFp.surface) && cfg.buildLevel === 0
+                  ? getFloorSlabBaseElevation(mapRef.current, rx + rw / 2, ry + rh / 2, 0, 0)
+                  : 0
+              : 0;
+          const invalidRect =
+            cfg.buildLevel >= 1 &&
+            (cfg.tool === 'floor'
+              ? !isUpperLevelFloorSupported(mapRef.current, rx, ry, rw, rh, cfg.buildLevel)
+              : !isUpperLevelZoneSupported(mapRef.current, rx, ry, rw, rh, cfg.buildLevel));
           builderPreviewRef.current = {
             kind: 'rect',
             x: rx,
@@ -3683,6 +4526,16 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             color: previewColor,
             mode: cfg.tool === 'floor' ? 'floor' : cfg.zoneKind,
             level: cfg.tool === 'floor' ? cfg.buildLevel : 0,
+            ...(autoFloorElev > 0.005 ? { elevM: autoFloorElev } : {}),
+            ...(invalidRect
+              ? {
+                  invalid: true,
+                  invalidReason:
+                    locale === 'fa'
+                      ? 'روی دیوارها یا ستون‌ها بکشید (نه هوا)!'
+                      : 'Must rest on walls/deck!',
+                }
+              : {}),
           };
         }
         return;
@@ -3710,8 +4563,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         const isRoom = snap.kind === 'room';
         const curMap = mapRef.current;
         const nextRect = computeResizedRect(snap.origRect, corner, tx, ty, {
-          minW: isRoom ? 96 : snap.kind === 'zone' ? 64 : 48,
-          minH: isRoom ? 96 : snap.kind === 'zone' ? 64 : 48,
+          minW: isRoom ? 96 : snap.furnitureId ? 28 : snap.kind === 'zone' ? 64 : 48,
+          minH: isRoom ? 96 : snap.furnitureId ? 28 : snap.kind === 'zone' ? 64 : 48,
           maxW: 2400,
           maxH: 2400,
           mapW: curMap.width,
@@ -3728,6 +4581,16 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           return;
         }
         d.resizeLastRect = nextRect;
+        const nowResizeMs = performance.now();
+        if (is3DRef.current && nowResizeMs - (d.resizeLastCommitMs ?? 0) < 55) {
+          const ppm = getMapPxPerMeter(curMap);
+          const dimText = `${(nextRect.w / ppm).toFixed(1)} × ${(nextRect.h / ppm).toFixed(1)} m`;
+          setRoomActionHint((prev) =>
+            prev && prev.label === `⤢ ${dimText}` ? prev : { label: `⤢ ${dimText}`, tone: 'orange' as const },
+          );
+          return;
+        }
+        d.resizeLastCommitMs = nowResizeMs;
 
         const res = computeResizedRoomFromSnapshot(snap, nextRect);
         let openHighlights: OpenedWallHighlight[] = [];
@@ -3751,6 +4614,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           (draft) => {
             if (isRoom) {
               draft.walls = [...res.foreignWalls, ...res.roomWalls];
+              draft.furniture = res.furniture;
+            } else if (snap.furnitureId) {
               draft.furniture = res.furniture;
             }
             if (res.floor && snap.floorIndex >= 1 && draft.floors[snap.floorIndex]) {
@@ -3784,9 +4649,133 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         const ddy = w.y - d.worldStartY;
         const nx = snapWithCfg(d.moveOrigX + ddx, cfg);
         const ny = snapWithCfg(d.moveOrigY + ddy, cfg);
+        // Skip redundant work whenever snapped grid coordinates haven't changed
+        if (d.moveLastSnapX === nx && d.moveLastSnapY === ny) {
+          return;
+        }
+        d.moveLastSnapX = nx;
+        d.moveLastSnapY = ny;
+        const target = d.moveTarget;
+
+        // 3D mode: silky 60-120 FPS zero-rebuild GPU transform offset!
+        // Commits ONE atomic mutateMap() + undo snapshot + network broadcast on pointerup.
+        if (is3DRef.current && world3dRef.current) {
+          d.movePending = true;
+          const shiftX = nx - d.moveOrigX;
+          const shiftY = ny - d.moveOrigY;
+          let dyM = 0;
+          const curMap = mapRef.current;
+          if (target.kind === 'furniture') {
+            const f = curMap.furniture.find((it) => it.id === target.id);
+            if (f) {
+              const lvl: 0 | 1 | 2 = f.level === 2 ? 2 : f.level === 1 ? 1 : 0;
+              const isCirc = isCircularFurniture(f);
+              const ox = isCirc ? d.moveOrigX : d.moveOrigX + f.w / 2;
+              const oy = isCirc ? d.moveOrigY : d.moveOrigY + f.h / 2;
+              const tx = isCirc ? nx : nx + f.w / 2;
+              const ty = isCirc ? ny : ny + f.h / 2;
+              if (
+                isDaisOrStageKind(f.kind) ||
+                f.kind === 'stairs' ||
+                f.kind === 'tall_stairs' ||
+                f.kind === 'platform' ||
+                f.kind === 'roof_slab' ||
+                f.kind === 'rooftop_deck' ||
+                f.kind === 'brick_balcony' ||
+                f.kind === 'canopy'
+              ) {
+                dyM =
+                  f.kind === 'roof_slab'
+                    ? 0
+                    : getFloorSlabBaseElevation(curMap, tx, ty, lvl, 16) -
+                      getFloorSlabBaseElevation(curMap, ox, oy, lvl, 16);
+              } else if (f.kind !== 'step_stairs') {
+                dyM =
+                  getFloorElevation(curMap, tx, ty, undefined, lvl) -
+                  getFloorElevation(curMap, ox, oy, undefined, lvl);
+              }
+            }
+          } else if (target.kind === 'seat') {
+            const s = curMap.seats.find((it) => it.id === target.id);
+            if (s) {
+              const lvl: 0 | 1 | 2 = s.level === 2 ? 2 : s.level === 1 ? 1 : 0;
+              dyM =
+                getFloorElevation(curMap, nx, ny, undefined, lvl) -
+                getFloorElevation(curMap, d.moveOrigX, d.moveOrigY, undefined, lvl);
+            }
+          } else if (target.kind === 'wall' && d.moveOrigX2 !== undefined && d.moveOrigY2 !== undefined) {
+            const wl = curMap.walls.find((it) => it.id === target.id);
+            if (wl) {
+              const shiftedWall = {
+                ...wl,
+                x1: nx,
+                y1: ny,
+                x2: Math.round(d.moveOrigX2 + shiftX),
+                y2: Math.round(d.moveOrigY2 + shiftY),
+              };
+              dyM = getWallWorldBaseY(curMap, shiftedWall) - getWallWorldBaseY(curMap, wl);
+            }
+          } else if (target.kind === 'zone') {
+            const z = curMap.zones.find((it) => it.id === target.id);
+            if (z) {
+              dyM =
+                getFloorSlabBaseElevation(curMap, nx + z.w / 2, ny + z.h / 2, 0) -
+                getFloorSlabBaseElevation(curMap, d.moveOrigX + z.w / 2, d.moveOrigY + z.h / 2, 0);
+            }
+          }
+          world3dRef.current.setLiveDragOffset(target, shiftX, shiftY, dyM);
+          return;
+        }
+
+        // 2D drag guard: prevent sliding upper-story items off their supporting wall/slab into mid-air
+        const cur2d = mapRef.current;
+        if (target.kind === 'furniture') {
+          const f = cur2d.furniture.find((it) => it.id === target.id);
+          const flvl: 0 | 1 | 2 = f?.level === 2 ? 2 : f?.level === 1 ? 1 : 0;
+          if (f && flvl >= 1 && !isUpperLevelItemSupported(cur2d, { ...f, x: nx, y: ny }, flvl)) {
+            return;
+          }
+        } else if (target.kind === 'seat') {
+          const s = cur2d.seats.find((it) => it.id === target.id);
+          const slvl: 0 | 1 | 2 = s?.level === 2 ? 2 : s?.level === 1 ? 1 : 0;
+          if (s && slvl >= 1 && !isUpperLevelPointSupported(cur2d, nx, ny, slvl)) {
+            return;
+          }
+        } else if (target.kind === 'wall' && d.moveOrigX2 !== undefined && d.moveOrigY2 !== undefined) {
+          const wl = cur2d.walls.find((it) => it.id === target.id);
+          const wlvl: 0 | 1 | 2 = wl?.level === 2 ? 2 : wl?.level === 1 ? 1 : 0;
+          if (wl && wlvl >= 1) {
+            const sx2 = nx - d.moveOrigX;
+            const sy2 = ny - d.moveOrigY;
+            if (
+              !isUpperLevelWallSupported(
+                cur2d,
+                nx,
+                ny,
+                Math.round(d.moveOrigX2 + sx2),
+                Math.round(d.moveOrigY2 + sy2),
+                wlvl,
+              )
+            ) {
+              return;
+            }
+          }
+        } else if (target.kind === 'floor' && target.index >= 1) {
+          const fl = cur2d.floors[target.index];
+          const flvl: 0 | 1 | 2 = fl?.level === 2 ? 2 : fl?.level === 1 ? 1 : 0;
+          if (fl && flvl >= 1) {
+            const withoutSelf: typeof cur2d = {
+              ...cur2d,
+              floors: cur2d.floors.filter((_, idx) => idx !== target.index),
+            };
+            if (!isUpperLevelFloorSupported(withoutSelf, nx, ny, fl.w, fl.h, flvl)) {
+              return;
+            }
+          }
+        }
+
         const recordUndo = !d.moveRecordedUndo;
         d.moveRecordedUndo = true;
-        const target = d.moveTarget;
         mutateMap(
           (draft) => {
             if (target.kind === 'furniture') {
@@ -3844,6 +4833,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         const anchor = wallChainAnchorRef.current;
         const end = alignWallEnd(anchor.x, anchor.y, clamped.x, clamped.y, cfg);
         const wp = WALL_PRESETS.find((p) => p.material === cfg.wallMaterial) ?? WALL_PRESETS[0];
+        const invalidChain =
+          cfg.buildLevel >= 1 &&
+          Math.hypot(end.x - anchor.x, end.y - anchor.y) >= 12 &&
+          !isUpperLevelWallSupported(mapRef.current, anchor.x, anchor.y, end.x, end.y, cfg.buildLevel);
         builderPreviewRef.current = {
           kind: 'wall',
           x1: anchor.x,
@@ -3855,30 +4848,154 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           color: cfg.wallColor || undefined,
           heightM: cfg.wallHeightM,
           level: cfg.buildLevel,
+          ...(cfg.floorElevM > 0.005 ? { baseElevM: cfg.floorElevM } : {}),
+          ...(invalidChain
+            ? {
+                invalid: true,
+                invalidReason:
+                  locale === 'fa' ? 'فقط روی دیوار زیرین یا کف/سقف!' : 'Need wall or floor below!',
+              }
+            : {}),
         };
         eraseHoverRef.current = null;
         setEraseHoverLabel((prev) => (prev === null ? prev : null));
+      } else if (cfg.tool === 'furniture' && cfg.furnitureKind === 'wall_window') {
+        eraseHoverRef.current = null;
+        setEraseHoverLabel((prev) => (prev === null ? prev : null));
+        const hit = pickWallFaceAt(e.clientX, e.clientY, w);
+        const walls = mapRef.current.walls;
+        const wi = hit ? walls.findIndex((x) => x.id === hit.wallId) : -1;
+        const wl = wi >= 0 ? walls[wi] : undefined;
+        if (hit && wl && isWallWindowTarget(wl)) {
+          const { joins } = computeWallCornerJoins(walls);
+          const join = joins[wi];
+          const rawLen = Math.hypot(wl.x2 - wl.x1, wl.y2 - wl.y1);
+          const ppm = getMapPxPerMeter(mapRef.current);
+          const sCenter = Math.max(
+            0,
+            Math.min(rawLen, hit.u * hit.effLenPx - (join?.extStartPx ?? 0)),
+          );
+          const gw = Math.min(rawLen, Math.max(16, Math.round(1.6 * ppm)));
+          const s1 = Math.max(0, Math.min(rawLen - gw, sCenter - gw / 2));
+          const midS = s1 + gw / 2;
+          const wallH = wl.heightM ?? 2.92;
+          const sillM = Number(Math.max(0.12, Math.min(wallH - 0.45, cfg.windowSillM)).toFixed(2));
+          const winH = Number(
+            Math.max(0.3, Math.min(wallH - sillM - 0.12, cfg.windowHeightM)).toFixed(2),
+          );
+          const ux = (wl.x2 - wl.x1) / Math.max(1, rawLen);
+          const uy = (wl.y2 - wl.y1) / Math.max(1, rawLen);
+          builderPreviewRef.current = {
+            kind: 'furniture',
+            item: {
+              id: '__ghost__',
+              kind: 'wall_window',
+              x: wl.x1 + ux * midS - gw / 2,
+              y: wl.y1 + uy * midS - wl.thickness / 2,
+              w: gw,
+              h: wl.thickness,
+              rotation: Math.atan2(uy, ux),
+              color: cfg.windowFrameColor || '#F3EFE7',
+              accent: '#8BBAC7',
+              solid: false,
+              heightM: winH,
+              mountY: sillM,
+              ...(wl.level === 1 || wl.level === 2 ? { level: wl.level } : {}),
+            },
+          };
+          const lbl =
+            localeRef.current === 'fa'
+              ? '🪟 روی دیوار کلیک کن و بکش (افقی: عرض · مورب: عرض و ارتفاع)'
+              : '🪟 Click & drag on wall (horizontal: width · diagonal: width × height)';
+          setRoomActionHint((prev) => (prev?.label === lbl ? prev : { label: lbl, tone: 'emerald' }));
+        } else {
+          builderPreviewRef.current = { kind: 'none' };
+          const lbl =
+            localeRef.current === 'fa'
+              ? '🪟 پنجره فقط روی دیوار قابل نصب است — ماوس را روی دیوار ببرید'
+              : '🪟 Wall-only window — move cursor onto a solid or brick wall';
+          setRoomActionHint((prev) => (prev?.label === lbl ? prev : { label: lbl, tone: 'orange' }));
+        }
+      } else if (cfg.tool === 'furniture' && cfg.furnitureKind === 'free_whiteboard') {
+        eraseHoverRef.current = null;
+        setEraseHoverLabel((prev) => (prev === null ? prev : null));
+        const hit = pickWallFaceAt(e.clientX, e.clientY, w);
+        const walls = mapRef.current.walls;
+        const wi = hit ? walls.findIndex((x) => x.id === hit.wallId) : -1;
+        const wl = wi >= 0 ? walls[wi] : undefined;
+        const preset =
+          FURNITURE_CATALOG.find((p) => p.kind === 'free_whiteboard') ?? FURNITURE_CATALOG[0];
+        if (hit && wl) {
+          const { joins } = computeWallCornerJoins(walls);
+          const ppm = getMapPxPerMeter(mapRef.current);
+          const halfU = Math.min(0.45, (1.1 * ppm) / Math.max(16, hit.effLenPx));
+          builderPreviewRef.current = {
+            kind: 'furniture',
+            item: computeWallMountedBoardItem({
+              id: '__ghost__',
+              wall: wl,
+              join: joins[wi],
+              side: hit.side,
+              u1: Math.max(0, hit.u - halfU),
+              u2: Math.min(1, hit.u + halfU),
+              heightM: cfg.boardHeightM,
+              mountY: cfg.boardMountY,
+              color: cfg.color || preset.defaultColor,
+              accent: preset.defaultAccent,
+              level: wl.level,
+            }),
+          };
+          const lbl =
+            localeRef.current === 'fa'
+              ? '⬜ روی دیوار کلیک کن و بکش تا ابعاد وایت‌برد را تعیین کنی'
+              : '⬜ Click & drag on wall to draw exact whiteboard size';
+          setRoomActionHint((prev) => (prev?.label === lbl ? prev : { label: lbl, tone: 'emerald' }));
+        } else {
+          const ghostItem = buildFurnitureFromCursor(clamped.x, clamped.y, cfg);
+          builderPreviewRef.current = { kind: 'furniture', item: ghostItem };
+          setRoomActionHint((prev) => (prev === null ? prev : null));
+        }
       } else if (cfg.tool === 'furniture') {
         const ghostItem = buildFurnitureFromCursor(clamped.x, clamped.y, cfg);
+        const invalidItem =
+          cfg.buildLevel >= 1 && !isUpperLevelItemSupported(mapRef.current, ghostItem, cfg.buildLevel);
         builderPreviewRef.current = {
           kind: 'furniture',
           item: ghostItem,
-          autoSeats: cfg.autoSeats ? buildAutoSeatsForFurniture(ghostItem) : undefined,
+          autoSeats: !invalidItem && cfg.autoSeats ? buildAutoSeatsForFurniture(ghostItem) : undefined,
+          ...(invalidItem
+            ? {
+                invalid: true,
+                invalidReason:
+                  locale === 'fa' ? 'فقط روی کف یا دیوار معتبر!' : 'Cannot float in air!',
+              }
+            : {}),
         };
         eraseHoverRef.current = null;
         setEraseHoverLabel((prev) => (prev === null ? prev : null));
+        setRoomActionHint((prev) => (prev === null ? prev : null));
       } else if (cfg.tool === 'seat') {
+        const seatX = snapWithCfg(clamped.x, cfg);
+        const seatY = snapWithCfg(clamped.y, cfg);
+        const invalidSeat =
+          cfg.buildLevel >= 1 && !isUpperLevelPointSupported(mapRef.current, seatX, seatY, cfg.buildLevel);
         builderPreviewRef.current = {
           kind: 'seat',
           seat: {
             id: '__ghost__',
-            x: snapWithCfg(clamped.x, cfg),
-            y: snapWithCfg(clamped.y, cfg),
+            x: seatX,
+            y: seatY,
             facing: cfg.rotationRad,
             color: cfg.color,
             style: cfg.seatStyle,
-            ...(cfg.buildLevel === 1 ? { level: 1 as const } : {}),
+            ...(cfg.buildLevel === 1 || cfg.buildLevel === 2 ? { level: cfg.buildLevel } : {}),
           },
+          ...(invalidSeat
+            ? {
+                invalid: true,
+                invalidReason: locale === 'fa' ? 'فقط روی کف/سقف!' : 'Need floor below!',
+              }
+            : {}),
         };
         eraseHoverRef.current = null;
         setEraseHoverLabel((prev) => (prev === null ? prev : null));
@@ -4014,6 +5131,14 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     const mode = d.mode;
     const wasMoved = d.moved;
     const movedItem = d.moveRecordedUndo;
+    const moveTarget = d.moveTarget;
+    const movePending = Boolean(d.movePending);
+    const moveFinalX = d.moveLastSnapX;
+    const moveFinalY = d.moveLastSnapY;
+    const moveOrigX = d.moveOrigX;
+    const moveOrigY = d.moveOrigY;
+    const moveOrigX2 = d.moveOrigX2;
+    const moveOrigY2 = d.moveOrigY2;
     const resizeSnapshot = d.resizeSnapshot;
     const resizeLastRect = d.resizeLastRect;
     d.active = false;
@@ -4021,7 +5146,11 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     d.pointerId = -1;
     d.moveTarget = null;
     d.moveRecordedUndo = false;
+    d.movePending = false;
+    d.moveLastSnapX = undefined;
+    d.moveLastSnapY = undefined;
     d.resizeCorner = undefined;
+    d.resizeLastCommitMs = undefined;
     d.resizeSnapshot = undefined;
     d.resizeLastRect = undefined;
 
@@ -4030,7 +5159,27 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       resizeOpenHighlightsRef.current = [];
       setCornerCursor(null);
       setRoomActionHint(null);
-      if (movedItem && resizeSnapshot && resizeLastRect) {
+      if (resizeSnapshot && resizeLastRect && (movedItem || is3DRef.current)) {
+        const finalRes = computeResizedRoomFromSnapshot(resizeSnapshot, resizeLastRect);
+        const isRoomSnap = resizeSnapshot.kind === 'room';
+        mutateMap(
+          (draft) => {
+            if (isRoomSnap) {
+              draft.walls = [...finalRes.foreignWalls, ...finalRes.roomWalls];
+              draft.furniture = finalRes.furniture;
+            } else if (resizeSnapshot.furnitureId) {
+              draft.furniture = finalRes.furniture;
+            }
+            if (finalRes.floor && resizeSnapshot.floorIndex >= 1 && draft.floors[resizeSnapshot.floorIndex]) {
+              draft.floors[resizeSnapshot.floorIndex] = finalRes.floor;
+            }
+            if (finalRes.zone && resizeSnapshot.zoneId) {
+              const zi = draft.zones.findIndex((z) => z.id === resizeSnapshot.zoneId);
+              if (zi >= 0) draft.zones[zi] = finalRes.zone;
+            }
+          },
+          { recordUndo: !movedItem, broadcast: 'none' },
+        );
         let openedCount = 0;
         let fallbackFloorIdx = -1;
         if (resizeSnapshot.kind === 'room' && builderCfgRef.current.roomAutoMerge) {
@@ -4125,6 +5274,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 v1: bandV.v1,
                 v2: bandV.v2,
                 color: cfg.plasterColor,
+                ...(cfg.plasterFinish === 'brick' ? { finish: 'brick' as const } : {}),
               });
             }
             changed = JSON.stringify(target.plasters ?? []) !== prevJson;
@@ -4147,6 +5297,17 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       if (pv.kind === 'wall' && Math.hypot(pv.x2 - pv.x1, pv.y2 - pv.y1) >= 24) {
         const wp = WALL_PRESETS.find((p) => p.material === pv.material) ?? WALL_PRESETS[0];
         const cfg = builderCfgRef.current;
+        if (
+          cfg.buildLevel >= 1 &&
+          !isUpperLevelWallSupported(mapRef.current, pv.x1, pv.y1, pv.x2, pv.y2, cfg.buildLevel)
+        ) {
+          pushToast(
+            locale === 'fa'
+              ? '⛔ در طبقات بالا فقط روی دیوارهای زیرین یا کف/سقف می‌توان دیوار کشید!'
+              : '⛔ Upper-story walls must rest on lower walls/pillars or an existing floor slab!',
+          );
+          return;
+        }
         const isWin = pv.material === 'glass' && cfg.wallFramedWindow;
         mutateMap((draft) => {
           draft.walls.push({
@@ -4159,7 +5320,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             material: wp.material,
             ...(cfg.wallColor ? { color: cfg.wallColor } : {}),
             heightM: cfg.wallHeightM,
-            ...(cfg.buildLevel === 1 ? { level: 1 as const } : {}),
+            ...(cfg.buildLevel === 1 || cfg.buildLevel === 2 ? { level: cfg.buildLevel } : {}),
+            ...(cfg.floorElevM > 0.005 ? { baseElevM: Number(cfg.floorElevM.toFixed(2)) } : {}),
             occlusionHz: wp.occlusionHz,
             attenuation: wp.attenuation,
           });
@@ -4171,12 +5333,191 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       return;
     }
 
+    if (mode === 'build_wall_window') {
+      builderPreviewRef.current = { kind: 'none' };
+      setRoomActionHint(null);
+      const wallId = d.plasterWallId;
+      const s1 = d.winSpanS1;
+      const s2 = d.winSpanS2;
+      const sillM = d.winDragSillM;
+      const winH = d.winDragHeightM;
+      d.plasterWallId = undefined;
+      d.plasterSide = undefined;
+      d.plasterStartU = undefined;
+      d.plasterStartV = undefined;
+      d.plasterEffLenPx = undefined;
+      d.winSpanS1 = undefined;
+      d.winSpanS2 = undefined;
+      d.winDragSillM = undefined;
+      d.winDragHeightM = undefined;
+      if (wallId && typeof s1 === 'number' && typeof s2 === 'number') {
+        const cfg = builderCfgRef.current;
+        const ppm = getMapPxPerMeter(mapRef.current);
+        let createdWin: WallSegment | null = null;
+        mutateMap((draft) => {
+          const res = insertFreeWallWindow(draft.walls, wallId, s1, s2, {
+            winSillM: sillM ?? cfg.windowSillM,
+            winHeightM: winH ?? cfg.windowHeightM,
+            winFrameColor: cfg.windowFrameColor || '#F3EFE7',
+            minWidthPx: Math.max(14, Math.round(0.35 * ppm)),
+          });
+          if (res.ok && res.windowWall) {
+            draft.walls = res.walls;
+            createdWin = res.windowWall;
+          }
+        });
+        if (createdWin) {
+          const cw = createdWin as WallSegment;
+          setSelectedTarget({ kind: 'wall', id: cw.id });
+          const wM = (Math.hypot(cw.x2 - cw.x1, cw.y2 - cw.y1) / ppm).toFixed(2);
+          const hM = (cw.winHeightM ?? cfg.windowHeightM).toFixed(2);
+          pushToast(
+            locale === 'fa'
+              ? `🪟 پنجره روی دیوار ساخته شد (${wM} × ${hM}m)`
+              : `🪟 Wall window installed (${wM} × ${hM}m)`,
+          );
+        }
+      }
+      return;
+    }
+
+    if (mode === 'build_board') {
+      const pv = builderPreviewRef.current;
+      builderPreviewRef.current = { kind: 'none' };
+      setRoomActionHint(null);
+      d.plasterWallId = undefined;
+      d.plasterSide = undefined;
+      d.plasterStartU = undefined;
+      d.plasterStartV = undefined;
+      d.plasterEffLenPx = undefined;
+      const cfg = builderCfgRef.current;
+      const ppm = getMapPxPerMeter(mapRef.current);
+      if (pv.kind === 'furniture' && pv.item.kind === 'free_whiteboard') {
+        const placed: FurnitureItem = {
+          ...pv.item,
+          id: makeId('item'),
+          w: Math.max(14, pv.item.w),
+          h: 6,
+          heightM: pv.item.heightM ?? cfg.boardHeightM,
+          mountY: pv.item.mountY ?? cfg.boardMountY,
+        };
+        mutateMap((draft) => {
+          draft.furniture.push(placed);
+        });
+        setSelectedTarget({ kind: 'furniture', id: placed.id });
+        pushToast(
+          locale === 'fa'
+            ? `⬜ وایت‌برد اضافه شد (${(placed.w / ppm).toFixed(2)} × ${(placed.heightM ?? 1.2).toFixed(2)}m)`
+            : `⬜ Whiteboard added (${(placed.w / ppm).toFixed(2)} × ${(placed.heightM ?? 1.2).toFixed(2)}m)`,
+        );
+      }
+      return;
+    }
+
+    if (mode === 'build_dais') {
+      const pv = builderPreviewRef.current;
+      builderPreviewRef.current = { kind: 'none' };
+      setRoomActionHint(null);
+      const cfg = builderCfgRef.current;
+      const kind =
+        cfg.furnitureKind === 'brick_balcony'
+          ? 'brick_balcony'
+          : cfg.furnitureKind === 'roof_slab'
+            ? 'roof_slab'
+            : cfg.furnitureKind === 'free_stage'
+              ? 'free_stage'
+              : 'stone_dais';
+      const preset =
+        FURNITURE_CATALOG.find((p) => p.kind === kind) ?? FURNITURE_CATALOG[0];
+      const stageH =
+        kind === 'brick_balcony'
+          ? Number(Math.max(0.35, Math.min(2.2, cfg.balconyHeightM)).toFixed(2))
+          : Number(
+              Math.max(
+                0.08,
+                Math.min(2.0, kind === 'free_stage' ? cfg.stageHeightM : cfg.daisHeightM),
+              ).toFixed(2),
+            );
+      const minSide = kind === 'roof_slab' ? 56 : kind === 'brick_balcony' ? 40 : 28;
+      const useDragged =
+        pv.kind === 'furniture' &&
+        pv.item.kind === kind &&
+        wasMoved &&
+        (pv.item.w >= minSide + 8 || pv.item.h >= minSide + 8);
+      const placed: FurnitureItem = useDragged
+        ? {
+            ...pv.item,
+            id: makeId('item'),
+            w: Math.max(minSide, pv.item.w),
+            h: Math.max(minSide, pv.item.h),
+            ...(kind === 'roof_slab' ? {} : { heightM: stageH }),
+          }
+        : {
+            id: makeId('item'),
+            kind,
+            x: Math.round(dragRef.current.worldStartX - preset.w / 2),
+            y: Math.round(dragRef.current.worldStartY - preset.h / 2),
+            w: preset.w,
+            h: preset.h,
+            rotation: kind === 'roof_slab' ? 0 : cfg.rotationRad,
+            color: cfg.color || preset.defaultColor,
+            accent:
+              kind === 'brick_balcony'
+                ? cfg.balconyFloorColor || preset.defaultAccent
+                : preset.defaultAccent,
+            ...(kind === 'roof_slab' ? {} : { heightM: stageH }),
+            solid: false,
+            ...(cfg.buildLevel === 1 || cfg.buildLevel === 2 ? { level: cfg.buildLevel } : {}),
+          };
+      if (cfg.buildLevel >= 1 && !isUpperLevelItemSupported(mapRef.current, placed, cfg.buildLevel)) {
+        pushToast(
+          locale === 'fa'
+            ? kind === 'roof_slab'
+              ? '⛔ سقف در طبقات بالا باید روی دیوارها یا ستون‌های طبقه زیرین قرار بگیرد!'
+              : '⛔ در طبقات بالا سن فقط روی کف یا سقف موجود قابل نصب است!'
+            : '⛔ Must rest on lower walls or an existing floor slab!',
+        );
+        return;
+      }
+      mutateMap((draft) => {
+        draft.furniture.unshift(placed);
+      });
+      setSelectedTarget({ kind: 'furniture', id: placed.id });
+      const ppm = getMapPxPerMeter(mapRef.current);
+      const stCount = Math.max(1, Math.round(stageH / 0.15));
+      pushToast(
+        kind === 'brick_balcony'
+          ? locale === 'fa'
+            ? `🧱 بالکن آجری اضافه شد (${(placed.w / ppm).toFixed(1)} × ${(placed.h / ppm).toFixed(1)}m · برای تغییر ابعاد ۴ گوشه را بکشید)`
+            : `🧱 Brick balcony added (${(placed.w / ppm).toFixed(1)} × ${(placed.h / ppm).toFixed(1)}m · drag 4 corners to resize)`
+          : kind === 'roof_slab'
+            ? locale === 'fa'
+              ? `🏠 سقف کلاس اضافه شد (${(placed.w / ppm).toFixed(1)} × ${(placed.h / ppm).toFixed(1)}m · از طبقه بالا می‌توانید رویش کف بکشید)`
+              : `🏠 Roof slab added (${(placed.w / ppm).toFixed(1)} × ${(placed.h / ppm).toFixed(1)}m)`
+            : locale === 'fa'
+              ? `${kind === 'free_stage' ? '🎭 سن آزاد' : '🪨 نیم‌سن سنگی'} اضافه شد (${(placed.w / ppm).toFixed(1)} × ${(placed.h / ppm).toFixed(1)}m · +${Math.round(stageH * 100)}cm · ${stCount} پله)`
+              : `${kind === 'free_stage' ? '🎭 Free stage' : '🪨 Stone dais'} added (${(placed.w / ppm).toFixed(1)} × ${(placed.h / ppm).toFixed(1)}m · +${Math.round(stageH * 100)}cm)`,
+      );
+      return;
+    }
+
     if (mode === 'build_rect') {
       const pv = builderPreviewRef.current;
       builderPreviewRef.current = { kind: 'none' };
       setRoomActionHint(null);
       if (pv.kind === 'room' && pv.w >= 96 && pv.h >= 96) {
         const cfg = builderCfgRef.current;
+        if (
+          cfg.buildLevel >= 1 &&
+          !isUpperLevelRoomSupported(mapRef.current, pv.x, pv.y, pv.w, pv.h, cfg.buildLevel)
+        ) {
+          pushToast(
+            locale === 'fa'
+              ? '⛔ در طبقات بالا اتاق فقط روی دیوارهای زیرین یا کف/سقف موجود قابل ساخت است!'
+              : '⛔ Upper-story rooms must align with lower walls or rest on an existing slab!',
+          );
+          return;
+        }
         const built = buildRoomElements({
           x: pv.x,
           y: pv.y,
@@ -4192,6 +5533,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           withPrivateZone: cfg.roomWithPrivateZone,
           roomName: cfg.roomName,
           level: cfg.buildLevel,
+          ...(cfg.floorElevM > 0.005 ? { elevM: cfg.floorElevM } : {}),
         });
         let openedCount = 0;
         let newFloorIdx = -1;
@@ -4232,10 +5574,41 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         }
         return;
       }
-      if (pv.kind === 'rect' && pv.w >= 40 && pv.h >= 40) {
+      if (pv.kind === 'rect' && pv.w >= 24 && pv.h >= 24) {
         const cfg = builderCfgRef.current;
         if (pv.mode === 'floor') {
+          if (
+            cfg.buildLevel >= 1 &&
+            !isUpperLevelFloorSupported(mapRef.current, pv.x, pv.y, pv.w, pv.h, cfg.buildLevel)
+          ) {
+            pushToast(
+              locale === 'fa'
+                ? '⛔ در طبقات بالا کف/سقف باید روی دیوارها یا ستون‌های طبقه زیرین قرار بگیرد (نه روی هوا)!'
+                : '⛔ Upper-story floors/slabs must rest on lower walls, pillars, or adjacent slabs!',
+            );
+            return;
+          }
           const fp = FLOOR_PRESETS[cfg.floorPresetIdx] ?? FLOOR_PRESETS[0];
+          const rawElev =
+            fp.surface === 'water'
+              ? 0
+              : cfg.buildLevel >= 1
+                ? (getStairTopElevOffsetForStory(mapRef.current, cfg.buildLevel) ??
+                  (cfg.floorElevM > 0.005 ? cfg.floorElevM : 0))
+                : cfg.floorElevM > 0.005
+                  ? cfg.floorElevM
+                  : !isOutdoorGroundSurface(fp.surface)
+                    ? getFloorSlabBaseElevation(
+                        mapRef.current,
+                        pv.x + pv.w / 2,
+                        pv.y + pv.h / 2,
+                        0,
+                        0,
+                      )
+                    : 0;
+          const flElev =
+            rawElev > 0.005 ? Number(Math.max(0, Math.min(2.0, rawElev)).toFixed(2)) : 0;
+          let createdFloorIdx = -1;
           mutateMap((draft) => {
             draft.floors.push({
               id: makeId('fl'),
@@ -4246,10 +5619,26 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
               surface: fp.surface,
               color: fp.color,
               accentColor: fp.accentColor,
-              ...(cfg.buildLevel === 1 ? { level: 1 as const } : {}),
+              ...(cfg.buildLevel === 1 || cfg.buildLevel === 2 ? { level: cfg.buildLevel } : {}),
+              ...(flElev > 0.005 ? { elevM: flElev } : {}),
             });
+            createdFloorIdx = draft.floors.length - 1;
           });
+          if (createdFloorIdx >= 1) {
+            setSelectedTarget({ kind: 'floor', index: createdFloorIdx });
+          }
         } else {
+          if (
+            cfg.buildLevel >= 1 &&
+            !isUpperLevelZoneSupported(mapRef.current, pv.x, pv.y, pv.w, pv.h, cfg.buildLevel)
+          ) {
+            pushToast(
+              locale === 'fa'
+                ? '⛔ در طبقات بالا ناحیه/صحنه فقط روی کف یا سقف موجود قابل ساخت است!'
+                : '⛔ Upper-story zones must sit on an existing floor or roof slab!',
+            );
+            return;
+          }
           const zKind = pv.mode === 'stage' ? 'stage' : 'private';
           const styles = ZONE_STYLE_PRESETS[zKind];
           const st = styles[cfg.zoneStyleIdx % styles.length] ?? styles[0];
@@ -4291,7 +5680,123 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     }
 
     if (mode === 'build_move') {
-      if (movedItem) broadcastMapPatch(mapRef.current, true);
+      world3dRef.current?.clearLiveDragOffset();
+      if (
+        movePending &&
+        moveTarget &&
+        moveFinalX !== undefined &&
+        moveFinalY !== undefined &&
+        (moveFinalX !== moveOrigX || moveFinalY !== moveOrigY)
+      ) {
+        // Prevent dropping upper-story elements into mid-air!
+        const cur = mapRef.current;
+        let blockedUpperDrop = false;
+        if (moveTarget.kind === 'furniture') {
+          const f = cur.furniture.find((it) => it.id === moveTarget.id);
+          const flvl: 0 | 1 | 2 = f?.level === 2 ? 2 : f?.level === 1 ? 1 : 0;
+          if (f && flvl >= 1 && !isUpperLevelItemSupported(cur, { ...f, x: moveFinalX, y: moveFinalY }, flvl)) {
+            blockedUpperDrop = true;
+          }
+        } else if (moveTarget.kind === 'seat') {
+          const s = cur.seats.find((it) => it.id === moveTarget.id);
+          const slvl: 0 | 1 | 2 = s?.level === 2 ? 2 : s?.level === 1 ? 1 : 0;
+          if (s && slvl >= 1 && !isUpperLevelPointSupported(cur, moveFinalX, moveFinalY, slvl)) {
+            blockedUpperDrop = true;
+          }
+        } else if (
+          moveTarget.kind === 'wall' &&
+          moveOrigX2 !== undefined &&
+          moveOrigY2 !== undefined
+        ) {
+          const wl = cur.walls.find((it) => it.id === moveTarget.id);
+          const wlvl: 0 | 1 | 2 = wl?.level === 2 ? 2 : wl?.level === 1 ? 1 : 0;
+          if (wl && wlvl >= 1) {
+            const shiftX = moveFinalX - moveOrigX;
+            const shiftY = moveFinalY - moveOrigY;
+            if (
+              !isUpperLevelWallSupported(
+                cur,
+                moveFinalX,
+                moveFinalY,
+                Math.round(moveOrigX2 + shiftX),
+                Math.round(moveOrigY2 + shiftY),
+                wlvl,
+              )
+            ) {
+              blockedUpperDrop = true;
+            }
+          }
+        } else if (moveTarget.kind === 'floor' && moveTarget.index >= 1) {
+          const fl = cur.floors[moveTarget.index];
+          const flvl: 0 | 1 | 2 = fl?.level === 2 ? 2 : fl?.level === 1 ? 1 : 0;
+          if (fl && flvl >= 1) {
+            // Check against map WITHOUT this moving slab so it can't support itself in mid-air
+            const withoutSelf: typeof cur = {
+              ...cur,
+              floors: cur.floors.filter((_, idx) => idx !== moveTarget.index),
+            };
+            if (!isUpperLevelFloorSupported(withoutSelf, moveFinalX, moveFinalY, fl.w, fl.h, flvl)) {
+              blockedUpperDrop = true;
+            }
+          }
+        }
+        if (blockedUpperDrop) {
+          pushToast(
+            locale === 'fa'
+              ? '⛔ در طبقات بالا نمی‌توانید این مورد را روی هوا رها کنید!'
+              : '⛔ Cannot drop upper-story elements into mid-air!',
+          );
+          return;
+        }
+        mutateMap(
+          (draft) => {
+            if (moveTarget.kind === 'furniture') {
+              const f = draft.furniture.find((it) => it.id === moveTarget.id);
+              if (f) {
+                f.x = moveFinalX;
+                f.y = moveFinalY;
+              }
+            } else if (moveTarget.kind === 'seat') {
+              const s = draft.seats.find((it) => it.id === moveTarget.id);
+              if (s) {
+                s.x = moveFinalX;
+                s.y = moveFinalY;
+              }
+            } else if (
+              moveTarget.kind === 'wall' &&
+              moveOrigX2 !== undefined &&
+              moveOrigY2 !== undefined
+            ) {
+              const wl = draft.walls.find((it) => it.id === moveTarget.id);
+              if (wl) {
+                const shiftX = moveFinalX - moveOrigX;
+                const shiftY = moveFinalY - moveOrigY;
+                wl.x1 = moveFinalX;
+                wl.y1 = moveFinalY;
+                wl.x2 = Math.round(moveOrigX2 + shiftX);
+                wl.y2 = Math.round(moveOrigY2 + shiftY);
+              }
+            } else if (moveTarget.kind === 'zone') {
+              const z = draft.zones.find((it) => it.id === moveTarget.id);
+              if (z) {
+                const shiftX = moveFinalX - z.x;
+                const shiftY = moveFinalY - z.y;
+                z.x = moveFinalX;
+                z.y = moveFinalY;
+                if (z.labelPos) {
+                  z.labelPos = { x: z.labelPos.x + shiftX, y: z.labelPos.y + shiftY };
+                }
+              }
+            } else if (moveTarget.kind === 'floor' && draft.floors[moveTarget.index]) {
+              draft.floors[moveTarget.index].x = moveFinalX;
+              draft.floors[moveTarget.index].y = moveFinalY;
+            }
+          },
+          { recordUndo: true, broadcast: 'immediate' },
+        );
+      } else if (movedItem) {
+        broadcastMapPatch(mapRef.current, true);
+      }
       return;
     }
 
@@ -4302,7 +5807,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     let w: { x: number; y: number };
     if (is3DRef.current && world3dRef.current) {
       const rect = e.currentTarget.getBoundingClientRect();
-      const walkPlaneY = selfElevRef.current >= 1.85 ? LEVEL_HEIGHT_M : 0;
+      const walkPlaneY = getStoryBaseY(
+        mapRef.current,
+        elevationToStoryLevel(selfElevRef.current, mapRef.current),
+      );
       const hit = world3dRef.current.screenToWorldPx(e.clientX, e.clientY, rect, walkPlaneY);
       if (!hit) return;
       const b = mapRef.current.outerBounds;
@@ -4429,11 +5937,16 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           }
         }}
         onPointerCancel={() => {
+          world3dRef.current?.clearLiveDragOffset();
           dragRef.current.active = false;
           dragRef.current.pointerId = -1;
+          dragRef.current.movePending = false;
+          dragRef.current.moveLastSnapX = undefined;
+          dragRef.current.moveLastSnapY = undefined;
           dragRef.current.resizeCorner = undefined;
           dragRef.current.resizeSnapshot = undefined;
           dragRef.current.resizeLastRect = undefined;
+          dragRef.current.resizeLastCommitMs = undefined;
           activeResizeCornerRef.current = null;
           hoveredCornerRef.current = null;
           resizeOpenHighlightsRef.current = [];
@@ -4517,8 +6030,57 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           selectedTarget?.kind === 'wall'
             ? map.walls.find((w) => w.id === selectedTarget.id)
             : undefined;
+        const selFurn =
+          selectedTarget?.kind === 'furniture'
+            ? map.furniture.find((f) => f.id === selectedTarget.id)
+            : undefined;
         const selRoomInfo = resolveResizableBounds(map, selectedTarget);
         const ppm = getMapPxPerMeter(map);
+        const selectedBoardInfo =
+          selFurn && selFurn.kind === 'free_whiteboard'
+            ? {
+                widthM: Number((selFurn.w / ppm).toFixed(2)),
+                heightM: Number((selFurn.heightM ?? 1.2).toFixed(2)),
+                mountY: Number((selFurn.mountY ?? 0.95).toFixed(2)),
+              }
+            : null;
+        const selectedWindowInfo = (() => {
+          if (!selWall || !selWall.id.startsWith('win_')) return null;
+          const dx = selWall.x2 - selWall.x1;
+          const dy = selWall.y2 - selWall.y1;
+          const curLen = Math.hypot(dx, dy);
+          if (curLen < 4) return null;
+          const ux = dx / curLen;
+          const uy = dy / curLen;
+          const lvl = selWall.level ?? 0;
+          let extra = 0;
+          for (const ow of map.walls) {
+            if (ow.id === selWall.id || (ow.level ?? 0) !== lvl || !isWallWindowTarget(ow)) continue;
+            const odx = ow.x2 - ow.x1;
+            const ody = ow.y2 - ow.y1;
+            const oLen = Math.hypot(odx, ody);
+            if (oLen < 8) continue;
+            if (Math.abs((odx * ux + ody * uy) / oLen) < 0.992) continue;
+            const touchesStart =
+              Math.hypot(ow.x2 - selWall.x1, ow.y2 - selWall.y1) <= 3 ||
+              Math.hypot(ow.x1 - selWall.x1, ow.y1 - selWall.y1) <= 3;
+            const touchesEnd =
+              Math.hypot(ow.x1 - selWall.x2, ow.y1 - selWall.y2) <= 3 ||
+              Math.hypot(ow.x2 - selWall.x2, ow.y2 - selWall.y2) <= 3;
+            if (touchesStart || touchesEnd) extra += Math.max(0, oLen - 6);
+          }
+          const wh = selWall.heightM ?? 2.92;
+          const sillM = selWall.winSillM ?? Math.min(0.86, wh * 0.3);
+          const heightM = selWall.winHeightM ?? Math.max(0.55, wh - sillM - 0.44);
+          return {
+            widthM: Number((curLen / ppm).toFixed(2)),
+            maxWidthM: Number(((curLen + extra) / ppm).toFixed(2)),
+            heightM: Number(heightM.toFixed(2)),
+            sillM: Number(sillM.toFixed(2)),
+            wallHeightM: Number(wh.toFixed(2)),
+            frameColor: selWall.winFrameColor ?? '#47433E',
+          };
+        })();
         const selectedRoomDims = selRoomInfo
           ? {
               wM: (selRoomInfo.rect.w / ppm).toFixed(1),
@@ -4526,6 +6088,81 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
               isFullRoom: selRoomInfo.kind === 'room',
             }
           : null;
+        const selFloorIdx =
+          selectedTarget?.kind === 'floor' && selectedTarget.index >= 1
+            ? selectedTarget.index
+            : selRoomInfo && selRoomInfo.floorIndex >= 1
+              ? selRoomInfo.floorIndex
+              : -1;
+        const selFloorObj = selFloorIdx >= 1 ? map.floors[selFloorIdx] : undefined;
+        const selectedFloorElevM =
+          selFloorObj && selFloorObj.surface !== 'water' ? (selFloorObj.elevM ?? 0) : null;
+        const selectedStepStairsInfo =
+          selFurn && selFurn.kind === 'step_stairs'
+            ? {
+                heightM: Number(
+                  (typeof selFurn.heightM === 'number' && Number.isFinite(selFurn.heightM)
+                    ? selFurn.heightM
+                    : 0.42
+                  ).toFixed(2),
+                ),
+                widthM: Number((selFurn.w / ppm).toFixed(2)),
+                depthM: Number((selFurn.h / ppm).toFixed(2)),
+              }
+            : null;
+        const selectedStageInfo =
+          selFurn && (selFurn.kind === 'free_stage' || selFurn.kind === 'stone_dais')
+            ? {
+                kind: selFurn.kind,
+                heightM: Number(getDaisHeightM(selFurn).toFixed(2)),
+                widthM: Number((selFurn.w / ppm).toFixed(2)),
+                depthM: Number((selFurn.h / ppm).toFixed(2)),
+              }
+            : null;
+        const selectedBalconyInfo =
+          selFurn && selFurn.kind === 'brick_balcony'
+            ? {
+                heightM: Number(getBalconyParapetHeightM(selFurn).toFixed(2)),
+                widthM: Number((selFurn.w / ppm).toFixed(2)),
+                depthM: Number((selFurn.h / ppm).toFixed(2)),
+                openSide: getBalconyOpenSide(selFurn.rotation),
+                color: selFurn.color || '#A84E3A',
+                floorColor: selFurn.accent || '#6E747A',
+              }
+            : null;
+        const selectedPillarInfo =
+          selFurn && selFurn.kind === 'pillar'
+            ? (() => {
+                const isLeg34 = Math.abs(selFurn.w - 34) <= 1 && Math.abs(selFurn.h - 34) <= 1;
+                const effW = isLeg34 ? 20 : selFurn.w;
+                const effH = isLeg34 ? 20 : selFurn.h;
+                const isLegCol = !selFurn.color || selFurn.color.toUpperCase() === '#EAE4D8';
+                return {
+                  heightM: Number(getPillarHeightM(selFurn).toFixed(2)),
+                  widthM: Number(Math.max(0.2, (effW / ppm) * 0.78).toFixed(2)),
+                  depthM: Number(Math.max(0.2, (effH / ppm) * 0.78).toFixed(2)),
+                  color: isLegCol ? DEFAULT_PILLAR_BRICK_COLOR : selFurn.color!,
+                };
+              })()
+            : null;
+        const schoolWallHeightM = getDominantWallHeightM(
+          map.walls,
+          selFurn?.level === 2 ? 2 : selFurn?.level === 1 ? 1 : builderCfg.buildLevel,
+          builderCfg.wallHeightM,
+        );
+        const buildingFloors = map.floors.filter(
+          (fl, idx) => idx >= 1 && !isOutdoorGroundSurface(fl.surface),
+        );
+        const buildingFloorCount = buildingFloors.length;
+        const maxFloorElevM = buildingFloors.reduce(
+          (mx, fl) => Math.max(mx, fl.elevM ?? 0),
+          0,
+        );
+        const maxWallElevM = map.walls.reduce(
+          (mx, wl) => Math.max(mx, wl.baseElevM ?? 0),
+          0,
+        );
+        const buildingCurrentElevM = Math.max(maxFloorElevM, maxWallElevM);
         return (
           <WorldBuilderPanel
             t={t}
@@ -4552,7 +6189,32 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                   ? 1.55
                   : 2.92)
             }
+            selectedWallBaseElevM={selWall ? getWallBaseElevation(map, selWall) : 0}
             selectedWallPlasterCount={selWall?.plasters?.length ?? 0}
+            selectedStairElevM={
+              selFurn && (selFurn.kind === 'stairs' || selFurn.kind === 'platform')
+                ? (selFurn.baseElevM ?? 0)
+                : null
+            }
+            selectedStairRunPx={selFurn && selFurn.kind === 'stairs' ? selFurn.h : null}
+            selectedFloorElevM={selectedFloorElevM}
+            selectedFloorStairMatchM={
+              selFloorObj && (selFloorObj.level === 1 || selFloorObj.level === 2)
+                ? getStairTopElevOffsetForStory(map, selFloorObj.level)
+                : null
+            }
+            selectedFloorSurface={selFloorObj?.surface ?? null}
+            selectedFloorColor={selFloorObj?.color ?? null}
+            selectedStepStairsInfo={selectedStepStairsInfo}
+            selectedStageInfo={selectedStageInfo}
+            selectedPillarInfo={selectedPillarInfo}
+            selectedBalconyInfo={selectedBalconyInfo}
+            schoolWallHeightM={schoolWallHeightM}
+            buildingFloorCount={buildingFloorCount}
+            buildingCurrentElevM={buildingCurrentElevM}
+            selectedFurnitureKind={selFurn?.kind ?? null}
+            selectedBoardInfo={selectedBoardInfo}
+            selectedWindowInfo={selectedWindowInfo}
             canUndo={undoCount > 0}
             canRedo={redoCount > 0}
             savedWorlds={savedWorlds}
@@ -4578,6 +6240,316 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             }}
             onDuplicateSelected={handleDuplicateSelected}
             onResizeSelected={handleResizeSelected}
+            onAdjustSelectedStairElev={(deltaM) => {
+              if (selectedTarget?.kind !== 'furniture') return;
+              const targetId = selectedTarget.id;
+              mutateMap((draft) => {
+                const it = draft.furniture.find((f) => f.id === targetId);
+                if (!it || (it.kind !== 'stairs' && it.kind !== 'platform')) return;
+                const next = Math.max(0, Math.min(6, Number(((it.baseElevM ?? 0) + deltaM).toFixed(2))));
+                it.baseElevM = next > 0.001 ? next : undefined;
+              });
+            }}
+            onSetSelectedStairRunPx={(runPx) => {
+              if (selectedTarget?.kind !== 'furniture') return;
+              const targetId = selectedTarget.id;
+              const clamped = Math.max(44, Math.min(120, Math.round(runPx)));
+              mutateMap((draft) => {
+                const it = draft.furniture.find((f) => f.id === targetId);
+                if (!it || it.kind !== 'stairs') return;
+                const cy = it.y + it.h / 2;
+                it.h = clamped;
+                it.y = Math.round(cy - clamped / 2);
+              });
+            }}
+            onChangeSelectedFloorElev={(elevM) => {
+              if (selFloorIdx < 1) return;
+              const clamped = Number(Math.max(0, Math.min(2.0, elevM)).toFixed(2));
+              mutateMap((draft) => {
+                const fl = draft.floors[selFloorIdx];
+                if (!fl || fl.surface === 'water') return;
+                if (clamped > 0.005) {
+                  fl.elevM = clamped;
+                } else {
+                  delete fl.elevM;
+                }
+              });
+              if (clamped >= 0.15) {
+                setBuilderCfg((prev) => ({ ...prev, stepStairsHeightM: clamped }));
+              }
+            }}
+            onChangeSelectedFloorPreset={(presetIdx) => {
+              if (selFloorIdx < 1) return;
+              const fp = FLOOR_PRESETS[presetIdx];
+              if (!fp) return;
+              mutateMap((draft) => {
+                const fl = draft.floors[selFloorIdx];
+                if (!fl) return;
+                fl.surface = fp.surface;
+                fl.color = fp.color;
+                fl.accentColor = fp.accentColor;
+                if (fp.surface === 'water') {
+                  delete fl.elevM;
+                }
+              });
+            }}
+            onUpdateSelectedStepStairs={(patch) => {
+              if (selectedTarget?.kind !== 'furniture') return;
+              const targetId = selectedTarget.id;
+              mutateMap((draft) => {
+                const it = draft.furniture.find((f) => f.id === targetId);
+                if (!it || it.kind !== 'step_stairs') return;
+                if (typeof patch.heightM === 'number' && Number.isFinite(patch.heightM)) {
+                  it.heightM = Number(Math.max(0.12, Math.min(2.0, patch.heightM)).toFixed(2));
+                }
+                if (typeof patch.widthM === 'number' && Number.isFinite(patch.widthM)) {
+                  const curCx = it.x + it.w / 2;
+                  const nextW = Math.max(24, Math.min(2400, Math.round(patch.widthM * ppm)));
+                  it.w = nextW;
+                  it.x = Math.round(curCx - nextW / 2);
+                }
+                if (typeof patch.depthM === 'number' && Number.isFinite(patch.depthM)) {
+                  const curCy = it.y + it.h / 2;
+                  const nextH = Math.max(20, Math.min(800, Math.round(patch.depthM * ppm)));
+                  it.h = nextH;
+                  it.y = Math.round(curCy - nextH / 2);
+                }
+              });
+            }}
+            onUpdateSelectedStage={(patch) => {
+              if (selectedTarget?.kind !== 'furniture') return;
+              const targetId = selectedTarget.id;
+              mutateMap((draft) => {
+                const it = draft.furniture.find((f) => f.id === targetId);
+                if (!it || !isDaisOrStageKind(it.kind)) return;
+                if (typeof patch.heightM === 'number' && Number.isFinite(patch.heightM)) {
+                  it.heightM = Number(Math.max(0.08, Math.min(2.0, patch.heightM)).toFixed(2));
+                }
+                if (typeof patch.widthM === 'number' && Number.isFinite(patch.widthM)) {
+                  const curCx = it.x + it.w / 2;
+                  const nextW = Math.max(28, Math.min(2400, Math.round(patch.widthM * ppm)));
+                  it.w = nextW;
+                  it.x = Math.round(curCx - nextW / 2);
+                }
+                if (typeof patch.depthM === 'number' && Number.isFinite(patch.depthM)) {
+                  const curCy = it.y + it.h / 2;
+                  const nextH = Math.max(28, Math.min(2400, Math.round(patch.depthM * ppm)));
+                  it.h = nextH;
+                  it.y = Math.round(curCy - nextH / 2);
+                }
+              });
+              if (typeof patch.heightM === 'number' && Number.isFinite(patch.heightM) && patch.heightM >= 0.15) {
+                setBuilderCfg((prev) => ({
+                  ...prev,
+                  stepStairsHeightM: Number(patch.heightM!.toFixed(2)),
+                }));
+              }
+            }}
+            onUpdateSelectedBalcony={(patch) => {
+              if (selectedTarget?.kind !== 'furniture') return;
+              const targetId = selectedTarget.id;
+              mutateMap((draft) => {
+                const it = draft.furniture.find((f) => f.id === targetId);
+                if (!it || it.kind !== 'brick_balcony') return;
+                if (typeof patch.heightM === 'number' && Number.isFinite(patch.heightM)) {
+                  it.heightM = Number(Math.max(0.35, Math.min(2.2, patch.heightM)).toFixed(2));
+                }
+                if (typeof patch.widthM === 'number' && Number.isFinite(patch.widthM)) {
+                  const curCx = it.x + it.w / 2;
+                  const nextW = Math.max(40, Math.min(2400, Math.round(patch.widthM * ppm)));
+                  it.w = nextW;
+                  it.x = Math.round(curCx - nextW / 2);
+                }
+                if (typeof patch.depthM === 'number' && Number.isFinite(patch.depthM)) {
+                  const curCy = it.y + it.h / 2;
+                  const nextH = Math.max(40, Math.min(2400, Math.round(patch.depthM * ppm)));
+                  it.h = nextH;
+                  it.y = Math.round(curCy - nextH / 2);
+                }
+                if (patch.openSide) {
+                  it.rotation =
+                    patch.openSide === 'east'
+                      ? Math.PI / 2
+                      : patch.openSide === 'south'
+                        ? Math.PI
+                        : patch.openSide === 'west'
+                          ? (3 * Math.PI) / 2
+                          : 0;
+                }
+                if (typeof patch.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(patch.color)) {
+                  it.color = patch.color;
+                }
+                if (typeof patch.floorColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(patch.floorColor)) {
+                  it.accent = patch.floorColor;
+                }
+              });
+              if (typeof patch.heightM === 'number' && Number.isFinite(patch.heightM)) {
+                setBuilderCfg((prev) => ({
+                  ...prev,
+                  balconyHeightM: Number(Math.max(0.35, Math.min(2.2, patch.heightM!)).toFixed(2)),
+                }));
+              }
+              if (typeof patch.floorColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(patch.floorColor)) {
+                setBuilderCfg((prev) => ({ ...prev, balconyFloorColor: patch.floorColor! }));
+              }
+            }}
+            onUpdateSelectedPillar={(patch) => {
+              if (selectedTarget?.kind !== 'furniture') return;
+              const targetId = selectedTarget.id;
+              mutateMap((draft) => {
+                const it = draft.furniture.find((f) => f.id === targetId);
+                if (!it || it.kind !== 'pillar') return;
+                if (typeof patch.heightM === 'number' && Number.isFinite(patch.heightM)) {
+                  it.heightM = Number(Math.max(0.8, Math.min(6.5, patch.heightM)).toFixed(2));
+                }
+                if (typeof patch.widthM === 'number' && Number.isFinite(patch.widthM)) {
+                  const curCx = it.x + it.w / 2;
+                  const nextW = Math.max(12, Math.min(80, Math.round((patch.widthM / 0.78) * ppm)));
+                  it.w = nextW;
+                  it.x = Math.round(curCx - nextW / 2);
+                }
+                if (typeof patch.depthM === 'number' && Number.isFinite(patch.depthM)) {
+                  const curCy = it.y + it.h / 2;
+                  const nextH = Math.max(12, Math.min(80, Math.round((patch.depthM / 0.78) * ppm)));
+                  it.h = nextH;
+                  it.y = Math.round(curCy - nextH / 2);
+                }
+                if (typeof patch.color === 'string' && patch.color.trim()) {
+                  it.color = patch.color.trim();
+                }
+              });
+              if (typeof patch.heightM === 'number' && Number.isFinite(patch.heightM)) {
+                setBuilderCfg((prev) => ({
+                  ...prev,
+                  pillarHeightM: Number(Math.max(0.8, Math.min(6.5, patch.heightM!)).toFixed(2)),
+                }));
+              }
+            }}
+            onRaiseAllBuildingFloors={(elevM) => {
+              const clamped = Number(Math.max(0, Math.min(1.8, elevM)).toFixed(2));
+              let updatedFloors = 0;
+              let updatedWalls = 0;
+              mutateMap((draft) => {
+                const fRes = setSchoolBuildingElevation(draft.floors, clamped);
+                draft.floors = fRes.floors;
+                updatedFloors = fRes.count;
+                const wRes = setAllWallsBaseElevation(draft.walls, clamped);
+                draft.walls = wRes.walls;
+                updatedWalls = wRes.count;
+              });
+              setBuilderCfg((prev) => ({
+                ...prev,
+                floorElevM: clamped,
+                ...(clamped >= 0.15 ? { stepStairsHeightM: clamped } : {}),
+              }));
+              if (updatedFloors > 0 || updatedWalls > 0) {
+                const stCount = Math.max(1, Math.round(clamped / 0.15));
+                pushToast(
+                  clamped > 0.005
+                    ? locale === 'fa'
+                      ? `🏫 کل ساختمان (${updatedFloors} کف + ${updatedWalls} دیوار) هم‌سطح به +${Math.round(clamped * 100)}cm (${stCount} پله) بالا رفت!`
+                      : `🏫 Leveled ${updatedFloors} floor(s) & ${updatedWalls} wall(s) to +${Math.round(clamped * 100)}cm (${stCount} steps)!`
+                    : locale === 'fa'
+                      ? `کل کف‌ها و دیوارها به هم‌کف حیاط (0m) برگشت.`
+                      : `Reset all floors & walls to yard level (0m).`,
+                );
+              }
+            }}
+            onChangeSelectedWallBaseElev={(elevM) => {
+              if (selectedTarget?.kind !== 'wall') return;
+              const targetId = selectedTarget.id;
+              const clamped = Number(Math.max(0, Math.min(2.0, elevM)).toFixed(2));
+              mutateMap((draft) => {
+                const wl = draft.walls.find((w) => w.id === targetId);
+                if (!wl) return;
+                if (clamped > 0.005) {
+                  wl.baseElevM = clamped;
+                } else {
+                  delete wl.baseElevM;
+                }
+              });
+            }}
+            onRaiseAllWalls={(elevM) => {
+              const clamped = Number(Math.max(0, Math.min(2.0, elevM)).toFixed(2));
+              let updatedWalls = 0;
+              mutateMap((draft) => {
+                const wRes = setAllWallsBaseElevation(draft.walls, clamped);
+                draft.walls = wRes.walls;
+                updatedWalls = wRes.count;
+              });
+              setBuilderCfg((prev) => ({
+                ...prev,
+                floorElevM: clamped,
+                ...(clamped >= 0.15 ? { stepStairsHeightM: clamped } : {}),
+              }));
+              if (updatedWalls > 0) {
+                const stCount = Math.max(1, Math.round(clamped / 0.15));
+                pushToast(
+                  clamped > 0.005
+                    ? locale === 'fa'
+                      ? `🧱 پایهٔ همهٔ ${updatedWalls} دیوار هم‌سطح به +${Math.round(clamped * 100)}cm (${stCount} پله) بالا رفت!`
+                      : `🧱 Leveled all ${updatedWalls} walls to +${Math.round(clamped * 100)}cm (${stCount} steps)!`
+                    : locale === 'fa'
+                      ? `پایهٔ همهٔ دیوارها به هم‌کف (0m) برگشت.`
+                      : `Reset all wall bases to 0m.`,
+                );
+              }
+            }}
+            onUpdateSelectedBoard={(patch) => {
+              if (selectedTarget?.kind !== 'furniture') return;
+              const targetId = selectedTarget.id;
+              mutateMap((draft) => {
+                const it = draft.furniture.find((f) => f.id === targetId);
+                if (!it || it.kind !== 'free_whiteboard') return;
+                if (typeof patch.widthM === 'number' && Number.isFinite(patch.widthM)) {
+                  const curCx = it.x + it.w / 2;
+                  const nextW = Math.max(14, Math.min(2400, Number((patch.widthM * ppm).toFixed(1))));
+                  it.w = nextW;
+                  it.x = Number((curCx - nextW / 2).toFixed(1));
+                }
+                if (typeof patch.heightM === 'number' && Number.isFinite(patch.heightM)) {
+                  it.heightM = Number(Math.max(0.3, Math.min(4.0, patch.heightM)).toFixed(2));
+                }
+                if (typeof patch.mountY === 'number' && Number.isFinite(patch.mountY)) {
+                  it.mountY = Number(Math.max(0.1, Math.min(4.2, patch.mountY)).toFixed(2));
+                }
+              });
+            }}
+            onUpdateSelectedWindow={(patch) => {
+              if (selectedTarget?.kind !== 'wall') return;
+              const targetId = selectedTarget.id;
+              mutateMap((draft) => {
+                if (typeof patch.widthM === 'number' && Number.isFinite(patch.widthM)) {
+                  draft.walls = resizeWindowWallWidth(
+                    draft.walls,
+                    targetId,
+                    patch.widthM * ppm,
+                    Math.max(14, Math.round(0.35 * ppm)),
+                  );
+                }
+                const wl = draft.walls.find((x) => x.id === targetId);
+                if (!wl || !wl.id.startsWith('win_')) return;
+                const wh = wl.heightM ?? 2.92;
+                let sill = wl.winSillM ?? Math.min(0.86, wh * 0.3);
+                let winH = wl.winHeightM ?? Math.max(0.55, wh - sill - 0.44);
+                if (typeof patch.sillM === 'number' && Number.isFinite(patch.sillM)) {
+                  sill = Number(Math.max(0.12, Math.min(wh - 0.42, patch.sillM)).toFixed(2));
+                  winH = Number(Math.max(0.3, Math.min(wh - sill - 0.1, winH)).toFixed(2));
+                  wl.winSillM = sill;
+                  wl.winHeightM = winH;
+                }
+                if (typeof patch.heightM === 'number' && Number.isFinite(patch.heightM)) {
+                  winH = Number(Math.max(0.3, Math.min(wh - sill - 0.1, patch.heightM)).toFixed(2));
+                  wl.winHeightM = winH;
+                }
+                if (
+                  typeof patch.frameColor === 'string' &&
+                  /^#[0-9a-fA-F]{6}$/.test(patch.frameColor)
+                ) {
+                  wl.winFrameColor = patch.frameColor;
+                }
+              });
+            }}
             onRecolorSelected={handleRecolorSelected}
             onChangeSelectedWallMaterial={handleChangeSelectedWallMaterial}
             onChangeSelectedWallHeight={handleChangeSelectedWallHeight}
@@ -4605,8 +6577,13 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         );
       })()}
 
-      {/* Subtle indicator pill when walking on the 2nd floor (+3.0m) */}
-      {!buildMode && onFloor2 && (
+      {/* Subtle indicator pill when walking on the 2nd floor (+3.0m) or Rooftop (+6.0m) */}
+      {!buildMode && onRooftop && (
+        <div className="pointer-events-none fixed top-16 left-1/2 z-20 -translate-x-1/2 rounded-full bg-sky-800/92 px-3.5 py-1 text-[11px] font-bold text-white shadow-lg backdrop-blur-sm">
+          {locale === 'fa' ? '🌤️ پشت‌بام (+۶ متر)' : '🌤️ Rooftop (+6.0m)'}
+        </div>
+      )}
+      {!buildMode && !onRooftop && onFloor2 && (
         <div className="pointer-events-none fixed top-16 left-1/2 z-20 -translate-x-1/2 rounded-full bg-[#1c1917]/88 px-3.5 py-1 text-[11px] font-bold text-[#fffcf7] shadow-lg backdrop-blur-sm">
           🏗️ {t.builder.onFloor2Badge}
         </div>
@@ -4622,23 +6599,29 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 onClick={() =>
                   setBuilderCfg((prev) => ({
                     ...prev,
-                    buildLevel: prev.buildLevel === 0 ? 1 : 0,
+                    buildLevel: prev.buildLevel === 0 ? 1 : prev.buildLevel === 1 ? 2 : 0,
                     showUpperFloor: true,
                   }))
                 }
                 className={`rounded-xl px-2 py-1 text-[10.5px] font-bold transition cursor-pointer ${
-                  builderCfg.buildLevel === 1
-                    ? 'bg-[#d97757] text-white'
-                    : 'bg-black/6 text-[#1c1917] hover:bg-black/10'
+                  builderCfg.buildLevel === 2
+                    ? 'bg-sky-700 text-white'
+                    : builderCfg.buildLevel === 1
+                      ? 'bg-[#d97757] text-white'
+                      : 'bg-black/6 text-[#1c1917] hover:bg-black/10'
                 }`}
               >
-                {builderCfg.buildLevel === 1
+                {builderCfg.buildLevel === 2
                   ? locale === 'fa'
-                    ? 'ط۲ (+۳m)'
-                    : 'F2 (+3m)'
-                  : locale === 'fa'
-                    ? 'ط۱'
-                    : 'F1'}
+                    ? 'بام (+۶m)'
+                    : 'Roof (+6m)'
+                  : builderCfg.buildLevel === 1
+                    ? locale === 'fa'
+                      ? 'ط۲ (+۳m)'
+                      : 'F2 (+3m)'
+                    : locale === 'fa'
+                      ? 'ط۱'
+                      : 'F1'}
               </button>
               <span className="h-3.5 w-px bg-black/15" />
               <button

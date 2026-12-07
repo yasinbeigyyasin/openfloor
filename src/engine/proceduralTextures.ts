@@ -346,21 +346,34 @@ export function buildFloorPBR(
       btx.fillStyle = `rgb(${bv},${bv},${bv})`;
       btx.fillRect(x, y, 2, 2);
     }
-  } else if (surface === 'grass') {
-    // Rich sunlit campus lawn with soft mowed stripes & thousands of delicate grass blades
-    rtx.fillStyle = '#E4E4E4';
+  } else if (surface === 'grass' || surface === 'football_turf') {
+    // Rich sunlit lawn / stadium turf with unmistakable mowed stripes & dense crisp grass blades
+    const isPitch = surface === 'football_turf';
+    rtx.fillStyle = isPitch ? '#DCDCDC' : '#E2E2E2';
     rtx.fillRect(0, 0, size, size);
 
-    ctx.fillStyle = shiftRgb(accRgb, 0, 0.38);
+    // Distinct alternating mowed bands
+    ctx.fillStyle = shiftRgb(accRgb, isPitch ? -12 : -8, isPitch ? 0.82 : 0.65);
     ctx.fillRect(0, 0, size / 2, size);
+    ctx.fillStyle = shiftRgb(baseRgb, isPitch ? 10 : 6, isPitch ? 0.55 : 0.4);
+    ctx.fillRect(size / 2, 0, size / 2, size);
 
-    // Soft organic soil/sun variation patches
-    for (let i = 0; i < 36; i++) {
+    // Subtle organic sun/chlorophyll variation patches
+    for (let i = 0; i < 40; i++) {
       const x = hash2(i, 1, 91) * size;
       const y = hash2(i, 2, 91) * size;
-      const r = 24 + hash2(i, 3, 91) * 48;
+      const r = 22 + hash2(i, 3, 91) * 46;
       const g = ctx.createRadialGradient(x, y, 2, x, y, r);
-      g.addColorStop(0, i % 2 === 0 ? 'rgba(130, 166, 98, 0.16)' : 'rgba(232, 240, 194, 0.14)');
+      g.addColorStop(
+        0,
+        i % 2 === 0
+          ? isPitch
+            ? 'rgba(18, 72, 30, 0.16)'
+            : 'rgba(38, 102, 34, 0.22)'
+          : isPitch
+            ? 'rgba(122, 210, 108, 0.12)'
+            : 'rgba(148, 206, 98, 0.18)',
+      );
       g.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = g;
       ctx.beginPath();
@@ -368,27 +381,400 @@ export function buildFloorPBR(
       ctx.fill();
     }
 
-    // Crisp blade strokes
-    for (let i = 0; i < 1600; i++) {
+    // Dense crisp blade strokes for rich close-up & mid-range turf readability
+    const bladeCount = isPitch ? 2800 : 2400;
+    for (let i = 0; i < bladeCount; i++) {
       const x = hash2(i, 4, 97) * size;
       const y = hash2(i, 5, 97) * size;
-      const len = 5 + hash2(i, 6, 97) * 9;
-      const lean = (hash2(i, 7, 97) - 0.5) * 5;
-      const tone = (hash2(i, 8, 97) - 0.5) * 34;
-      ctx.strokeStyle = shiftRgb(i % 3 === 0 ? accRgb : baseRgb, tone, 0.58);
-      ctx.lineWidth = 1.25;
+      const len = isPitch ? 4 + hash2(i, 6, 97) * 7 : 5 + hash2(i, 6, 97) * 10;
+      const lean = (hash2(i, 7, 97) - 0.5) * (isPitch ? 4 : 6);
+      const tone = (hash2(i, 8, 97) - 0.5) * 46;
+      const inDarkBand = x < size / 2;
+      const srcRgb = inDarkBand ? accRgb : baseRgb;
+      ctx.strokeStyle = shiftRgb(i % 4 === 0 ? accRgb : srcRgb, tone, 0.72);
+      ctx.lineWidth = isPitch ? 1.15 : 1.35;
       ctx.beginPath();
       ctx.moveTo(x, y);
       ctx.lineTo(x + lean, y - len);
       ctx.stroke();
 
-      const bv = Math.round(128 + tone * 1.4);
+      const bv = Math.round(Math.max(40, Math.min(230, 128 + tone * 1.9)));
       btx.strokeStyle = `rgb(${bv},${bv},${bv})`;
-      btx.lineWidth = 1.2;
+      btx.lineWidth = 1.25;
       btx.beginPath();
       btx.moveTo(x, y);
       btx.lineTo(x + lean, y - len);
       btx.stroke();
+    }
+  } else if (surface === 'sport_court') {
+    // Textured outdoor acrylic court coating (sand-grip speckle + crisp micro-roughness)
+    rtx.fillStyle = '#B8B8B8';
+    rtx.fillRect(0, 0, size, size);
+    ctx.fillStyle = shiftRgb(baseRgb, 0, 1);
+    ctx.fillRect(0, 0, size, size);
+
+    for (let i = 0; i < 3200; i++) {
+      const x = hash2(i, 1, 211) * size;
+      const y = hash2(i, 2, 211) * size;
+      const sz = 1 + hash2(i, 3, 211) * 1.8;
+      const d = (hash2(i, 4, 211) - 0.5) * 28;
+      ctx.fillStyle = shiftRgb(baseRgb, d, 0.55);
+      ctx.fillRect(x, y, sz, sz);
+      const bv = Math.round(128 + d * 2.1);
+      btx.fillStyle = `rgb(${bv},${bv},${bv})`;
+      btx.fillRect(x, y, sz, sz);
+    }
+    // Subtle acrylic roller band sheen
+    for (let y = 0; y < size; y += 64) {
+      ctx.fillStyle = (y / 64) % 2 === 0 ? 'rgba(255,255,255,0.025)' : 'rgba(0,0,0,0.025)';
+      ctx.fillRect(0, y, size, 64);
+    }
+  } else if (surface === 'asphalt') {
+    // Authentic Iranian schoolyard dark asphalt / rooftop isogam with mineral aggregate & subtle joints
+    rtx.fillStyle = '#DCDCDC';
+    rtx.fillRect(0, 0, size, size);
+    ctx.fillStyle = shiftRgb(baseRgb, 0, 1);
+    ctx.fillRect(0, 0, size, size);
+
+    // Subtle tonal patches (weathered tires/foot traffic)
+    for (let i = 0; i < 28; i++) {
+      const x = hash2(i, 1, 307) * size;
+      const y = hash2(i, 2, 307) * size;
+      const r = 28 + hash2(i, 3, 307) * 58;
+      const g = ctx.createRadialGradient(x, y, 4, x, y, r);
+      g.addColorStop(0, i % 2 === 0 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.12)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Coarse crushed stone aggregate flecks
+    for (let i = 0; i < 4200; i++) {
+      const x = hash2(i, 4, 313) * size;
+      const y = hash2(i, 5, 313) * size;
+      const sz = 1.2 + hash2(i, 6, 313) * 2.6;
+      const tone = (hash2(i, 7, 313) - 0.45) * 62;
+      ctx.fillStyle = shiftRgb(i % 3 === 0 ? accRgb : baseRgb, tone, 0.78);
+      ctx.fillRect(x, y, sz, sz);
+      const bv = Math.round(Math.max(25, Math.min(240, 128 + tone * 1.8)));
+      btx.fillStyle = `rgb(${bv},${bv},${bv})`;
+      btx.fillRect(x, y, sz, sz);
+      if (i % 14 === 0) {
+        // Tiny mineral mica glint
+        ctx.fillStyle = 'rgba(215, 222, 230, 0.34)';
+        ctx.fillRect(x, y, 1.4, 1.4);
+        rtx.fillStyle = '#707070';
+        rtx.fillRect(x, y, 1.6, 1.6);
+      }
+    }
+
+    // Faint expansion seam every tile
+    ctx.strokeStyle = 'rgba(18, 20, 24, 0.38)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, size / 2);
+    ctx.lineTo(size, size / 2);
+    ctx.stroke();
+    btx.strokeStyle = '#303030';
+    btx.lineWidth = 3;
+    btx.beginPath();
+    btx.moveTo(0, size / 2);
+    btx.lineTo(size, size / 2);
+    btx.stroke();
+  } else if (surface === 'brick_paver') {
+    // Interlocking running-bond courtyard brick / cobble paver with crisp sand mortar seams
+    rtx.fillStyle = '#D2D2D2';
+    rtx.fillRect(0, 0, size, size);
+    const mortar = 'rgba(202, 192, 174, 0.92)';
+    ctx.fillStyle = mortar;
+    ctx.fillRect(0, 0, size, size);
+    btx.fillStyle = '#2A2A2A';
+    btx.fillRect(0, 0, size, size);
+    rtx.fillStyle = '#F0F0F0';
+    rtx.fillRect(0, 0, size, size);
+
+    const rows = 12;
+    const cols = 6;
+    const bh = size / rows;
+    const bw = size / cols;
+    const gap = 3.2;
+
+    for (let r = 0; r < rows; r++) {
+      const shiftX = (r % 2) * (bw * 0.5);
+      for (let c = -1; c <= cols; c++) {
+        const bx = c * bw + shiftX;
+        const by = r * bh;
+        const h1 = hash2(c + 10, r + 10, 401);
+        const h2 = hash2(c + 20, r + 5, 409);
+        const tone = (h1 - 0.5) * 38;
+        const src = h2 > 0.62 ? accRgb : baseRgb;
+        ctx.fillStyle = shiftRgb(src, tone);
+        ctx.fillRect(bx + gap / 2, by + gap / 2, bw - gap, bh - gap);
+
+        // Soft chamfered paver highlight & bottom shadow
+        ctx.fillStyle = 'rgba(255,255,255,0.14)';
+        ctx.fillRect(bx + gap / 2, by + gap / 2, bw - gap, 2.2);
+        ctx.fillStyle = 'rgba(28,18,12,0.18)';
+        ctx.fillRect(bx + gap / 2, by + bh - gap / 2 - 2.4, bw - gap, 2.4);
+
+        const bv = Math.round(168 + (h1 - 0.5) * 32);
+        btx.fillStyle = `rgb(${bv},${bv},${bv})`;
+        btx.fillRect(bx + gap, by + gap, bw - gap * 2, bh - gap * 2);
+
+        const rv = Math.round(184 + (h2 - 0.5) * 34);
+        rtx.fillStyle = `rgb(${rv},${rv},${rv})`;
+        rtx.fillRect(bx + gap / 2, by + gap / 2, bw - gap, bh - gap);
+      }
+    }
+    // Fine clay/stone grain speckles
+    for (let i = 0; i < 1400; i++) {
+      const x = hash2(i, 1, 419) * size;
+      const y = hash2(i, 2, 419) * size;
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(0,0,0,0.09)' : 'rgba(255,255,255,0.07)';
+      ctx.fillRect(x, y, 2, 1.5);
+    }
+  } else if (surface === 'ceramic') {
+    // Sleek glossy large-format porcelain / ceramic tiles with crisp thin grout lines
+    const grid = 4;
+    const tile = size / grid;
+    rtx.fillStyle = '#3A3A3A';
+    rtx.fillRect(0, 0, size, size);
+    for (let r = 0; r < grid; r++) {
+      for (let c = 0; c < grid; c++) {
+        const d = (hash2(c, r, 503) - 0.5) * 10;
+        const tx = c * tile;
+        const ty = r * tile;
+        const grad = ctx.createLinearGradient(tx, ty, tx + tile, ty + tile);
+        grad.addColorStop(0, shiftRgb(baseRgb, d + 4));
+        grad.addColorStop(0.5, shiftRgb(baseRgb, d - 2));
+        grad.addColorStop(1, shiftRgb(accRgb, d + 16, 0.35));
+        ctx.fillStyle = shiftRgb(baseRgb, d);
+        ctx.fillRect(tx, ty, tile, tile);
+        ctx.fillStyle = grad;
+        ctx.fillRect(tx, ty, tile, tile);
+
+        // Subtle clouding wave inside tile
+        ctx.strokeStyle = shiftRgb(accRgb, 4, 0.22);
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.moveTo(tx + 8, ty + tile * (0.28 + hash2(c, r, 509) * 0.4));
+        ctx.quadraticCurveTo(
+          tx + tile * 0.5,
+          ty + tile * (0.15 + hash2(r, c, 521) * 0.65),
+          tx + tile - 8,
+          ty + tile * (0.3 + hash2(c + 3, r, 523) * 0.45),
+        );
+        ctx.stroke();
+
+        // Crisp recessed grout line
+        ctx.strokeStyle = shiftRgb(accRgb, -38, 0.72);
+        ctx.lineWidth = 2.6;
+        ctx.strokeRect(tx, ty, tile, tile);
+        btx.fillStyle = '#B8B8B8';
+        btx.fillRect(tx + 2, ty + 2, tile - 4, tile - 4);
+        btx.strokeStyle = '#242424';
+        btx.lineWidth = 3.2;
+        btx.strokeRect(tx, ty, tile, tile);
+        rtx.strokeStyle = '#E8E8E8';
+        rtx.lineWidth = 4;
+        rtx.strokeRect(tx, ty, tile, tile);
+      }
+    }
+  } else if (surface === 'marble') {
+    // Honed veined architectural marble / granite slabs
+    const grid = 2;
+    const tile = size / grid;
+    rtx.fillStyle = '#4E4E4E';
+    rtx.fillRect(0, 0, size, size);
+    ctx.fillStyle = shiftRgb(baseRgb, 0);
+    ctx.fillRect(0, 0, size, size);
+
+    for (let r = 0; r < grid; r++) {
+      for (let c = 0; c < grid; c++) {
+        const tx = c * tile;
+        const ty = r * tile;
+        const d = (hash2(c, r, 601) - 0.5) * 14;
+        ctx.fillStyle = shiftRgb(baseRgb, d);
+        ctx.fillRect(tx, ty, tile, tile);
+
+        // Soft mineral cloud bands
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(tx, ty, tile, tile);
+        ctx.clip();
+        for (let v = 0; v < 7; v++) {
+          const sx = tx - 20;
+          const sy = ty + hash2(v, c * 4 + r, 607) * tile;
+          ctx.strokeStyle = shiftRgb(accRgb, (v % 2 === 0 ? -18 : 10), v % 2 === 0 ? 0.42 : 0.22);
+          ctx.lineWidth = v % 3 === 0 ? 3.2 : 1.4;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          let px = sx;
+          let py = sy;
+          for (let s = 1; s <= 10; s++) {
+            px = tx + (s / 10) * (tile + 30);
+            py += (hash2(v * 11 + s, c + r * 3, 613) - 0.46) * 34;
+            ctx.lineTo(px, py);
+          }
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        // Thin polished marble slab seam
+        ctx.strokeStyle = shiftRgb(accRgb, -44, 0.72);
+        ctx.lineWidth = 2.4;
+        ctx.strokeRect(tx, ty, tile, tile);
+        btx.strokeStyle = '#343434';
+        btx.lineWidth = 2.8;
+        btx.strokeRect(tx, ty, tile, tile);
+        rtx.strokeStyle = '#D8D8D8';
+        rtx.lineWidth = 3.2;
+        rtx.strokeRect(tx, ty, tile, tile);
+      }
+    }
+  } else if (surface === 'concrete') {
+    // Architectural troweled concrete slabs with subtle expansion grid & pores
+    rtx.fillStyle = '#B8B8B8';
+    rtx.fillRect(0, 0, size, size);
+    ctx.fillStyle = shiftRgb(baseRgb, 0);
+    ctx.fillRect(0, 0, size, size);
+
+    for (let i = 0; i < 36; i++) {
+      const x = hash2(i, 1, 701) * size;
+      const y = hash2(i, 2, 701) * size;
+      const r = 34 + hash2(i, 3, 701) * 76;
+      const g = ctx.createRadialGradient(x, y, 2, x, y, r);
+      g.addColorStop(0, i % 2 === 0 ? shiftRgb(accRgb, -10, 0.16) : 'rgba(255,255,255,0.11)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (let i = 0; i < 1800; i++) {
+      const x = hash2(i, 4, 709) * size;
+      const y = hash2(i, 5, 709) * size;
+      const d = (hash2(i, 6, 709) - 0.5) * 32;
+      ctx.fillStyle = shiftRgb(baseRgb, d, 0.45);
+      ctx.fillRect(x, y, 2, 2);
+      const bv = Math.round(128 + d * 1.5);
+      btx.fillStyle = `rgb(${bv},${bv},${bv})`;
+      btx.fillRect(x, y, 2, 2);
+    }
+    const grid = 2;
+    const cell = size / grid;
+    ctx.strokeStyle = shiftRgb(accRgb, -36, 0.65);
+    ctx.lineWidth = 2.6;
+    btx.strokeStyle = '#3A3A3A';
+    btx.lineWidth = 3.2;
+    for (let i = 0; i < grid; i++) {
+      ctx.beginPath();
+      ctx.moveTo(i * cell, 0);
+      ctx.lineTo(i * cell, size);
+      ctx.moveTo(0, i * cell);
+      ctx.lineTo(size, i * cell);
+      ctx.stroke();
+      btx.beginPath();
+      btx.moveTo(i * cell, 0);
+      btx.lineTo(i * cell, size);
+      btx.moveTo(0, i * cell);
+      btx.lineTo(size, i * cell);
+      btx.stroke();
+    }
+  } else if (surface === 'cement_tile') {
+    // Uniform single-color pressed cement paving tiles (40x40cm 4x4 grid):
+    // Every tile shares the exact same matte cement tone (no per-tile color variation),
+    // with crisp dark mortar seams, clean beveled rims, shallow 2x2 anti-slip grooves & fine sand grit.
+    // Deep recessed mortar bed
+    ctx.fillStyle = shiftRgb(accRgb, -22);
+    ctx.fillRect(0, 0, size, size);
+    btx.fillStyle = '#202020';
+    btx.fillRect(0, 0, size, size);
+    rtx.fillStyle = '#F0F0F0';
+    rtx.fillRect(0, 0, size, size);
+
+    const grid = 4;
+    const tile = size / grid;
+    const gap = 4.2;
+
+    for (let r = 0; r < grid; r++) {
+      for (let c = 0; c < grid; c++) {
+        const tx = c * tile + gap / 2;
+        const ty = r * tile + gap / 2;
+        const tw = tile - gap;
+        const th = tile - gap;
+
+        // Exact uniform base cement color across ALL tiles
+        ctx.fillStyle = shiftRgb(baseRgb, 0);
+        ctx.fillRect(tx, ty, tw, th);
+
+        // Uniform raised tile height in bump map + consistent matte cement roughness
+        btx.fillStyle = 'rgb(178,178,178)';
+        btx.fillRect(tx + 2, ty + 2, tw - 4, th - 4);
+        rtx.fillStyle = 'rgb(224,224,224)';
+        rtx.fillRect(tx, ty, tw, th);
+
+        // Identical subtle chamfered bevel catch-light (top/left) & drop-edge (bottom/right)
+        ctx.fillStyle = 'rgba(255,255,255,0.14)';
+        ctx.fillRect(tx, ty, tw, 2.0);
+        ctx.fillRect(tx, ty, 2.0, th);
+        ctx.fillStyle = 'rgba(12,15,18,0.28)';
+        ctx.fillRect(tx, ty + th - 2.4, tw, 2.4);
+        ctx.fillRect(tx + tw - 2.4, ty, 2.4, th);
+
+        // Clean pressed tile inset frame + 2x2 anti-slip shallow cross-grooves
+        const inset = 11;
+        const cxMid = tx + tw / 2;
+        const cyMid = ty + th / 2;
+        ctx.strokeStyle = shiftRgb(accRgb, -18, 0.56);
+        ctx.lineWidth = 2.0;
+        ctx.strokeRect(tx + inset, ty + inset, tw - inset * 2, th - inset * 2);
+
+        ctx.beginPath();
+        ctx.moveTo(cxMid, ty + 3);
+        ctx.lineTo(cxMid, ty + th - 3);
+        ctx.moveTo(tx + 3, cyMid);
+        ctx.lineTo(tx + tw - 3, cyMid);
+        ctx.stroke();
+
+        // Subtle micro catch-light beside grooves so tiles stay legible in semi-dark cement tones
+        ctx.strokeStyle = 'rgba(255,255,255,0.09)';
+        ctx.lineWidth = 1.0;
+        ctx.beginPath();
+        ctx.moveTo(cxMid + 1.5, ty + 4);
+        ctx.lineTo(cxMid + 1.5, ty + th - 4);
+        ctx.moveTo(tx + 4, cyMid + 1.5);
+        ctx.lineTo(tx + tw - 4, cyMid + 1.5);
+        ctx.stroke();
+
+        // Matching shallow groove channels in bump map
+        btx.strokeStyle = '#6A6A6A';
+        btx.lineWidth = 2.5;
+        btx.strokeRect(tx + inset, ty + inset, tw - inset * 2, th - inset * 2);
+        btx.beginPath();
+        btx.moveTo(cxMid, ty + 2);
+        btx.lineTo(cxMid, ty + th - 2);
+        btx.moveTo(tx + 2, cyMid);
+        btx.lineTo(tx + tw - 2, cyMid);
+        btx.stroke();
+      }
+    }
+
+    // Even, ultra-fine pressed cement mineral grit (keeps every tile visually identical in color)
+    for (let i = 0; i < 3200; i++) {
+      const x = hash2(i, 1, 751) * size;
+      const y = hash2(i, 2, 751) * size;
+      const sz = 1 + hash2(i, 3, 751) * 1.4;
+      const d = (hash2(i, 4, 751) - 0.5) * 26;
+      ctx.fillStyle = shiftRgb(baseRgb, d, 0.28);
+      ctx.fillRect(x, y, sz, sz);
+      if (i % 2 === 0) {
+        const bv = Math.round(Math.max(60, Math.min(225, 174 + d * 1.3)));
+        btx.fillStyle = `rgba(${bv},${bv},${bv},0.38)`;
+        btx.fillRect(x, y, sz, sz);
+      }
     }
   } else if (surface === 'carpet') {
     // Tactile woven bouclé textile carpet
@@ -478,6 +864,229 @@ export function buildFloorPBR(
     bumpMap: finalizeTex(cBump, false, aniso),
     roughnessMap: finalizeTex(cRough, false, aniso),
   };
+}
+
+/**
+ * Generates a crisp aspect-aware full-field decal CanvasTexture for stadium `football_turf`
+ * or painted two-tone `sport_court` floor regions. Markings automatically align along the
+ * longer axis of the drawn rectangle so every pitch/court looks sharp & unmistakable!
+ */
+export function buildPitchOverlayTexture(
+  surface: 'football_turf' | 'sport_court',
+  widthM: number,
+  heightM: number,
+  color: string,
+  accent: string,
+  aniso: number,
+): THREE.CanvasTexture {
+  const portrait = heightM > widthM * 1.05;
+  const longM = Math.max(widthM, heightM, 1);
+  const shortM = Math.max(Math.min(widthM, heightM), 1);
+  const ratio = Math.min(3.2, Math.max(1.0, longM / shortM));
+
+  const longPx = 1024;
+  const shortPx = Math.max(320, Math.round(longPx / ratio));
+  const cw = portrait ? shortPx : longPx;
+  const ch = portrait ? longPx : shortPx;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = cw;
+  canvas.height = ch;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.save();
+    if (portrait) {
+      // Draw cleanly in landscape coordinates (0..longPx, 0..shortPx), rotated 90 deg
+      ctx.translate(cw / 2, ch / 2);
+      ctx.rotate(Math.PI / 2);
+      ctx.translate(-longPx / 2, -shortPx / 2);
+    }
+
+    const W = longPx;
+    const H = shortPx;
+    const padX = Math.max(22, W * 0.048);
+    const padY = Math.max(18, H * 0.068);
+    const fx = padX;
+    const fy = padY;
+    const fw = W - padX * 2;
+    const fh = H - padY * 2;
+    const midX = W / 2;
+    const midY = H / 2;
+
+    if (surface === 'football_turf') {
+      // Subtle translucent stadium mowing stripes across the exact pitch length
+      const stripeCount = 12;
+      const sw = fw / stripeCount;
+      for (let i = 0; i < stripeCount; i++) {
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.075)' : 'rgba(6,36,14,0.11)';
+        ctx.fillRect(fx + i * sw, fy, sw, fh);
+      }
+
+      // Slightly darker mowed apron border around the outside of touchlines
+      ctx.fillStyle = 'rgba(8, 42, 16, 0.22)';
+      ctx.fillRect(0, 0, W, fy);
+      ctx.fillRect(0, fy + fh, W, H - (fy + fh));
+      ctx.fillRect(0, fy, fx, fh);
+      ctx.fillRect(fx + fw, fy, W - (fx + fw), fh);
+
+      // Crisp chalk-white FIFA/futsal field lines
+      const lw = Math.max(5.5, Math.min(10, Math.min(fw, fh) * 0.0155));
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.96)';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.98)';
+      ctx.lineWidth = lw;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      // Outer touchline & goal lines
+      ctx.strokeRect(fx, fy, fw, fh);
+
+      // Halfway line
+      ctx.beginPath();
+      ctx.moveTo(midX, fy);
+      ctx.lineTo(midX, fy + fh);
+      ctx.stroke();
+
+      // Center circle + kickoff spot
+      const centerR = Math.min(fw * 0.11, fh * 0.21);
+      ctx.beginPath();
+      ctx.arc(midX, midY, centerR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(midX, midY, lw * 0.95, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Penalty areas (18-yard boxes), goal areas (6-yard boxes), penalty spots & arcs
+      const penW = fw * 0.155;
+      const penH = fh * 0.54;
+      const goalW = fw * 0.056;
+      const goalH = fh * 0.26;
+      const penSpotOffset = fw * 0.108;
+      const arcR = centerR * 0.85;
+      const arcAngle = Math.acos(Math.min(0.95, Math.max(0.1, (penW - penSpotOffset) / arcR)));
+
+      // Left side
+      ctx.strokeRect(fx, midY - penH / 2, penW, penH);
+      ctx.strokeRect(fx, midY - goalH / 2, goalW, goalH);
+      ctx.beginPath();
+      ctx.arc(fx + penSpotOffset, midY, lw * 0.82, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(fx + penSpotOffset, midY, arcR, -arcAngle, arcAngle);
+      ctx.stroke();
+
+      // Right side
+      ctx.strokeRect(fx + fw - penW, midY - penH / 2, penW, penH);
+      ctx.strokeRect(fx + fw - goalW, midY - goalH / 2, goalW, goalH);
+      ctx.beginPath();
+      ctx.arc(fx + fw - penSpotOffset, midY, lw * 0.82, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(fx + fw - penSpotOffset, midY, arcR, Math.PI - arcAngle, Math.PI + arcAngle);
+      ctx.stroke();
+
+      // 4 corner quarter-arcs
+      const cornerR = Math.max(12, Math.min(fw, fh) * 0.036);
+      const drawCorner = (cx: number, cy: number, a0: number, a1: number) => {
+        ctx.beginPath();
+        ctx.arc(cx, cy, cornerR, a0, a1);
+        ctx.stroke();
+      };
+      drawCorner(fx, fy, 0, Math.PI / 2);
+      drawCorner(fx + fw, fy, Math.PI / 2, Math.PI);
+      drawCorner(fx + fw, fy + fh, Math.PI, Math.PI * 1.5);
+      drawCorner(fx, fy + fh, Math.PI * 1.5, Math.PI * 2);
+    } else {
+      // Two-tone acrylic basketball / volleyball court: colored inner playing area + warm/contrasting apron
+      ctx.fillStyle = accent;
+      ctx.globalAlpha = 0.88;
+      ctx.fillRect(0, 0, W, fy);
+      ctx.fillRect(0, fy + fh, W, H - (fy + fh));
+      ctx.fillRect(0, fy, fx, fh);
+      ctx.fillRect(fx + fw, fy, W - (fx + fw), fh);
+
+      // Painted inner key lanes & center circle in accent contrast
+      const keyW = fw * 0.185;
+      const keyH = fh * 0.34;
+      const ftR = keyH * 0.5;
+      const centerR = Math.min(fw * 0.095, fh * 0.19);
+      ctx.fillStyle = accent;
+      ctx.globalAlpha = 0.86;
+      ctx.fillRect(fx, midY - keyH / 2, keyW, keyH);
+      ctx.fillRect(fx + fw - keyW, midY - keyH / 2, keyW, keyH);
+      ctx.beginPath();
+      ctx.arc(midX, midY, centerR, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Subtle glossy acrylic center inner ring using base color
+      ctx.fillStyle = color;
+      ctx.globalAlpha = 0.25;
+      ctx.beginPath();
+      ctx.arc(midX, midY, centerR * 0.45, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.globalAlpha = 1;
+      const lw = Math.max(5.5, Math.min(9.5, Math.min(fw, fh) * 0.015));
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.96)';
+      ctx.lineWidth = lw;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      // Outer boundary + halfway line + center circle
+      ctx.strokeRect(fx, fy, fw, fh);
+      ctx.beginPath();
+      ctx.moveTo(midX, fy);
+      ctx.lineTo(midX, fy + fh);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(midX, midY, centerR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Key boxes & free-throw circles
+      ctx.strokeRect(fx, midY - keyH / 2, keyW, keyH);
+      ctx.beginPath();
+      ctx.arc(fx + keyW, midY, ftR, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeRect(fx + fw - keyW, midY - keyH / 2, keyW, keyH);
+      ctx.beginPath();
+      ctx.arc(fx + fw - keyW, midY, ftR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 3-point arcs
+      const threeR = Math.min(fh * 0.41, fw * 0.27);
+      const hoopOff = fw * 0.045;
+      ctx.beginPath();
+      ctx.arc(fx + hoopOff, midY, threeR, -Math.PI * 0.43, Math.PI * 0.43);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(fx + fw - hoopOff, midY, threeR, Math.PI - Math.PI * 0.43, Math.PI + Math.PI * 0.43);
+      ctx.stroke();
+
+      // Subtle dashed volleyball attack lines (classic Iranian multi-sport schoolyard!)
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 245, 200, 0.58)';
+      ctx.lineWidth = lw * 0.65;
+      ctx.setLineDash([12, 10]);
+      const atkOff = fw * 0.16;
+      ctx.beginPath();
+      ctx.moveTo(midX - atkOff, fy);
+      ctx.lineTo(midX - atkOff, fy + fh);
+      ctx.moveTo(midX + atkOff, fy);
+      ctx.lineTo(midX + atkOff, fy + fh);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, Math.max(1, aniso));
+  tex.needsUpdate = true;
+  return tex;
 }
 
 /** Fine-grain satin furniture wood PBR set (desks, teacher desk, doors, frames, chairs) */
@@ -619,6 +1228,142 @@ export function buildPlasterPBR(color: string, aniso: number): PBRTextureSet {
   map.wrapT = THREE.ClampToEdgeWrapping;
   const bumpMap = finalizeTex(cBump, false, aniso);
   return { map, bumpMap };
+}
+
+/**
+ * Seamless tileable troweled gray cement / rendered concrete wall PBR texture set.
+ * Wraps cleanly horizontally and vertically so tall & wide exterior/interior walls never stretch or show seams.
+ */
+export function buildCementWallPBR(color: string, aniso: number): PBRTextureSet {
+  const size = 512;
+  const [cCol, ctx] = makeCanvas(size, size);
+  const [cBump, btx] = makeCanvas(size, size);
+  const [cRough, rtx] = makeCanvas(size, size);
+  const rgb = parseHex(color);
+
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, size, size);
+  btx.fillStyle = '#848484';
+  btx.fillRect(0, 0, size, size);
+  rtx.fillStyle = '#E4E4E4';
+  rtx.fillRect(0, 0, size, size);
+
+  // Seamless wrap-around radial trowel & curing clouds (drawn across 3x3 torus offsets near edges)
+  const drawWrappedBlob = (
+    target: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    r: number,
+    inner: string,
+    outer: string,
+  ) => {
+    for (let ox = -1; ox <= 1; ox++) {
+      const bx = x + ox * size;
+      if (bx + r < 0 || bx - r > size) continue;
+      for (let oy = -1; oy <= 1; oy++) {
+        const by = y + oy * size;
+        if (by + r < 0 || by - r > size) continue;
+        const g = target.createRadialGradient(bx, by, 2, bx, by, r);
+        g.addColorStop(0, inner);
+        g.addColorStop(1, outer);
+        target.fillStyle = g;
+        target.beginPath();
+        target.arc(bx, by, r, 0, Math.PI * 2);
+        target.fill();
+      }
+    }
+  };
+
+  for (let i = 0; i < 85; i++) {
+    const x = hash2(i, 1, 821) * size;
+    const y = hash2(i, 2, 821) * size;
+    const r = 28 + hash2(i, 3, 821) * 76;
+    const d = (hash2(i, 4, 821) - 0.5) * 20;
+    drawWrappedBlob(ctx, x, y, r, shiftRgb(rgb, d, 0.22), 'rgba(0,0,0,0)');
+    const bv = Math.round(132 + d * 1.9);
+    drawWrappedBlob(btx, x, y, r * 0.72, `rgba(${bv},${bv},${bv},0.32)`, 'rgba(132,132,132,0)');
+    const rv = Math.round(Math.max(198, Math.min(248, 228 - d * 0.9)));
+    drawWrappedBlob(rtx, x, y, r * 0.85, `rgba(${rv},${rv},${rv},0.28)`, 'rgba(228,228,228,0)');
+  }
+
+  // Subtle horizontal float / steel-trowel sweep streaks (wrapped seamlessly in X)
+  for (let i = 0; i < 42; i++) {
+    const y = hash2(i, 1, 827) * size;
+    const x = hash2(i, 2, 827) * size;
+    const w = 55 + hash2(i, 3, 827) * 140;
+    const h = 4 + hash2(i, 4, 827) * 10;
+    const d = (hash2(i, 5, 827) - 0.5) * 16;
+    const col = shiftRgb(rgb, d, 0.14);
+    ctx.fillStyle = col;
+    ctx.fillRect(x, y, w, h);
+    if (x + w > size) ctx.fillRect(x - size, y, w, h);
+    const bv = Math.round(132 + d * 1.5);
+    btx.fillStyle = `rgba(${bv},${bv},${bv},0.18)`;
+    btx.fillRect(x, y, w, h * 0.7);
+    if (x + w > size) btx.fillRect(x - size, y, w, h * 0.7);
+  }
+
+  // Dense fine sand-cement aggregate & tiny concrete air-void pinholes
+  for (let i = 0; i < 4200; i++) {
+    const x = hash2(i, 5, 839) * size;
+    const y = hash2(i, 6, 839) * size;
+    const sz = i % 9 === 0 ? 2.2 : 1.3;
+    const d = (hash2(i, 7, 839) - 0.5) * 34;
+    ctx.fillStyle = shiftRgb(rgb, d, 0.34);
+    ctx.fillRect(x, y, sz, sz);
+    const bv = Math.round(Math.max(38, Math.min(230, 134 + d * 1.9)));
+    btx.fillStyle = `rgba(${bv},${bv},${bv},0.55)`;
+    btx.fillRect(x, y, sz, sz);
+  }
+
+  // Realistic small recessed concrete bug-holes / mineral pits
+  for (let i = 0; i < 95; i++) {
+    const x = hash2(i, 8, 853) * size;
+    const y = hash2(i, 9, 853) * size;
+    const r = 0.7 + hash2(i, 10, 853) * 1.35;
+    ctx.fillStyle = shiftRgb(rgb, -42, 0.42);
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+    btx.fillStyle = 'rgba(42,42,42,0.75)';
+    btx.beginPath();
+    btx.arc(x, y, r, 0, Math.PI * 2);
+    btx.fill();
+  }
+
+  // Subtle architectural cement render reveal / control joint seams (1 horizontal + 1 vertical per tile)
+  const seamPos = size / 2;
+  ctx.strokeStyle = shiftRgb(rgb, -34, 0.36);
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(0, seamPos);
+  ctx.lineTo(size, seamPos);
+  ctx.moveTo(seamPos, 0);
+  ctx.lineTo(seamPos, size);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.1)';
+  ctx.lineWidth = 0.9;
+  ctx.beginPath();
+  ctx.moveTo(0, seamPos + 1.5);
+  ctx.lineTo(size, seamPos + 1.5);
+  ctx.moveTo(seamPos + 1.5, 0);
+  ctx.lineTo(seamPos + 1.5, size);
+  ctx.stroke();
+
+  btx.strokeStyle = 'rgba(56,56,56,0.68)';
+  btx.lineWidth = 2.0;
+  btx.beginPath();
+  btx.moveTo(0, seamPos);
+  btx.lineTo(size, seamPos);
+  btx.moveTo(seamPos, 0);
+  btx.lineTo(seamPos, size);
+  btx.stroke();
+
+  const map = finalizeTex(cCol, true, aniso);
+  const bumpMap = finalizeTex(cBump, false, aniso);
+  const roughnessMap = finalizeTex(cRough, false, aniso);
+  return { map, bumpMap, roughnessMap };
 }
 
 /**

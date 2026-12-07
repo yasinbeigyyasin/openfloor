@@ -3,12 +3,32 @@ import { studioMap } from '../../maps/studioMap';
 import { gardenMap } from '../../maps/gardenMap';
 import {
   computeAcousticLink,
+  DEFAULT_FREE_STAGE_HEIGHT_M,
+  DEFAULT_PILLAR_BRICK_COLOR,
+  DEFAULT_PILLAR_HEIGHT_M,
+  elevationToStoryLevel,
+  findSupportingLowerWallTopY,
   findZoneAt,
+  getBalconyOpenSide,
+  getBalconyParapetHeightM,
+  getDaisHeightM,
+  getDominantWallHeightM,
   getFloorElevation,
+  getFloorSlabBaseElevation,
+  getPillarHeightM,
+  getStairTopElevOffsetForStory,
+  getStoryBaseY,
+  getWallBaseElevation,
+  getWallMountBaseElevation,
+  getWallWorldBaseY,
+  hasStackedUpperWall,
+  isOutdoorGroundSurface,
   isPointWalkable,
   LEVEL_HEIGHT_M,
   raycastWalls,
   resolveCollisions,
+  STAIR_FLIGHT_RISE_M,
+  STONE_DAIS_HEIGHT_M,
 } from '../geometry';
 import { NavGrid } from '../pathfinding';
 import { FloorRenderer } from '../canvasRenderer';
@@ -27,33 +47,62 @@ import {
 } from '../../maps';
 import {
   applyWallPlaster,
+  BRICK_FACE_COLORS,
   buildAutoSeatsForFurniture,
   buildRoomElements,
   captureRoomResizeSnapshot,
   computeResizedRect,
   computeResizedRoomFromSnapshot,
   computeWallCornerJoins,
+  computeWallMountedBoardItem,
   describeHitTarget,
   DOOR_COLORS,
+  findAdjacentRaisedFloorElev,
+  findDoorFlankingWallLintel,
+  FLOOR_ELEV_PRESETS,
+  FLOOR_PRESETS,
   FURNITURE_CATALOG,
+  getDoorHeaderBottomM,
   hitTestMapElement,
   hitTestRoomCorner2D,
+  insertFreeWallWindow,
+  isDaisOrStageKind,
   isDoorKind,
+  isRadiatorKind,
+  isUpperLevelFloorSupported,
+  isUpperLevelItemSupported,
+  isUpperLevelPointSupported,
+  isUpperLevelRoomSupported,
+  isUpperLevelWallSupported,
+  isUpperLevelZoneSupported,
+  isWallPlasterable,
+  isWallWindowTarget,
+  WALL_PRESETS,
+  hasUpperLevelStructureAt,
+  hasUpperLevelSurfaceAt,
   mergeRoomWalls,
   pickWallFace2D,
+  RADIATOR_COLORS,
   removeWallPlaster,
+  resizeWindowWallWidth,
   resolvePlasterBandV,
+  setAllWallsBaseElevation,
+  setSchoolBuildingElevation,
   resolveResizableBounds,
   STONE_COLORS,
   snapCoord,
   snapOpeningToWall,
   snapPointToWallLines,
+  snapStairChain,
   snapToWallAnchor,
   snapToWallEndpoint,
+  snapWallMountToWall,
   splitWallsForDoorway,
   splitWallsForWindow,
   WALL_COLORS,
   WALL_HEIGHT_PRESETS,
+  WHITEBOARD_COLORS,
+  WINDOW_FRAME_COLORS,
 } from '../builderCatalog';
 import { RoomManager, sanitizeRoomId } from '../../../server/rooms';
 import type { WebSocket } from 'ws';
@@ -2354,14 +2403,14 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
       expect(seats[0].y).toBe(Math.round(100 + p.h / 2));
     }
 
-    // 4. Five distinct teacher desk presets spanning small -> medium -> large -> L-shape + lectern, all with auto-seat & valid round-trip
+    // 4. Five distinct teacher desk presets (incl. slim stone semi-round teacher_desk) all with auto-seat & valid round-trip
     const sm = byKind('teacher_desk_sm')!;
     const md = byKind('teacher_desk')!;
     const lg = byKind('teacher_desk_lg')!;
     const lDesk = byKind('teacher_desk_l')!;
     const lec = byKind('teacher_desk_lectern')!;
-    expect(sm.w).toBeLessThan(md.w);
-    expect(md.w).toBeLessThan(lg.w);
+    expect(md.w).toBeLessThan(sm.w);
+    expect(sm.w).toBeLessThan(lg.w);
     expect(lDesk.h).toBeGreaterThan(lg.h);
     expect(lec.w).toBeGreaterThan(sm.w);
 
@@ -2382,5 +2431,1526 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     }
     const restored = applyCustomMapPatch(parseMapFile(serializeMapFile(m))!.patch);
     expect(restored.furniture.map((f) => f.kind)).toEqual(m.furniture.map((f) => f.kind));
+  });
+
+  it('supports independent one-sided brick colors, single painted door wall cuts, 3-flight chained stairs to Floor 2, walkable Rooftop (+6m), pantry items & tufted chrome chair', () => {
+    // 1. Independent per-side brick color (`finish: 'brick'`) + non-merging across finishes + door cut preservation
+    expect(BRICK_FACE_COLORS.length).toBeGreaterThanOrEqual(8);
+    let coats = applyWallPlaster(undefined, {
+      side: 'front',
+      u1: 0,
+      u2: 1,
+      color: '#C9A462',
+      finish: 'brick',
+    });
+    coats = applyWallPlaster(coats, {
+      side: 'back',
+      u1: 0,
+      u2: 1,
+      color: '#8F3E32',
+      finish: 'brick',
+    });
+    expect(coats.length).toBe(2);
+    expect(coats.find((c) => c.side === 'front')).toMatchObject({ color: '#C9A462', finish: 'brick' });
+    expect(coats.find((c) => c.side === 'back')).toMatchObject({ color: '#8F3E32', finish: 'brick' });
+
+    // Adjacent same-color plaster next to brick must stay separate finishes
+    let mixed = applyWallPlaster(undefined, {
+      side: 'front',
+      u1: 0,
+      u2: 0.5,
+      color: '#E5DED2',
+      finish: 'brick',
+    });
+    mixed = applyWallPlaster(mixed, {
+      side: 'front',
+      u1: 0.5,
+      u2: 1,
+      color: '#E5DED2',
+      finish: 'plaster',
+    });
+    expect(mixed.length).toBe(2);
+
+    // 2. Cutting a two-tone brick wall with single_door / iron_door / iron_double_door leaves a clean walkable gap & keeps both faces' brick finishes
+    for (const doorKind of ['single_door', 'iron_door', 'iron_double_door'] as const) {
+      expect(isDoorKind(doorKind)).toBe(true);
+      const wall = {
+        id: 'w_two_tone',
+        x1: 100,
+        y1: 400,
+        x2: 600,
+        y2: 400,
+        thickness: 20,
+        material: 'brick' as const,
+        occlusionHz: 280,
+        attenuation: 0.1,
+        plasters: coats,
+      };
+      const wPx = doorKind === 'iron_double_door' ? 168 : 92;
+      const cut = splitWallsForDoorway([wall], {
+        id: `d_${doorKind}`,
+        kind: doorKind,
+        x: 350 - wPx / 2,
+        y: 390,
+        w: wPx,
+        h: 20,
+        rotation: 0,
+        color: '#2E5A88',
+        solid: false,
+      });
+      expect(cut.didCut).toBe(true);
+      expect(cut.walls.length).toBe(2);
+      expect(cut.walls[0].plasters?.find((p) => p.side === 'front')?.finish).toBe('brick');
+      expect(cut.walls[1].plasters?.find((p) => p.side === 'back')?.color).toBe('#8F3E32');
+    }
+
+    // 3. Chainable 3-flight back-to-back stone stairs climb 0 -> 1.0 -> 2.0 -> 3.0m straight to Floor 2!
+    expect(STAIR_FLIGHT_RISE_M).toBe(1.0);
+    const flight1 = {
+      id: 'st_1',
+      kind: 'stairs' as const,
+      x: 400,
+      y: 200,
+      w: 112,
+      h: 96,
+      rotation: 0,
+      solid: false,
+    };
+    // Place flight 2 slightly near flight 1's top edge (+Y = 296 -> center ~344)
+    const snap2 = snapStairChain([flight1], {
+      id: 'st_2',
+      kind: 'stairs',
+      x: 406,
+      y: 282,
+      w: 112,
+      h: 96,
+      rotation: 0,
+      solid: false,
+    });
+    expect(snap2.snapped).toBe(true);
+    expect(snap2.item.y).toBe(296); // flush 0px seam right after flight 1!
+    expect(snap2.item.baseElevM).toBeCloseTo(1.0, 2);
+    expect(snap2.flightNumber).toBe(2);
+
+    const snap3 = snapStairChain([flight1, snap2.item], {
+      id: 'st_3',
+      kind: 'stairs',
+      x: 395,
+      y: 380,
+      w: 112,
+      h: 96,
+      rotation: 0,
+      solid: false,
+    });
+    expect(snap3.snapped).toBe(true);
+    expect(snap3.item.y).toBe(392); // flush 0px seam right after flight 2!
+    expect(snap3.item.baseElevM).toBeCloseTo(2.0, 2);
+    expect(snap3.topElevM).toBeCloseTo(LEVEL_HEIGHT_M, 2);
+    expect(snap3.flightNumber).toBe(3);
+
+    // Smooth walking elevation up all 3 chained flights & stepping onto Floor 2 (+3.0m) + Rooftop (+6.0m)
+    const multi = cloneMap(studioMap);
+    multi.floors = [
+      { x: 0, y: 0, w: 1200, h: 1200, surface: 'stone', color: '#E3DCD0' },
+      { x: 350, y: 488, w: 400, h: 300, surface: 'terrazzo', color: '#F4F0E6', level: 1 },
+      { x: 350, y: 488, w: 400, h: 300, surface: 'stone', color: '#5C646D', level: 2 },
+    ];
+    multi.walls = [
+      {
+        id: 'w_f1',
+        x1: 500,
+        y1: 550,
+        x2: 500,
+        y2: 750,
+        thickness: 16,
+        material: 'solid',
+        occlusionHz: 520,
+        attenuation: 0.3,
+      },
+      {
+        id: 'w_roof',
+        x1: 620,
+        y1: 550,
+        x2: 620,
+        y2: 750,
+        thickness: 16,
+        material: 'brick',
+        occlusionHz: 280,
+        attenuation: 0.1,
+        level: 2,
+        plasters: coats,
+      },
+    ];
+    multi.furniture = [
+      flight1,
+      snap2.item,
+      snap3.item,
+      // Floor 2 -> Rooftop tall stairs (+3m -> +6m)
+      { id: 'st_roof', kind: 'tall_stairs', x: 660, y: 500, w: 120, h: 192, rotation: 0, solid: false, level: 1 },
+      { id: 'rt_deck', kind: 'rooftop_deck', x: 100, y: 800, w: 384, h: 288, solid: false, level: 2 },
+      { id: 'rt_tank', kind: 'water_tank', x: 140, y: 840, w: 72, h: 72, solid: true, level: 2 },
+      { id: 'rt_ac', kind: 'ac_unit', x: 240, y: 840, w: 78, h: 78, solid: true, level: 2 },
+      // Tufted chrome chair (image-2.png) & complete Pantry (آبدارخانه) suite
+      { id: 'ch_tuft', kind: 'tufted_chair', x: 160, y: 160, w: 54, h: 56, color: '#1E2023', solid: false },
+      { id: 'p_cnt', kind: 'kitchen_counter', x: 100, y: 300, w: 128, h: 54, solid: true },
+      { id: 'p_snk', kind: 'kitchen_sink', x: 230, y: 300, w: 120, h: 54, solid: true },
+      { id: 'p_frg', kind: 'fridge', x: 355, y: 300, w: 66, h: 64, solid: true },
+      { id: 'p_stv', kind: 'stove', x: 100, y: 380, w: 68, h: 56, solid: true },
+      { id: 'p_sam', kind: 'samovar', x: 180, y: 380, w: 80, h: 50, solid: true },
+      { id: 'p_mw', kind: 'microwave', x: 270, y: 380, w: 72, h: 48, solid: true },
+      { id: 'p_cof', kind: 'coffee_machine', x: 350, y: 380, w: 76, h: 48, solid: true },
+      { id: 'p_uc', kind: 'upper_cabinet', x: 100, y: 280, w: 128, h: 32, solid: false },
+      { id: 'p_dt', kind: 'dining_table', x: 180, y: 480, w: 112, h: 68, solid: true },
+    ];
+
+    expect(getFloorElevation(multi, 456, 248, 0.2)).toBeCloseTo(0.5, 1);
+    expect(getFloorElevation(multi, 456, 344, 1.2)).toBeCloseTo(1.5, 1);
+    expect(getFloorElevation(multi, 456, 440, 2.2)).toBeCloseTo(2.5, 1);
+    expect(getFloorElevation(multi, 456, 520, 2.95)).toBeCloseTo(3.0, 2);
+    // Floor 2 -> Rooftop climb
+    expect(getFloorElevation(multi, 720, 596, 4.2)).toBeCloseTo(4.5, 1);
+    expect(getFloorElevation(multi, 456, 520, 5.9)).toBeCloseTo(6.0, 2);
+    expect(getFloorElevation(multi, 250, 920, 5.8)).toBeCloseTo(6.0, 2); // rooftop_deck
+    expect(elevationToStoryLevel(0.2)).toBe(0);
+    expect(elevationToStoryLevel(3.0)).toBe(1);
+    expect(elevationToStoryLevel(6.0)).toBe(2);
+
+    // Rooftop collision isolation: Floor-1 wall at x=500 does not block on rooftop (level 2), while roof wall at x=620 does!
+    expect(isPointWalkable(multi, 500, 620, 14, 2)).toBe(true);
+    expect(isPointWalkable(multi, 620, 620, 14, 2)).toBe(false);
+    expect(isPointWalkable(multi, 620, 620, 14, 0)).toBe(true);
+
+    // Auto-seats for tufted_chair (1 centered) & pantry dining_table (2)
+    expect(buildAutoSeatsForFurniture(multi.furniture.find((f) => f.id === 'ch_tuft')!).length).toBe(1);
+    expect(buildAutoSeatsForFurniture(multi.furniture.find((f) => f.id === 'p_dt')!).length).toBe(2);
+    expect(FURNITURE_CATALOG.filter((p) => p.category === 'pantry').length).toBe(9);
+
+    // Full v2 `.openfloor.json` serialization round-trip preserves level: 2, finish: 'brick', baseElevM & all 13 new kinds!
+    const json = serializeMapFile(multi);
+    const parsed = parseMapFile(json);
+    expect(parsed).not.toBeNull();
+    const rt = applyCustomMapPatch(parsed!.patch);
+    expect(rt.floors[2].level).toBe(2);
+    expect(rt.walls.find((w) => w.id === 'w_roof')?.level).toBe(2);
+    expect(rt.walls.find((w) => w.id === 'w_roof')?.plasters?.[0].finish).toBe('brick');
+    expect(rt.furniture.find((f) => f.id === 'st_3')?.baseElevM).toBeCloseTo(2.0, 2);
+    expect(rt.furniture.map((f) => f.kind)).toEqual(multi.furniture.map((f) => f.kind));
+  });
+
+  it('provides a walkable 1-step stone teacher dais (stone_dais) at +0.22m across all story levels with desk-on-top priority', () => {
+    const preset = FURNITURE_CATALOG.find((p) => p.kind === 'stone_dais');
+    expect(preset).toBeDefined();
+    expect(preset!.category).toBe('school');
+    expect(preset!.solid).toBe(false);
+    expect(STONE_DAIS_HEIGHT_M).toBeCloseTo(0.22, 3);
+
+    const m = cloneMap(studioMap);
+    m.floors = [
+      { x: 0, y: 0, w: 1200, h: 1200, surface: 'terrazzo', color: '#F4F0E6' },
+      { x: 100, y: 100, w: 600, h: 600, surface: 'terrazzo', color: '#F4F0E6', level: 1 },
+      { x: 100, y: 100, w: 600, h: 600, surface: 'stone', color: '#5C646D', level: 2 },
+    ];
+    m.furniture = [
+      { id: 'dais_f1', kind: 'stone_dais', x: 200, y: 200, w: 224, h: 112, color: '#C9C3B8', solid: false },
+      { id: 'desk_on_dais', kind: 'teacher_desk', x: 238, y: 226, w: 148, h: 60, solid: true },
+      { id: 'dais_f2', kind: 'stone_dais', x: 200, y: 400, w: 224, h: 112, color: '#9E9A93', solid: false, level: 1 },
+      { id: 'dais_rf', kind: 'stone_dais', x: 460, y: 400, w: 224, h: 112, color: '#C9C3B8', solid: false, level: 2 },
+    ];
+    m.seats = [];
+
+    // Ground floor single-step rise (0 -> 0.22m), outside stays 0m
+    expect(getFloorElevation(m, 312, 256, 0)).toBeCloseTo(0.22, 3);
+    expect(getFloorElevation(m, 312, 256, undefined, 0)).toBeCloseTo(0.22, 3);
+    expect(getFloorElevation(m, 150, 150, 0)).toBe(0);
+    // Floor 2 & Rooftop single-step rise without teleporting ground-floor avatar
+    expect(getFloorElevation(m, 312, 456, 0)).toBe(0);
+    expect(getFloorElevation(m, 312, 456, 3.0)).toBeCloseTo(3.22, 3);
+    expect(getFloorElevation(m, 572, 456, 6.0)).toBeCloseTo(6.22, 3);
+    // Teacher desk sitting on top of the stone dais gets hit-test priority over the low dais surface
+    expect(hitTestMapElement(m, 312, 256, 'all', 0)).toEqual({ kind: 'furniture', id: 'desk_on_dais' });
+    expect(hitTestMapElement(m, 210, 210, 'all', 0)).toEqual({ kind: 'furniture', id: 'dais_f1' });
+
+    // Round-trip through v2 `.openfloor.json`
+    const rt = applyCustomMapPatch(parseMapFile(serializeMapFile(m))!.patch);
+    expect(rt.furniture.find((f) => f.id === 'dais_f1')?.kind).toBe('stone_dais');
+    expect(rt.furniture.find((f) => f.id === 'dais_f2')?.level).toBe(1);
+    expect(rt.furniture.find((f) => f.id === 'dais_rf')?.level).toBe(2);
+
+    // 4-corner free resizing via resolveResizableBounds + captureRoomResizeSnapshot + computeResizedRoomFromSnapshot
+    const bounds = resolveResizableBounds(m, { kind: 'furniture', id: 'dais_f1' });
+    expect(bounds).not.toBeNull();
+    expect(bounds!.furnitureId).toBe('dais_f1');
+    const snap = captureRoomResizeSnapshot(m, bounds!);
+    expect(snap).not.toBeNull();
+    const resizedRect = computeResizedRect(snap!.origRect, 'se', 560, 380, {
+      minW: 28,
+      minH: 28,
+      maxW: 2400,
+      maxH: 2400,
+      mapW: m.width,
+      mapH: m.height,
+    });
+    const out = computeResizedRoomFromSnapshot(snap!, resizedRect);
+    const updatedDais = out.furniture.find((f) => f.id === 'dais_f1')!;
+    expect(updatedDais.x).toBe(200);
+    expect(updatedDais.y).toBe(200);
+    expect(updatedDais.w).toBe(360);
+    expect(updatedDais.h).toBe(180);
+    // Walkable elevation tracks the newly resized custom bounds
+    const mResized = { ...m, furniture: out.furniture };
+    expect(getFloorElevation(mResized, 520, 350, 0)).toBeCloseTo(0.22, 3);
+  });
+
+  it('provides full-size student tablet-arm chair (tablet_chair), slimmed single chairs, and narrower yet walkable single doors', () => {
+    const tablet = FURNITURE_CATALOG.find((p) => p.kind === 'tablet_chair');
+    expect(tablet).toBeDefined();
+    expect(tablet!.category).toBe('school');
+    expect(tablet!.solid).toBe(false);
+    expect(tablet!.autoSeats).toBe(1);
+    expect(tablet!.w).toBeGreaterThanOrEqual(48);
+    expect(tablet!.h).toBeGreaterThanOrEqual(52);
+    expect(buildAutoSeatsForFurniture({
+      id: 'c_tablet_chair',
+      kind: 'tablet_chair',
+      x: 200,
+      y: 200,
+      w: tablet!.w,
+      h: tablet!.h,
+      solid: false,
+    }).length).toBe(1);
+
+    // Other standalone chairs stay compact & proportional
+    for (const ck of ['single_chair', 'armchair', 'tufted_chair'] as const) {
+      const p = FURNITURE_CATALOG.find((it) => it.kind === ck)!;
+      expect(p.w).toBeLessThanOrEqual(42);
+      expect(p.h).toBeLessThanOrEqual(42);
+      const auto = buildAutoSeatsForFurniture({
+        id: `c_${ck}`,
+        kind: ck,
+        x: 200,
+        y: 200,
+        w: p.w,
+        h: p.h,
+        solid: false,
+      });
+      expect(auto.length).toBe(1);
+    }
+
+    // Single doors are noticeably slimmer while remaining smoothly walkable through a 20px brick wall
+    const singleDoor = FURNITURE_CATALOG.find((p) => p.kind === 'single_door')!;
+    const ironDoor = FURNITURE_CATALOG.find((p) => p.kind === 'iron_door')!;
+    const doorway = FURNITURE_CATALOG.find((p) => p.kind === 'doorway')!;
+    expect(singleDoor.w).toBeLessThan(72);
+    expect(ironDoor.w).toBeLessThan(75);
+    expect(doorway.w).toBeLessThan(82);
+
+    const wall = {
+      id: 'w_brick',
+      x1: 100,
+      y1: 300,
+      x2: 500,
+      y2: 300,
+      thickness: 20,
+      material: 'brick' as const,
+      occlusionHz: 280,
+      attenuation: 0.1,
+    };
+    const cut = splitWallsForDoorway([wall], {
+      id: 'd_slim',
+      kind: 'single_door',
+      x: 300 - singleDoor.w / 2,
+      y: 290,
+      w: singleDoor.w,
+      h: singleDoor.h,
+      solid: false,
+    });
+    expect(cut.didCut).toBe(true);
+    const m = cloneMap(studioMap);
+    m.walls = cut.walls;
+    m.furniture = [
+      cut.door,
+      { id: 'tc_1', kind: 'tablet_chair', x: 180, y: 180, w: tablet!.w, h: tablet!.h, color: '#1648A0', accent: '#BE7F4C', solid: false },
+    ];
+    // Avatar (default AVATAR_RADIUS = 20) walks cleanly right through the center of the slim single_door!
+    const pos = resolveCollisions(m, 300, 300);
+    expect(Math.hypot(pos.x - 300, pos.y - 300)).toBeLessThan(0.5);
+
+    // Round-trip tablet_chair in `.openfloor.json`
+    const rt = applyCustomMapPatch(parseMapFile(serializeMapFile(m))!.patch);
+    expect(rt.furniture.find((f) => f.id === 'tc_1')?.kind).toBe('tablet_chair');
+  });
+
+  it('supports 3 radiator sizes, slimmer stone teacher_desk, free-size whiteboard, and strictly wall-only free-size window', () => {
+    // 1. Three ascending radiator sizes + wall/under-window snapping on front & back faces
+    const radSm = FURNITURE_CATALOG.find((p) => p.kind === 'radiator_sm')!;
+    const radMd = FURNITURE_CATALOG.find((p) => p.kind === 'radiator_md')!;
+    const radLg = FURNITURE_CATALOG.find((p) => p.kind === 'radiator_lg')!;
+    expect(radSm && radMd && radLg).toBeTruthy();
+    expect(isRadiatorKind(radSm.kind)).toBe(true);
+    expect(isRadiatorKind(radMd.kind)).toBe(true);
+    expect(isRadiatorKind(radLg.kind)).toBe(true);
+    expect(radSm.w).toBeLessThan(radMd.w);
+    expect(radMd.w).toBeLessThan(radLg.w);
+    expect(RADIATOR_COLORS.length).toBeGreaterThanOrEqual(4);
+
+    const winWall = {
+      id: 'win_u_test',
+      x1: 100,
+      y1: 200,
+      x2: 360,
+      y2: 200,
+      thickness: 20,
+      material: 'glass' as const,
+      occlusionHz: 1150,
+      attenuation: 0.52,
+    };
+    const radFront = snapWallMountToWall(
+      [winWall],
+      { id: 'r1', kind: 'radiator_md', x: 200, y: 218, w: radMd.w, h: radMd.h, solid: false },
+      { allowWindowWalls: true },
+    );
+    expect(radFront.snapped).toBe(true);
+    expect(radFront.side).toBe('front');
+    expect(radFront.item.y + radFront.item.h / 2).toBeGreaterThan(200);
+
+    const radBack = snapWallMountToWall(
+      [winWall],
+      { id: 'r2', kind: 'radiator_sm', x: 200, y: 176, w: radSm.w, h: radSm.h, solid: false },
+      { allowWindowWalls: true },
+    );
+    expect(radBack.snapped).toBe(true);
+    expect(radBack.side).toBe('back');
+    expect(radBack.item.y + radBack.item.h / 2).toBeLessThan(200);
+
+    // 2. Slimmer stone semi-round teacher_desk
+    const tDesk = FURNITURE_CATALOG.find((p) => p.kind === 'teacher_desk')!;
+    expect(tDesk.w).toBeLessThanOrEqual(80);
+    expect(tDesk.h).toBeLessThanOrEqual(42);
+    expect(STONE_COLORS.some((c) => c.hex.toUpperCase() === tDesk.defaultColor.toUpperCase())).toBe(true);
+    const cls = getMap('classroom');
+    const clsDesk = cls.furniture.find((f) => f.id === 'cls_teacher_desk')!;
+    expect(clsDesk.w).toBeLessThan(130);
+    expect(clsDesk.color?.toUpperCase()).toBe('#CEC8BD');
+
+    // 3. Free-size magnetic whiteboard flush on wall with exact custom width, height & mountY
+    expect(WHITEBOARD_COLORS.length).toBeGreaterThanOrEqual(4);
+    const brickWall = {
+      id: 'w_brick_main',
+      x1: 100,
+      y1: 400,
+      x2: 500,
+      y2: 400,
+      thickness: 20,
+      material: 'brick' as const,
+      occlusionHz: 280,
+      attenuation: 0.1,
+      color: '#A84E3A',
+      heightM: 3.1,
+      plasters: [{ side: 'front' as const, u1: 0, u2: 1, color: '#F4EFE6' }],
+    };
+    const board = computeWallMountedBoardItem({
+      id: 'wb_custom',
+      wall: brickWall,
+      side: 'front',
+      u1: 0.2,
+      u2: 0.7,
+      heightM: 1.45,
+      mountY: 0.85,
+      color: '#F7F9FB',
+    });
+    expect(board.kind).toBe('free_whiteboard');
+    expect(board.w).toBeCloseTo(200, 0);
+    expect(board.heightM).toBe(1.45);
+    expect(board.mountY).toBe(0.85);
+    expect(board.y + board.h / 2).toBeGreaterThan(400 + 10);
+
+    // 4. Strictly wall-only free-size window cutter & in-place width resizing
+    expect(WINDOW_FRAME_COLORS.length).toBeGreaterThanOrEqual(5);
+    expect(isWallWindowTarget(brickWall)).toBe(true);
+    expect(isWallWindowTarget(winWall)).toBe(false);
+    const rejectedMissing = insertFreeWallWindow([brickWall], 'missing_wall', 50, 150);
+    expect(rejectedMissing.ok).toBe(false);
+    expect(rejectedMissing.windowWall).toBeNull();
+    expect(rejectedMissing.walls).toHaveLength(1);
+
+    const hedgeWall = {
+      id: 'w_hedge',
+      x1: 0,
+      y1: 0,
+      x2: 300,
+      y2: 0,
+      thickness: 20,
+      material: 'hedge' as const,
+      occlusionHz: 780,
+      attenuation: 0.42,
+    };
+    const rejectedHedge = insertFreeWallWindow([hedgeWall], 'w_hedge', 40, 180);
+    expect(rejectedHedge.ok).toBe(false);
+    expect(rejectedHedge.walls).toHaveLength(1);
+
+    const cut = insertFreeWallWindow([brickWall], 'w_brick_main', 120, 260, {
+      winSillM: 0.95,
+      winHeightM: 1.35,
+      winFrameColor: '#24272B',
+    });
+    expect(cut.ok).toBe(true);
+    expect(cut.walls).toHaveLength(3);
+    const created = cut.windowWall!;
+    expect(created.id.startsWith('win_u_')).toBe(true);
+    expect(created.thickness).toBe(20);
+    expect(created.winBaseMaterial).toBe('brick');
+    expect(created.winSillM).toBe(0.95);
+    expect(created.winHeightM).toBe(1.35);
+    expect(created.winFrameColor).toBe('#24272B');
+    expect(Math.hypot(created.x2 - created.x1, created.y2 - created.y1)).toBe(140);
+    // Remapped one-sided plaster preserved across left stub, window knee/header, and right stub
+    expect(cut.walls[0].plasters?.length).toBe(1);
+    expect(cut.walls[1].plasters?.length).toBe(1);
+    expect(cut.walls[2].plasters?.length).toBe(1);
+
+    // Resize window wider from 140px -> 220px seamlessly shrinking collinear brick neighbor stubs
+    const widened = resizeWindowWallWidth(cut.walls, created.id, 220);
+    const wWin = widened.find((w) => w.id === created.id)!;
+    expect(Math.hypot(wWin.x2 - wWin.x1, wWin.y2 - wWin.y1)).toBe(220);
+    const totalLen = widened.reduce((acc, w) => acc + Math.hypot(w.x2 - w.x1, w.y2 - w.y1), 0);
+    expect(totalLen).toBe(400);
+
+    // Full `.openfloor.json` serialization round-trip preserves all new properties
+    const m = cloneMap(studioMap);
+    m.walls = widened;
+    m.furniture = [radFront.item, board];
+    const rt = applyCustomMapPatch(parseMapFile(serializeMapFile(m))!.patch);
+    const rtWin = rt.walls.find((w) => w.id === created.id)!;
+    expect(rtWin.winSillM).toBe(0.95);
+    expect(rtWin.winHeightM).toBe(1.35);
+    expect(rtWin.winBaseMaterial).toBe('brick');
+    expect(rtWin.winFrameColor).toBe('#24272B');
+    const rtBoard = rt.furniture.find((f) => f.id === 'wb_custom')!;
+    expect(rtBoard.kind).toBe('free_whiteboard');
+    expect(rtBoard.heightM).toBe(1.45);
+    expect(rtBoard.mountY).toBe(0.85);
+    expect(rt.furniture.find((f) => f.id === 'r1')?.kind).toBe('radiator_md');
+  });
+
+  it('supports raised school floor plinths (elevM), wall footings, stacked dais/stairs, auto-matched step_stairs & round-trip persistence', () => {
+    expect(FLOOR_ELEV_PRESETS.some((p) => Math.abs(p.value - 0.3) < 0.01)).toBe(true);
+    expect(FLOOR_ELEV_PRESETS.some((p) => Math.abs(p.value - 0.45) < 0.01)).toBe(true);
+
+    const m = cloneMap(studioMap);
+    // Keep index 0 yard at 0m, add a raised 3-step (+0.45m) school room, lawn, pool, F2 & rooftop slabs
+    const room = buildRoomElements({
+      x: 400,
+      y: 400,
+      w: 500,
+      h: 360,
+      wallMaterial: 'brick',
+      floorPresetIdx: 0,
+      doorSide: 'south',
+      withDoorFrame: true,
+      withWindows: false,
+      withPrivateZone: false,
+      roomName: 'School Hall',
+      level: 0,
+      elevM: 0.45,
+    });
+    expect(room.floor.elevM).toBe(0.45);
+    m.floors = [
+      m.floors[0],
+      room.floor,
+      { id: 'fl_lawn', x: 100, y: 100, w: 200, h: 200, surface: 'grass', color: '#789A56' },
+      { id: 'fl_pool', x: 100, y: 360, w: 120, h: 120, surface: 'water', color: '#4E98A0' },
+      { id: 'fl_f2', x: 400, y: 400, w: 500, h: 360, surface: 'terrazzo', color: '#E2DDD4', level: 1, elevM: 0.45 },
+      { id: 'fl_roof', x: 400, y: 400, w: 500, h: 360, surface: 'stone', color: '#C8C3B8', level: 2, elevM: 0.45 },
+    ];
+    m.walls = [...room.walls];
+
+    // Yard stays at 0m; ground school floor rises to 0.45m; F2 & rooftop sit flush above the 0.45 + 2.92 = 3.37m ground walls
+    const s1 = getStoryBaseY(m, 1);
+    const s2 = getStoryBaseY(m, 2);
+    expect(s1).toBeCloseTo(3.37, 3);
+    expect(s2).toBeCloseTo(6.37, 3);
+    expect(getFloorElevation(m, 200, 200, 0)).toBeCloseTo(0, 3);
+    expect(getFloorElevation(m, 650, 580, 0)).toBeCloseTo(0.45, 3);
+    expect(getFloorElevation(m, 650, 580, s1)).toBeCloseTo(s1 + 0.45, 3);
+    expect(getFloorElevation(m, 650, 580, s2)).toBeCloseTo(s2 + 0.45, 3);
+    expect(elevationToStoryLevel(0.45)).toBe(0);
+    expect(elevationToStoryLevel(3.45)).toBe(1);
+    expect(elevationToStoryLevel(6.45)).toBe(2);
+
+    // Perimeter & interior walls of raised school rise to 0.45m; perpendicular yard fence stays at 0m
+    expect(getFloorSlabBaseElevation(m, 400, 580, 0, 12)).toBeCloseTo(0.45, 3);
+    for (const w of room.walls) {
+      expect(getWallBaseElevation(m, w)).toBeCloseTo(0.45, 3);
+    }
+    expect(
+      getWallBaseElevation(m, { x1: 400, y1: 400, x2: 200, y2: 400, level: 0 }),
+    ).toBeCloseTo(0, 3);
+
+    // Stone dais & interior flight stairs stack cleanly on top of the +0.45m classroom floor
+    m.furniture = [
+      { id: 'dais_1', kind: 'stone_dais', x: 460, y: 440, w: 180, h: 90, solid: false, level: 0 },
+      { id: 'st_in', kind: 'stairs', x: 740, y: 440, w: 80, h: 120, solid: false, level: 0, baseElevM: 0 },
+      // Entrance 3-step stairs placed right at north yard edge (slightly overlapping top edge of slab)
+      { id: 'entry_steps', kind: 'step_stairs', x: 580, y: 350, w: 140, h: 60, solid: false, level: 0, heightM: 0.45 },
+    ];
+    expect(getFloorElevation(m, 550, 485, 0.45)).toBeCloseTo(0.45 + STONE_DAIS_HEIGHT_M, 3);
+    expect(getFloorElevation(m, 780, 500, 0.8)).toBeCloseTo(0.45 + STAIR_FLIGHT_RISE_M * 0.5, 2);
+
+    // Smooth entry stair ramp from yard (y=350 -> 0m) up through midpoint (y=380 -> 0.225m) to raised floor (y=410 -> 0.45m)
+    expect(getFloorElevation(m, 650, 350, 0)).toBeCloseTo(0, 2);
+    expect(getFloorElevation(m, 650, 380, 0.2)).toBeCloseTo(0.225, 2);
+    expect(getFloorElevation(m, 650, 404, 0.38)).toBeCloseTo(0.405, 2);
+    expect(getFloorElevation(m, 650, 430, 0.45)).toBeCloseTo(0.45, 2);
+
+    // Auto-match detects adjacent raised floor elevation (and returns null far away in the yard)
+    expect(
+      findAdjacentRaisedFloorElev(m.floors, { x: 580, y: 330, w: 140, h: 56, level: 0 }),
+    ).toBeCloseTo(0.45, 2);
+    expect(
+      findAdjacentRaisedFloorElev(m.floors, { x: 100, y: 800, w: 140, h: 56, level: 0 }),
+    ).toBeNull();
+
+    // Bulk helper raises all non-grass/non-water building slabs uniformly across levels 0/1/2
+    const raised2 = setSchoolBuildingElevation(m.floors, 0.3);
+    expect(raised2.count).toBe(3); // room.floor, fl_f2, fl_roof (excludes base yard, lawn, pool)
+    expect(raised2.floors[0].elevM).toBeUndefined();
+    expect(raised2.floors[1].elevM).toBe(0.3);
+    expect(raised2.floors[2].elevM).toBeUndefined(); // grass
+    expect(raised2.floors[3].elevM).toBeUndefined(); // water
+    expect(raised2.floors[4].elevM).toBe(0.3);
+    expect(raised2.floors[5].elevM).toBe(0.3);
+
+    const reset = setSchoolBuildingElevation(raised2.floors, 0);
+    expect(reset.floors[1].elevM).toBeUndefined();
+
+    // `.openfloor.json` serialization & patch round-trip preserves `FloorRegion.elevM` & `step_stairs.heightM`
+    const rt = applyCustomMapPatch(parseMapFile(serializeMapFile(m))!.patch);
+    expect(rt.floors[1].elevM).toBe(0.45);
+    expect(rt.floors[4].elevM).toBe(0.45);
+    expect(rt.floors[5].elevM).toBe(0.45);
+    expect(rt.floors[2].elevM).toBeUndefined();
+    expect(rt.furniture.find((f) => f.id === 'entry_steps')?.heightM).toBe(0.45);
+  });
+
+  it('levels all walls uniformly via WallSegment.baseElevM and renders continuous overhead door lintel walls', () => {
+    const m = cloneMap(studioMap);
+    m.floors = [m.floors[0]]; // NO raised FloorRegion slabs at all!
+    m.walls = [
+      {
+        id: 'w_brick',
+        x1: 400,
+        y1: 200,
+        x2: 400,
+        y2: 600,
+        thickness: 20,
+        material: 'brick',
+        heightM: 3.6,
+        occlusionHz: 280,
+        attenuation: 0.1,
+        plasters: [{ side: 'front', u1: 0, u2: 1, v1: 0, v2: 1, color: '#F4EFE6' }],
+      },
+      {
+        id: 'w_hedge',
+        x1: 100,
+        y1: 100,
+        x2: 260,
+        y2: 100,
+        thickness: 18,
+        material: 'hedge',
+        occlusionHz: 1800,
+        attenuation: 0.72,
+      },
+    ];
+
+    // Raise all building walls uniformly by 3 steps (+0.45m), leaving yard hedge at 0m by default
+    const leveled = setAllWallsBaseElevation(m.walls, 0.45);
+    expect(leveled.count).toBe(1);
+    expect(leveled.walls[0].baseElevM).toBe(0.45);
+    expect(leveled.walls[1].baseElevM).toBeUndefined();
+    m.walls = leveled.walls;
+
+    expect(getWallBaseElevation(m, m.walls[0])).toBeCloseTo(0.45, 3);
+    expect(getWallMountBaseElevation(m, 408, 400, 0, 22)).toBeCloseTo(0.45, 3);
+    expect(getWallMountBaseElevation(m, 180, 100, 0, 22)).toBeCloseTo(0, 3);
+
+    // Cut a single_door into the raised 3.6m brick wall -> preserves baseElevM on both stubs
+    const rawDoor = {
+      id: 'd1',
+      kind: 'single_door' as const,
+      x: 367,
+      y: 390,
+      w: 66,
+      h: 20,
+      rotation: Math.PI / 2,
+      solid: false,
+    };
+    const cut = splitWallsForDoorway(m.walls, rawDoor);
+    expect(cut.didCut).toBe(true);
+    const brickStubs = cut.walls.filter((w) => w.material === 'brick');
+    expect(brickStubs.length).toBe(2);
+    expect(brickStubs[0].baseElevM).toBe(0.45);
+    expect(brickStubs[1].baseElevM).toBe(0.45);
+
+    // Door lintel helper restores the continuous brick header + one-sided interior plaster ABOVE the door!
+    const doorBase = getWallMountBaseElevation({ floors: m.floors, walls: cut.walls }, 400, 400, 0, 56);
+    expect(doorBase).toBeCloseTo(0.45, 3);
+    const lintel = findDoorFlankingWallLintel(cut.walls, cut.door, doorBase, (wl) =>
+      getWallBaseElevation(m, wl),
+    );
+    expect(lintel).not.toBeNull();
+    expect(lintel!.material).toBe('brick');
+    expect(lintel!.spanPx).toBeCloseTo(66, 0);
+    expect(lintel!.botYRelM).toBeCloseTo(getDoorHeaderBottomM('single_door'), 3);
+    expect(lintel!.topYRelM).toBeCloseTo(3.6, 2);
+    expect(lintel!.coats.length).toBe(1);
+    expect(lintel!.coats[0].color).toBe('#F4EFE6');
+
+    // Iron double door keeps forged transom grille unobstructed (lintel starts at 2.96m -> 3.60m)
+    const gateStubs = [
+      { id: 'g1', x1: 8736, y1: 8544, x2: 8736, y2: 8259, thickness: 20, material: 'brick' as const, heightM: 3.6, baseElevM: 0.45, occlusionHz: 280, attenuation: 0.1 },
+      { id: 'g2', x1: 8736, y1: 8725, x2: 8736, y2: 9763, thickness: 20, material: 'brick' as const, heightM: 3.6, baseElevM: 0.45, occlusionHz: 280, attenuation: 0.1 },
+    ];
+    const gateLintel = findDoorFlankingWallLintel(
+      gateStubs,
+      { kind: 'iron_double_door', x: 8652, y: 8629, w: 168, h: 24, rotation: Math.PI / 2 },
+      0.45,
+      (wl) => wl.baseElevM ?? 0,
+    );
+    expect(gateLintel).not.toBeNull();
+    expect(gateLintel!.spanPx).toBe(181); // seamlessly bridges 8544..8725!
+    expect(gateLintel!.botYRelM).toBeCloseTo(2.96, 2);
+    expect(gateLintel!.topYRelM).toBeCloseTo(3.6, 2);
+
+    // Opposite door rotation flips plaster coat side cleanly
+    const flippedLintel = findDoorFlankingWallLintel(
+      cut.walls,
+      { ...cut.door, rotation: -Math.PI / 2 },
+      doorBase,
+      (wl) => getWallBaseElevation(m, wl),
+    );
+    expect(flippedLintel!.coats[0].side).toBe('back');
+
+    // Freestanding door with no flanking wall gets no lintel
+    expect(
+      findDoorFlankingWallLintel(
+        cut.walls,
+        { kind: 'single_door', x: 1200, y: 1200, w: 66, h: 20, rotation: 0 },
+        0,
+        () => 0,
+      ),
+    ).toBeNull();
+
+    // `.openfloor.json` round-trip preserves WallSegment.baseElevM
+    m.walls = cut.walls;
+    const rt = applyCustomMapPatch(parseMapFile(serializeMapFile(m))!.patch);
+    expect(rt.walls.find((w) => w.material === 'brick')?.baseElevM).toBe(0.45);
+    expect(setAllWallsBaseElevation(rt.walls, 0).walls.every((w) => w.baseElevM === undefined)).toBe(true);
+  });
+
+  it('provides free-size adjustable-height stage (free_stage, default 3 steps = 0.45m) & adjustable stone_dais with 4-corner resize & step_stairs auto-match', () => {
+    const preset = FURNITURE_CATALOG.find((p) => p.kind === 'free_stage');
+    expect(preset).toBeDefined();
+    expect(preset!.solid).toBe(false);
+    expect(DEFAULT_FREE_STAGE_HEIGHT_M).toBeCloseTo(0.45, 3);
+    expect(isDaisOrStageKind('free_stage')).toBe(true);
+    expect(isDaisOrStageKind('stone_dais')).toBe(true);
+    expect(isDaisOrStageKind('table')).toBe(false);
+
+    // Defaults & custom heights (including 1-step 0.15m!)
+    expect(getDaisHeightM({ kind: 'free_stage' })).toBeCloseTo(0.45, 3);
+    expect(getDaisHeightM({ kind: 'stone_dais' })).toBeCloseTo(0.22, 3);
+    expect(getDaisHeightM({ kind: 'free_stage', heightM: 0.6 })).toBeCloseTo(0.6, 3);
+    expect(getDaisHeightM({ kind: 'stone_dais', heightM: 0.15 })).toBeCloseTo(0.15, 3);
+
+    const m = cloneMap(studioMap);
+    m.floors = [
+      m.floors[0],
+      { id: 'fl_hall', x: 600, y: 200, w: 300, h: 300, surface: 'terrazzo', color: '#E2DDD4', elevM: 0.45 },
+    ];
+    m.furniture = [
+      { id: 'st_yard', kind: 'free_stage', x: 180, y: 200, w: 140, h: 90, color: '#C9C3B8', solid: false, heightM: 0.45 },
+      { id: 'st_low', kind: 'free_stage', x: 180, y: 360, w: 96, h: 72, color: '#B68A5C', solid: false, heightM: 0.15 },
+      { id: 'st_inside', kind: 'free_stage', x: 650, y: 260, w: 120, h: 80, color: '#C9C3B8', solid: false, heightM: 0.3 },
+      { id: 'lect_on_stage', kind: 'teacher_desk_lectern', x: 220, y: 220, w: 60, h: 40, solid: true },
+    ];
+
+    // Walkable elevations match yard 0.45m (3 steps), 0.15m (1 step), and stacked 0.45 + 0.30 = 0.75m
+    expect(getFloorElevation(m, 250, 245, 0)).toBeCloseTo(0.45, 3);
+    expect(getFloorElevation(m, 228, 396, 0)).toBeCloseTo(0.15, 3);
+    expect(getFloorElevation(m, 710, 300, 0.45)).toBeCloseTo(0.75, 3);
+
+    // 4-corner resize support works on free_stage; furniture sitting on top wins hit-testing
+    const bounds = resolveResizableBounds(m, { kind: 'furniture', id: 'st_yard' });
+    expect(bounds).not.toBeNull();
+    expect(bounds!.furnitureId).toBe('st_yard');
+    expect(hitTestMapElement(m, 250, 240, 'all', 0)).toEqual({ kind: 'furniture', id: 'lect_on_stage' });
+    expect(hitTestMapElement(m, 190, 210, 'all', 0)).toEqual({ kind: 'furniture', id: 'st_yard' });
+
+    // step_stairs placed next to a yard free_stage auto-matches its exact 0.45m (3-step) height
+    expect(
+      findAdjacentRaisedFloorElev(
+        m.floors,
+        { x: 200, y: 298, w: 100, h: 44, level: 0 },
+        56,
+        m.furniture,
+      ),
+    ).toBeCloseTo(0.45, 2);
+
+    // `.openfloor.json` round-trip preserves free_stage & 1-step 0.15m height without clamping to 0.25!
+    const rt = applyCustomMapPatch(parseMapFile(serializeMapFile(m))!.patch);
+    expect(rt.furniture.find((f) => f.id === 'st_yard')?.kind).toBe('free_stage');
+    expect(rt.furniture.find((f) => f.id === 'st_yard')?.heightM).toBe(0.45);
+    expect(rt.furniture.find((f) => f.id === 'st_low')?.heightM).toBe(0.15);
+  });
+
+  it('supports slim adjustable-height brick pillars and rich outdoor/indoor floor surfaces incl. football_turf', () => {
+    const pillarPreset = FURNITURE_CATALOG.find((p) => p.kind === 'pillar');
+    expect(pillarPreset).toBeDefined();
+    expect(pillarPreset!.w).toBe(20);
+    expect(pillarPreset!.h).toBe(20);
+    expect(pillarPreset!.defaultColor).toBe(DEFAULT_PILLAR_BRICK_COLOR);
+
+    expect(getPillarHeightM({})).toBe(DEFAULT_PILLAR_HEIGHT_M);
+    expect(getPillarHeightM({ heightM: 3.6 })).toBe(3.6);
+    expect(getPillarHeightM({ heightM: 6.2 })).toBe(6.2);
+    expect(getPillarHeightM({ heightM: 9.0 })).toBe(6.5);
+    expect(getPillarHeightM({ heightM: 0.45 })).toBe(0.8);
+
+    // Rich floor preset catalog includes vivid football pitch, sport courts, asphalt, brick pavers, ceramic, marble, concrete
+    expect(FLOOR_PRESETS.length).toBeGreaterThanOrEqual(24);
+    const pitchPreset = FLOOR_PRESETS.find((fp) => fp.surface === 'football_turf');
+    expect(pitchPreset).toBeDefined();
+    expect(isOutdoorGroundSurface('football_turf')).toBe(true);
+    expect(isOutdoorGroundSurface('sport_court')).toBe(true);
+    expect(isOutdoorGroundSurface('asphalt')).toBe(true);
+    expect(isOutdoorGroundSurface('cement_tile')).toBe(true);
+    expect(isOutdoorGroundSurface('ceramic')).toBe(false);
+    expect(isOutdoorGroundSurface('marble')).toBe(false);
+
+    const m = cloneMap(getMap('blank'));
+    m.walls = [
+      {
+        id: 'w1',
+        x1: 200,
+        y1: 200,
+        x2: 900,
+        y2: 200,
+        thickness: 20,
+        material: 'brick',
+        heightM: 3.6,
+        occlusionHz: 320,
+        attenuation: 0.48,
+      },
+      {
+        id: 'w2',
+        x1: 200,
+        y1: 200,
+        x2: 200,
+        y2: 320,
+        thickness: 20,
+        material: 'half',
+        heightM: 1.2,
+        occlusionHz: 1800,
+        attenuation: 0.14,
+      },
+    ];
+    // Dominant height ignores low half-wall dividers and snaps right to the 3.6m school brick wall
+    expect(getDominantWallHeightM(m.walls, 0)).toBe(3.6);
+
+    const newSurfaces = [
+      'football_turf',
+      'sport_court',
+      'asphalt',
+      'cement_tile',
+      'brick_paver',
+      'ceramic',
+      'marble',
+      'concrete',
+    ] as const;
+    m.floors = [
+      m.floors[0],
+      ...newSurfaces.map((surface, i) => ({
+        id: `fl_${surface}`,
+        x: 100 + i * 240,
+        y: 120,
+        w: 200,
+        h: 140,
+        surface,
+        color: '#2B8C45',
+        accentColor: '#217036',
+      })),
+    ];
+
+    // Raising the school building keeps outdoor football turf, sport court, and asphalt at yard level (0m)
+    const lifted = setSchoolBuildingElevation(m.floors, 0.45);
+    expect(lifted.floors.find((f) => f.surface === 'football_turf')?.elevM).toBeUndefined();
+    expect(lifted.floors.find((f) => f.surface === 'sport_court')?.elevM).toBeUndefined();
+    expect(lifted.floors.find((f) => f.surface === 'asphalt')?.elevM).toBeUndefined();
+    expect(lifted.floors.find((f) => f.surface === 'cement_tile')?.elevM).toBeUndefined();
+    expect(lifted.floors.find((f) => f.surface === 'ceramic')?.elevM).toBe(0.45);
+    expect(lifted.floors.find((f) => f.surface === 'marble')?.elevM).toBe(0.45);
+    expect(lifted.floors.find((f) => f.surface === 'brick_paver')?.elevM).toBe(0.45);
+    expect(lifted.floors.find((f) => f.surface === 'concrete')?.elevM).toBe(0.45);
+    expect(lifted.count).toBe(4);
+
+    // Tall brick pillar (5.4m) + all new floor surfaces round-trip cleanly through `.openfloor.json`
+    m.furniture = [
+      {
+        id: 'pil_tall',
+        kind: 'pillar',
+        x: 400,
+        y: 400,
+        w: 20,
+        h: 20,
+        color: '#8F3E32',
+        heightM: 5.4,
+        solid: true,
+      },
+    ];
+    const rt = applyCustomMapPatch(parseMapFile(serializeMapFile(m))!.patch);
+    for (const surface of newSurfaces) {
+      expect(rt.floors.some((f) => f.surface === surface)).toBe(true);
+    }
+    expect(rt.furniture.find((f) => f.id === 'pil_tall')?.heightM).toBe(5.4);
+  });
+
+  it('stacks upper-story walls flush onto tall/elevated lower walls with zero clipping and snaps magnetically', () => {
+    const m = cloneMap(getMap('blank'));
+    // Empty map keeps standard 3.0m / 6.0m story heights for backward compatibility
+    expect(getStoryBaseY(m, 0)).toBe(0);
+    expect(getStoryBaseY(m, 1)).toBe(3.0);
+    expect(getStoryBaseY(m, 2)).toBe(6.0);
+
+    // School-style ground floor: 0.45m raised terrazzo slab + 3.60m brick walls (top = 4.05m)
+    m.floors.push({
+      id: 'fl_school',
+      x: 200,
+      y: 200,
+      w: 600,
+      h: 400,
+      surface: 'terrazzo',
+      color: '#D9D3C7',
+      elevM: 0.45,
+    });
+    const lowerNorth = {
+      id: 'w_n',
+      x1: 200,
+      y1: 200,
+      x2: 800,
+      y2: 200,
+      thickness: 20,
+      material: 'brick' as const,
+      baseElevM: 0.45,
+      heightM: 3.6,
+      occlusionHz: 500,
+      attenuation: 0.08,
+    };
+    const lowerShort = {
+      id: 'w_short',
+      x1: 200,
+      y1: 720,
+      x2: 500,
+      y2: 720,
+      thickness: 20,
+      material: 'brick' as const,
+      heightM: 2.92,
+      occlusionHz: 500,
+      attenuation: 0.08,
+    };
+    m.walls.push(
+      lowerNorth,
+      { ...lowerNorth, id: 'w_s', y1: 600, y2: 600 },
+      { ...lowerNorth, id: 'w_w', x1: 200, y1: 200, x2: 200, y2: 600 },
+      { ...lowerNorth, id: 'w_e', x1: 800, y1: 200, x2: 800, y2: 600 },
+      lowerShort,
+    );
+
+    // Dominant story 1 base adapts cleanly to 0.45 + 3.60 = 4.05m (NOT hardcoded 3.0m!)
+    expect(getStoryBaseY(m, 1)).toBeCloseTo(4.05, 3);
+    expect(getStoryBaseY(m, 2)).toBeCloseTo(7.05, 3);
+    expect(elevationToStoryLevel(2.5)).toBe(1); // default 3.0m threshold = 1.85m
+    expect(elevationToStoryLevel(2.5, m)).toBe(0); // dynamic 4.05m threshold = 2.90m
+    expect(elevationToStoryLevel(4.05, m)).toBe(1);
+
+    // Stacked upper wall on the 4.05m school wall sits flush at Y = 4.05m (zero sink/clip)
+    const upperNorth = {
+      id: 'w_u_n',
+      x1: 200,
+      y1: 200,
+      x2: 800,
+      y2: 200,
+      thickness: 20,
+      material: 'brick' as const,
+      heightM: 3.2,
+      level: 1 as const,
+      occlusionHz: 500,
+      attenuation: 0.08,
+    };
+    // Stacked upper wall on the shorter 2.92m garden wall sits directly on its 2.92m top (no floating gap!)
+    const upperShort = {
+      id: 'w_u_short',
+      x1: 200,
+      y1: 720,
+      x2: 500,
+      y2: 720,
+      thickness: 20,
+      material: 'brick' as const,
+      heightM: 2.8,
+      level: 1 as const,
+      occlusionHz: 500,
+      attenuation: 0.08,
+    };
+    m.walls.push(upperNorth, upperShort);
+
+    expect(findSupportingLowerWallTopY(m, upperNorth)).toBeCloseTo(4.05, 3);
+    expect(getWallWorldBaseY(m, upperNorth)).toBeCloseTo(4.05, 3);
+    expect(findSupportingLowerWallTopY(m, upperShort)).toBeCloseTo(2.92, 3);
+    expect(getWallWorldBaseY(m, upperShort)).toBeCloseTo(2.92, 3);
+
+    // Seamless vertical stacking flag detects lower walls that hold an upper wall
+    expect(hasStackedUpperWall(m, lowerNorth)).toBe(true);
+    expect(hasStackedUpperWall(m, lowerShort)).toBe(true);
+    expect(hasStackedUpperWall(m, m.walls.find((w) => w.id === 'w_s')!)).toBe(false);
+
+    // Upper-story story 2 base now adapts to 4.05 + 3.20 = 7.25m!
+    expect(getStoryBaseY(m, 2)).toBeCloseTo(7.25, 3);
+
+    // Floor 2 slab elevation tracks dynamic 4.05m story height
+    m.floors.push({
+      id: 'fl_2',
+      x: 200,
+      y: 200,
+      w: 600,
+      h: 400,
+      surface: 'ceramic',
+      color: '#E5E7EB',
+      level: 1,
+    });
+    expect(getFloorElevation(m, 500, 400, undefined, 1)).toBeCloseTo(4.05, 3);
+
+    // Magnetic snapping on Floor 2 reaches down to Floor 1 walls when includeLowerLevel = true
+    const noLower = snapToWallAnchor(m.walls, 505, 608, 28, 20, 1, false);
+    expect(noLower.snapped).toBe(false);
+    const withLower = snapToWallAnchor(m.walls, 505, 608, 28, 20, 1, true);
+    expect(withLower.snapped).toBe(true);
+    expect(withLower.y).toBe(600);
+    expect(withLower.fromLowerLevel).toBe(true);
+
+    const lineSnap = snapPointToWallLines(m.walls, 792, 591, 20, 1, undefined, true);
+    expect(lineSnap.snappedX).toBe(true);
+    expect(lineSnap.x).toBe(800);
+    expect(lineSnap.snappedY).toBe(true);
+    expect(lineSnap.y).toBe(600);
+  });
+
+  it('blocks mid-air placement on upper floors while allowing placement on lower walls, doors, pillars, and upper slabs', () => {
+    const m = cloneMap(getMap('blank'));
+    // Ground-floor walled room at (200,200) -> (600,500) with a doorway gap on south wall and a standalone pillar
+    m.floors.push({
+      id: 'fl_g',
+      x: 200,
+      y: 200,
+      w: 400,
+      h: 300,
+      surface: 'terrazzo',
+      color: '#D8D2C6',
+      elevM: 0.45,
+    });
+    m.walls.push(
+      { id: 'gn', x1: 200, y1: 200, x2: 600, y2: 200, thickness: 20, material: 'brick', heightM: 3.6, baseElevM: 0.45, occlusionHz: 500, attenuation: 0.08 },
+      { id: 'gw', x1: 200, y1: 200, x2: 200, y2: 500, thickness: 20, material: 'brick', heightM: 3.6, baseElevM: 0.45, occlusionHz: 500, attenuation: 0.08 },
+      { id: 'ge', x1: 600, y1: 200, x2: 600, y2: 500, thickness: 20, material: 'brick', heightM: 3.6, baseElevM: 0.45, occlusionHz: 500, attenuation: 0.08 },
+      { id: 'gs1', x1: 200, y1: 500, x2: 360, y2: 500, thickness: 20, material: 'brick', heightM: 3.6, baseElevM: 0.45, occlusionHz: 500, attenuation: 0.08 },
+      { id: 'gs2', x1: 440, y1: 500, x2: 600, y2: 500, thickness: 20, material: 'brick', heightM: 3.6, baseElevM: 0.45, occlusionHz: 500, attenuation: 0.08 },
+      // Non-load-bearing hedge should NOT support Floor 2 walls
+      { id: 'ghedge', x1: 900, y1: 200, x2: 1200, y2: 200, thickness: 20, material: 'hedge', heightM: 1.5, occlusionHz: 2000, attenuation: 0.7 },
+    );
+    m.furniture.push(
+      { id: 'gdoor', kind: 'doorway', x: 360, y: 490, w: 80, h: 20, color: '#78350F', solid: false },
+      { id: 'gpillar', kind: 'pillar', x: 740, y: 290, w: 20, h: 20, color: '#B46248', solid: true, heightM: 3.6 },
+    );
+
+    // Walls on Floor 2: valid over lower brick wall & across doorway lintel, rejected in mid-air or over hedge
+    expect(isUpperLevelWallSupported(m, 200, 200, 600, 200, 1)).toBe(true);
+    expect(isUpperLevelWallSupported(m, 200, 500, 600, 500, 1)).toBe(true);
+    expect(isUpperLevelWallSupported(m, 900, 900, 1200, 900, 1)).toBe(false);
+    expect(isUpperLevelWallSupported(m, 900, 200, 1200, 200, 1)).toBe(false);
+    // Partially cantilevered wall (starts on brick wall, extends into open yard) is blocked
+    expect(isUpperLevelWallSupported(m, 500, 200, 900, 200, 1)).toBe(false);
+
+    // Floor slab & room on Floor 2: allowed spanning lower walled room, blocked floating in open air
+    expect(isUpperLevelFloorSupported(m, 200, 200, 400, 300, 1)).toBe(true);
+    expect(isUpperLevelFloorSupported(m, 1000, 1000, 300, 300, 1)).toBe(false);
+    expect(isUpperLevelRoomSupported(m, 200, 200, 400, 300, 1)).toBe(true);
+    expect(isUpperLevelRoomSupported(m, 1000, 1000, 300, 300, 1)).toBe(false);
+
+    // Before placing a Floor 2 slab, interior furniture/seats/zones CANNOT float inside the hollow room!
+    expect(hasUpperLevelSurfaceAt(m, 400, 350, 1)).toBe(false);
+    expect(hasUpperLevelStructureAt(m, 750, 300, 1)).toBe(true);
+    expect(
+      isUpperLevelItemSupported(m, { kind: 'desk', x: 360, y: 320, w: 80, h: 50, level: 1 }, 1),
+    ).toBe(false);
+    expect(isUpperLevelPointSupported(m, 400, 350, 1)).toBe(false);
+    expect(isUpperLevelZoneSupported(m, 260, 260, 240, 180, 1)).toBe(false);
+
+    // Pillar & railing CAN rest directly on a lower-story pillar/wall even before a slab is poured
+    expect(
+      isUpperLevelItemSupported(m, { kind: 'pillar', x: 740, y: 290, w: 20, h: 20, level: 1 }, 1),
+    ).toBe(true);
+    expect(
+      isUpperLevelItemSupported(m, { kind: 'pillar', x: 1100, y: 1100, w: 20, h: 20, level: 1 }, 1),
+    ).toBe(false);
+    expect(
+      isUpperLevelItemSupported(m, { kind: 'railing', x: 250, y: 194, w: 120, h: 12, level: 1 }, 1),
+    ).toBe(true);
+
+    // Door on Floor 2 requires a Floor 2 wall (cannot float even above a Floor 1 wall!)
+    expect(
+      isUpperLevelItemSupported(m, { kind: 'doorway', x: 360, y: 190, w: 80, h: 20, level: 1 }, 1),
+    ).toBe(false);
+
+    // Now add the Floor 2 slab + a Floor 2 wall → interior partition walls, desks, seats, zones, and doors become valid!
+    m.floors.push({ id: 'fl_2', x: 200, y: 200, w: 400, h: 300, surface: 'ceramic', color: '#E2E8F0', level: 1 });
+    m.walls.push({ id: 'un', x1: 200, y1: 200, x2: 600, y2: 200, thickness: 20, material: 'brick', heightM: 3.0, level: 1, occlusionHz: 500, attenuation: 0.08 });
+
+    expect(isUpperLevelWallSupported(m, 400, 200, 400, 500, 1)).toBe(true);
+    expect(
+      isUpperLevelItemSupported(m, { kind: 'desk', x: 360, y: 320, w: 80, h: 50, level: 1 }, 1),
+    ).toBe(true);
+    expect(
+      isUpperLevelItemSupported(m, { kind: 'doorway', x: 360, y: 190, w: 80, h: 20, level: 1 }, 1),
+    ).toBe(true);
+    expect(isUpperLevelPointSupported(m, 400, 350, 1)).toBe(true);
+    expect(isUpperLevelZoneSupported(m, 260, 260, 240, 180, 1)).toBe(true);
+    // Open yard outside the Floor 2 slab stays blocked!
+    expect(isUpperLevelPointSupported(m, 950, 350, 1)).toBe(false);
+    // Ground floor (level 0) is always unrestricted
+    expect(isUpperLevelWallSupported(m, 1200, 1200, 1500, 1200, 0)).toBe(true);
+    expect(isUpperLevelPointSupported(m, 1200, 1200, 0)).toBe(true);
+  });
+
+  it('supports rendered cement walls (doors, windows, plaster, lintels, stacking, round-trip) and uniform semi-dark cement_tile presets', () => {
+    const cementPreset = WALL_PRESETS.find((w) => w.material === 'cement');
+    expect(cementPreset).toBeDefined();
+    expect(cementPreset?.thickness).toBe(19);
+    expect(cementPreset?.occlusionHz).toBe(310);
+    expect(cementPreset?.attenuation).toBe(0.14);
+
+    // Build a full cement-walled room & cut doorway + free window
+    const room = buildRoomElements({
+      x: 200,
+      y: 200,
+      w: 440,
+      h: 320,
+      wallMaterial: 'cement',
+      wallHeightM: 3.4,
+      floorPresetIdx: 0,
+      doorSide: 'south',
+      withDoorFrame: true,
+      withWindows: false,
+      withPrivateZone: false,
+      roomName: 'Cement Hall',
+      level: 0,
+    });
+    expect(room.walls.length).toBeGreaterThanOrEqual(4);
+    expect(room.walls.every((w) => w.material === 'cement')).toBe(true);
+    expect(isWallWindowTarget(room.walls[0])).toBe(true);
+    expect(isWallPlasterable(room.walls[0])).toBe(true);
+
+    // Door lintel preserves 'cement' material from flanking walls
+    const m = cloneMap(getMap('blank'));
+    m.walls = [...room.walls];
+    const door = room.doorway!;
+    const lintel = findDoorFlankingWallLintel(m.walls, door, 0, (wl) => getWallBaseElevation(m, wl));
+    expect(lintel?.material).toBe('cement');
+
+    // Free window cut into north cement wall preserves winBaseMaterial: 'cement' & resizes with cement filler stubs
+    const north = m.walls.find((w) => w.y1 === 200 && w.y2 === 200)!;
+    const winCut = insertFreeWallWindow(m.walls, north.id, 120, 240, { winSillM: 0.9, winHeightM: 1.35 });
+    const winSeg = winCut.walls.find((w) => w.id.startsWith('win_u_'))!;
+    expect(winSeg).toBeDefined();
+    expect(winSeg.winBaseMaterial).toBe('cement');
+    const shrunk = resizeWindowWallWidth(winCut.walls, winSeg.id, 80, 120);
+    expect(shrunk.some((w) => w.material === 'cement' && w.id !== north.id)).toBe(true);
+
+    // Dynamic Floor 2 base adapts to 3.40m cement walls & allows stacking Floor 2 walls atop
+    m.walls = winCut.walls;
+    expect(getStoryBaseY(m, 1)).toBeCloseTo(3.4, 3);
+    expect(isUpperLevelWallSupported(m, 200, 200, 640, 200, 1)).toBe(true);
+
+    // File export/import round-trip keeps both material: 'cement' and winBaseMaterial: 'cement'
+    const rt = applyCustomMapPatch(parseMapFile(serializeMapFile(m))!.patch);
+    expect(rt.walls.some((w) => w.material === 'cement')).toBe(true);
+    expect(rt.walls.find((w) => w.id.startsWith('win_u_'))?.winBaseMaterial).toBe('cement');
+
+    // Uniform semi-dark cement_tile presets are registered & default primary preset is semi-dark gray
+    const cementTiles = FLOOR_PRESETS.filter((f) => f.surface === 'cement_tile');
+    expect(cementTiles.length).toBeGreaterThanOrEqual(3);
+    expect(cementTiles[0].color).toBe('#6E747A');
+    expect(cementTiles[0].accentColor).toBe('#484E54');
+    expect(isOutdoorGroundSurface('cement_tile')).toBe(true);
+  });
+
+  it('supports free-size cantilevered brick balconies (4-corner resize, walkable, all 4 open sides) and walkable top-flush roof_slab overlays', () => {
+    const preset = FURNITURE_CATALOG.find((f) => f.kind === 'brick_balcony');
+    expect(preset).toBeDefined();
+    expect(preset?.defaultColor).toBe('#A84E3A');
+    expect(preset?.defaultAccent).toBe('#6E747A');
+
+    expect(getBalconyOpenSide(0)).toBe('north');
+    expect(getBalconyOpenSide(Math.PI / 2)).toBe('east');
+    expect(getBalconyOpenSide(Math.PI)).toBe('south');
+    expect(getBalconyOpenSide((3 * Math.PI) / 2)).toBe('west');
+    expect(getBalconyParapetHeightM({})).toBeCloseTo(1.05, 3);
+    expect(getBalconyParapetHeightM({ heightM: 1.35 })).toBeCloseTo(1.35, 3);
+
+    // School map with 0.45m slab + 3.60m brick walls (story 1 = 4.05m)
+    const m = cloneMap(getMap('blank'));
+    m.walls.push(
+      { id: 'sn', x1: 200, y1: 200, x2: 600, y2: 200, thickness: 20, material: 'brick', baseElevM: 0.45, heightM: 3.6, occlusionHz: 280, attenuation: 0.1 },
+      { id: 'ss', x1: 200, y1: 500, x2: 600, y2: 500, thickness: 20, material: 'brick', baseElevM: 0.45, heightM: 3.6, occlusionHz: 280, attenuation: 0.1 },
+    );
+    expect(getStoryBaseY(m, 1)).toBeCloseTo(4.05, 3);
+
+    // 1) A roof_slab placed on Floor 1 becomes walkable on Floor 2 at 4.05m AND supports Floor 2 flooring directly atop it
+    const roof = {
+      id: 'rf_cls',
+      kind: 'roof_slab' as const,
+      x: 200,
+      y: 200,
+      w: 400,
+      h: 300,
+      color: '#E7E2D8',
+      accent: '#474F58',
+      solid: false,
+    };
+    m.furniture.push(roof);
+    expect(getFloorElevation(m, 400, 350, 4.05)).toBeCloseTo(4.05, 3);
+    expect(hasUpperLevelSurfaceAt(m, 400, 350, 1)).toBe(true);
+    expect(isUpperLevelFloorSupported(m, 220, 220, 360, 260, 1)).toBe(true);
+    // roof_slab itself is also 4-corner resizable!
+    expect(resolveResizableBounds(m, { kind: 'furniture', id: 'rf_cls' })?.rect).toMatchObject({
+      x: 200,
+      y: 200,
+      w: 400,
+      h: 300,
+    });
+
+    // 2) Cantilevered brick_balcony is ALWAYS allowed freely on Floor 2 even extending over open yard (mid-air)!
+    const balcony = {
+      id: 'bal_1',
+      kind: 'brick_balcony' as const,
+      x: 240,
+      y: 500,
+      w: 280,
+      h: 110,
+      rotation: Math.PI / 2, // open east — bounding box stays axis-aligned!
+      color: '#B46248',
+      accent: '#575D63',
+      heightM: 1.15,
+      solid: false,
+      level: 1 as const,
+    };
+    expect(isUpperLevelItemSupported(m, balcony, 1)).toBe(true);
+    expect(
+      isUpperLevelItemSupported(m, { kind: 'brick_balcony', x: 1800, y: 1800, w: 220, h: 120, level: 2 }, 2),
+    ).toBe(true);
+
+    m.furniture.push(balcony);
+    // Walkable at exact 4.05m dynamic story 1 level even far along the non-square x-axis (east openSide)
+    expect(getFloorElevation(m, 490, 555, 4.05)).toBeCloseTo(4.05, 3);
+    // Acts as a valid upper-story deck supporting seats, tables & extra floor overlays inside it
+    expect(hasUpperLevelSurfaceAt(m, 490, 555, 1)).toBe(true);
+    expect(isUpperLevelPointSupported(m, 490, 555, 1)).toBe(true);
+    expect(hitTestMapElement(m, 490, 555, 'furniture', 1)).toEqual({ kind: 'furniture', id: 'bal_1' });
+
+    // 4-corner resize works even when rotation = PI/2 (east open side)!
+    const bounds = resolveResizableBounds(m, { kind: 'furniture', id: 'bal_1' });
+    expect(bounds?.furnitureId).toBe('bal_1');
+    const snap = captureRoomResizeSnapshot(m, bounds!)!;
+    const grown = computeResizedRect(snap.origRect, 'se', 620, 680, { minW: 40, minH: 40 });
+    const resized = computeResizedRoomFromSnapshot(snap, grown);
+    const updatedBal = resized.furniture.find((f) => f.id === 'bal_1')!;
+    expect(updatedBal.w).toBe(380);
+    expect(updatedBal.h).toBe(180);
+
+    // Round-trip through `.openfloor.json` preserves kind, parapet height, brick/deck colors & level
+    const rt = applyCustomMapPatch(parseMapFile(serializeMapFile(m))!.patch);
+    const rtBal = rt.furniture.find((f) => f.id === 'bal_1');
+    expect(rtBal?.kind).toBe('brick_balcony');
+    expect(rtBal?.heightM).toBe(1.15);
+    expect(rtBal?.color).toBe('#B46248');
+    expect(rtBal?.accent).toBe('#575D63');
+    expect(rtBal?.level).toBe(1);
+  });
+
+  it('steeper chainable stone stairs & resizable turning landing support 2-3 flight L/U-turn switchbacks', () => {
+    const stairPreset = FURNITURE_CATALOG.find((p) => p.kind === 'stairs')!;
+    const platPreset = FURNITURE_CATALOG.find((p) => p.kind === 'platform')!;
+    // Steeper default run: 64px (~1.45m) for 1.0m rise (~34.5° slope)
+    expect(stairPreset.w).toBe(112);
+    expect(stairPreset.h).toBe(64);
+    const slopeDeg = (Math.atan2(STAIR_FLIGHT_RISE_M, stairPreset.h / 44) * 180) / Math.PI;
+    expect(slopeDeg).toBeGreaterThan(33);
+    expect(slopeDeg).toBeLessThan(37);
+    // Double-wide default landing fits two parallel 112px flights side-by-side (U-turn)
+    expect(platPreset.w).toBe(224);
+    expect(platPreset.h).toBe(112);
+
+    // 1. Chain 2 steep flights straight up (+Y): 0 -> 1.0m -> 2.0m
+    const f1 = {
+      id: 'st_1',
+      kind: 'stairs' as const,
+      x: 400,
+      y: 200,
+      w: 112,
+      h: 64,
+      rotation: 0,
+      solid: false,
+    };
+    const s2 = snapStairChain([f1], {
+      id: 'st_2',
+      kind: 'stairs',
+      x: 404,
+      y: 260,
+      w: 112,
+      h: 64,
+      rotation: 0,
+      solid: false,
+    });
+    expect(s2.snapped).toBe(true);
+    expect(s2.snapMode).toBe('straight');
+    expect(s2.item.y).toBe(264);
+    expect(s2.item.baseElevM).toBeCloseTo(1.0, 2);
+
+    // 2. Snap a turning landing flush-left at top of flight 2 (leaving x=[512..624] free for U-turn return!)
+    const platSnap = snapStairChain([f1, s2.item], {
+      id: 'plat_mid',
+      kind: 'platform',
+      x: 408,
+      y: 325,
+      w: 224,
+      h: 112,
+      rotation: 0,
+      solid: false,
+    });
+    expect(platSnap.snapped).toBe(true);
+    expect(platSnap.snapMode).toBe('landing');
+    expect(platSnap.item.x).toBe(400);
+    expect(platSnap.item.y).toBe(328);
+    expect(platSnap.item.rotation).toBe(0);
+    expect(platSnap.item.baseElevM).toBeCloseTo(1.0, 2);
+    expect(platSnap.topElevM).toBeCloseTo(2.0, 2);
+
+    // 3. Snap a second landing edge-to-edge alongside the first at the EXACT same height
+    const platExt = snapStairChain([f1, s2.item, platSnap.item], {
+      id: 'plat_ext',
+      kind: 'platform',
+      x: 618,
+      y: 332,
+      w: 224,
+      h: 112,
+      rotation: 0,
+      solid: false,
+    });
+    expect(platExt.snapped).toBe(true);
+    expect(platExt.snapMode).toBe('landing_extend');
+    expect(platExt.item.x).toBe(624);
+    expect(platExt.item.y).toBe(328);
+    expect(platExt.item.baseElevM).toBeCloseTo(1.0, 2);
+
+    // 4. Snap flight 3 as a 180° U-turn switchback right beside flight 2 (explicit rotation = PI)
+    const uTurnExplicit = snapStairChain([f1, s2.item, platSnap.item], {
+      id: 'st_3',
+      kind: 'stairs',
+      x: 510,
+      y: 270,
+      w: 112,
+      h: 64,
+      rotation: Math.PI,
+      solid: false,
+    });
+    expect(uTurnExplicit.snapped).toBe(true);
+    expect(uTurnExplicit.snapMode).toBe('u_turn');
+    expect(uTurnExplicit.item.x).toBe(512); // flush beside f2 [400..512] with 0 overlap!
+    expect(uTurnExplicit.item.y).toBe(264);
+    expect(uTurnExplicit.item.baseElevM).toBeCloseTo(2.0, 2);
+    expect(uTurnExplicit.topElevM).toBeCloseTo(3.0, 2);
+
+    // 4b. Auto-orient U-turn even when user hasn't pressed R yet (rotation = 0, cursor beside incoming flight)
+    const uTurnAuto = snapStairChain([f1, s2.item, platSnap.item], {
+      id: 'st_3_auto',
+      kind: 'stairs',
+      x: 515,
+      y: 266,
+      w: 112,
+      h: 64,
+      rotation: 0,
+      solid: false,
+    });
+    expect(uTurnAuto.snapped).toBe(true);
+    expect(uTurnAuto.snapMode).toBe('u_turn');
+    expect(uTurnAuto.item.x).toBe(512);
+    expect(uTurnAuto.item.y).toBe(264);
+    expect(Math.abs(Math.abs(uTurnAuto.item.rotation ?? 0) - Math.PI)).toBeLessThan(0.01);
+    expect(uTurnAuto.item.baseElevM).toBeCloseTo(2.0, 2);
+
+    // 5. Chain flight 4 (3.0 -> 4.0m) straight off the U-turn flight 3 heading -Y
+    const s4 = snapStairChain([f1, s2.item, platSnap.item, uTurnExplicit.item], {
+      id: 'st_4',
+      kind: 'stairs',
+      x: 514,
+      y: 205,
+      w: 112,
+      h: 64,
+      rotation: Math.PI,
+      solid: false,
+    });
+    expect(s4.snapped).toBe(true);
+    expect(s4.snapMode).toBe('straight');
+    expect(s4.item.x).toBe(512);
+    expect(s4.item.y).toBe(200);
+    expect(s4.item.baseElevM).toBeCloseTo(3.0, 2);
+    expect(s4.topElevM).toBeCloseTo(4.0, 2);
+
+    // 6. Also verify 90° L-turn departing East (+X) off the right edge of the landing
+    const lTurn = snapStairChain([f1, s2.item, platSnap.item], {
+      id: 'st_l',
+      kind: 'stairs',
+      x: 622,
+      y: 350,
+      w: 112,
+      h: 64,
+      rotation: -Math.PI / 2,
+      solid: false,
+    });
+    expect(lTurn.snapped).toBe(true);
+    expect(lTurn.snapMode).toBe('l_turn');
+    expect(lTurn.item.baseElevM).toBeCloseTo(2.0, 2);
+
+    // 7. Also verify 3-flight straight chain -> landing at +3.0m -> U-turn flight 4 (3->4m)
+    const s3Straight = snapStairChain([f1, s2.item], {
+      id: 'st_3s',
+      kind: 'stairs',
+      x: 400,
+      y: 330,
+      w: 112,
+      h: 64,
+      rotation: 0,
+      solid: false,
+    });
+    expect(s3Straight.item.baseElevM).toBeCloseTo(2.0, 2);
+    const plat3 = snapStairChain([f1, s2.item, s3Straight.item], {
+      id: 'plat_3',
+      kind: 'platform',
+      x: 400,
+      y: 392,
+      w: 224,
+      h: 112,
+      rotation: 0,
+      solid: false,
+    });
+    expect(plat3.snapped).toBe(true);
+    expect(plat3.topElevM).toBeCloseTo(3.0, 2);
+
+    // 8. East-West stair snaps an axis-aligned (rotation = 0, swapped w/h) landing so 4-corner resize works!
+    const ewStair = {
+      id: 'st_ew',
+      kind: 'stairs' as const,
+      x: 800,
+      y: 500,
+      w: 112,
+      h: 64,
+      rotation: -Math.PI / 2, // climbs +X
+      solid: false,
+    };
+    const ewPlat = snapStairChain([ewStair], {
+      id: 'plat_ew',
+      kind: 'platform',
+      x: 880,
+      y: 495,
+      w: 224,
+      h: 112,
+      rotation: 0,
+      solid: false,
+    });
+    expect(ewPlat.snapped).toBe(true);
+    expect(ewPlat.item.rotation).toBe(0);
+    expect(ewPlat.item.w).toBe(112);
+    expect(ewPlat.item.h).toBe(224);
+
+    // 9. Smooth walkability across 2 flights -> landing (+2.0m) -> U-turn flight 3 -> flight 4 (+4.0m) + 4-corner resize
+    const m = cloneMap(getMap('blank'));
+    m.furniture = [f1, s2.item, platSnap.item, uTurnExplicit.item, s4.item, ewPlat.item];
+    expect(getFloorElevation(m, 456, 232, 0.4)).toBeCloseTo(0.5, 2); // mid flight 1
+    expect(getFloorElevation(m, 456, 296, 1.3)).toBeCloseTo(1.5, 2); // mid flight 2
+    expect(getFloorElevation(m, 456, 384, 1.95)).toBeCloseTo(2.0, 2); // on turning landing (left)
+    expect(getFloorElevation(m, 568, 384, 2.0)).toBeCloseTo(2.0, 2); // turning right across landing
+    expect(getFloorElevation(m, 568, 296, 2.3)).toBeCloseTo(2.5, 2); // mid U-turn flight 3
+    expect(getFloorElevation(m, 568, 232, 3.3)).toBeCloseTo(3.5, 2); // mid flight 4
+
+    // 4-corner free resize works on both North-South and East-West snapped landings
+    const pBounds = resolveResizableBounds(m, { kind: 'furniture', id: 'plat_mid' });
+    expect(pBounds?.furnitureId).toBe('plat_mid');
+    const ewBounds = resolveResizableBounds(m, { kind: 'furniture', id: 'plat_ew' });
+    expect(ewBounds?.furnitureId).toBe('plat_ew');
+  });
+
+  it('keeps Floor 1 ceiling at raised building wall height despite longer yard walls and aligns Floor 2 deck to top stair step', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const raw = fs.readFileSync(
+      path.resolve(process.cwd(), 'public/school-stairs-f2-fixed.openfloor.json'),
+      'utf8',
+    );
+    const parsed = parseMapFile(raw);
+    expect(parsed).toBeTruthy();
+    const m = applyCustomMapPatch(parsed!.patch);
+
+    // 1. Long 3.60m yard perimeter fences at y=0 MUST NOT drag Floor 1 ceiling down below building walls (0.45 + 3.60 = 4.05m)!
+    expect(getStoryBaseY(m, 1)).toBeCloseTo(4.05, 2);
+    // Floor 2 exterior brick walls sit flush on Floor 2 deck (4.45m) with height 3.60m -> 8.05m
+    expect(getStoryBaseY(m, 2)).toBeCloseTo(8.05, 2);
+
+    // 2. Top of final U-turn stair flight (0.45 + 3.0 + 1.0 = 4.45m) yields exact +0.40m offset above 4.05m ceiling
+    expect(getStairTopElevOffsetForStory(m, 1)).toBeCloseTo(0.4, 2);
+
+    // 3. Kitchen interior walls seal inside the flat dropped kitchen ceiling (3.10..3.16m, right under 3.17m landing soffit)
+    const kwHoriz = m.walls.find((w) => w.id === 'wall_mxcbs131_g1dh')!;
+    const kwVertN = m.walls.find((w) => w.id === 'wall_mxcbr9tb_izvc')!;
+    const kwVertS = m.walls.find((w) => w.id === 'wall_mxcbr9tb_izvc_s')!;
+    expect(kwHoriz.heightM).toBeCloseTo(2.68, 2);
+    expect(kwVertN.heightM).toBeCloseTo(2.68, 2);
+    expect(kwVertS.heightM).toBeCloseTo(3.6, 2);
+    const kitchenCeilings = m.furniture.filter(
+      (it) => it.kind === 'roof_slab' && typeof it.heightM === 'number' && it.heightM < 3.5,
+    );
+    expect(kitchenCeilings.length).toBe(2);
+    expect(kitchenCeilings[0].heightM).toBeCloseTo(3.16, 2);
+
+    // 4. All 4 chained stair flights + turning landing stayed untouched & climb smoothly 0.45 -> 4.45m -> Floor 2 deck!
+    expect(getFloorElevation(m, 8100, 7850, 0.45)).toBeCloseTo(0.45, 2); // clear kitchen floor under dropped ceiling
+    expect(getFloorElevation(m, 8256, 8064, 0.9)).toBeCloseTo(0.95, 2); // mid flight 1 (rot PI: climbs -Y)
+    expect(getFloorElevation(m, 8256, 8000, 1.9)).toBeCloseTo(1.95, 2); // mid flight 2
+    expect(getFloorElevation(m, 8256, 7936, 2.9)).toBeCloseTo(2.95, 2); // mid flight 3
+    expect(getFloorElevation(m, 8256, 7848, 3.4)).toBeCloseTo(3.45, 2); // landing east (turning)
+    expect(getFloorElevation(m, 8144, 7848, 3.45)).toBeCloseTo(3.45, 2); // landing west (turning)
+    expect(getFloorElevation(m, 8144, 7936, 3.85)).toBeCloseTo(3.95, 2); // mid final U-turn flight 4 (rot 0: climbs +Y)
+    // Stepping right off the top edge of flight 4 (y = 7968) onto Floor 2 slab at exact 4.45m!
+    expect(getFloorElevation(m, 8144, 7980, 4.42)).toBeCloseTo(4.45, 2);
+    expect(getFloorElevation(m, 7800, 8500, 4.45)).toBeCloseTo(4.45, 2); // Floor 2 west wing
+    expect(getFloorElevation(m, 8500, 8900, 4.45)).toBeCloseTo(4.45, 2); // Floor 2 east wing
+    // Stairwell opening directly above landing & flight 3 has NO Floor 2 slab blocking headroom
+    const f2Slabs = m.floors.filter((fl) => fl.level === 1);
+    expect(f2Slabs.length).toBe(6);
+    for (const fl of f2Slabs) {
+      const overlapsStairwell =
+        Math.min(fl.x + fl.w, 8312) > Math.max(fl.x, 8088) &&
+        Math.min(fl.y + fl.h, 7968) > Math.max(fl.y, 7792);
+      expect(overlapsStairwell).toBe(false);
+    }
+    // 12 wall-top classroom/hall ceilings (4.05m) + 2 flat dropped kitchen ceilings (3.16m) = 14
+    const roofs = m.furniture.filter((it) => it.kind === 'roof_slab' && (it.level ?? 0) === 0);
+    expect(roofs.length).toBe(14);
   });
 });

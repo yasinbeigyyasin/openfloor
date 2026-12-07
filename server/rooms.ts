@@ -494,7 +494,10 @@ function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
         color: typeof f?.color === 'string' ? f.color.slice(0, 32) : '#F1E6D6',
         accentColor: typeof f?.accentColor === 'string' ? f.accentColor.slice(0, 32) : undefined,
         rounded: typeof f?.rounded === 'number' ? clampFinite(f.rounded, 0, 200, 0) : undefined,
-        level: (f?.level === 1 ? 1 : 0) as 0 | 1,
+        level: (f?.level === 2 ? 2 : f?.level === 1 ? 1 : 0) as 0 | 1 | 2,
+        ...(typeof f?.elevM === 'number' && Number.isFinite(f.elevM) && f.elevM > 0.005
+          ? { elevM: Number(clampFinite(f.elevM, 0, 2.0, 0).toFixed(2)) }
+          : {}),
       }))
     : [];
 
@@ -532,9 +535,13 @@ function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
         x2: clampFinite(w?.x2, 0, MAX_COORD_X, 200),
         y2: clampFinite(w?.y2, 0, MAX_COORD_Y, 64),
         thickness: clampFinite(w?.thickness, 6, 40, 14),
-        material: (w?.material === 'brick' || w?.material === 'glass' || w?.material === 'hedge' || w?.material === 'half'
+        material: (w?.material === 'brick' ||
+        w?.material === 'cement' ||
+        w?.material === 'glass' ||
+        w?.material === 'hedge' ||
+        w?.material === 'half'
           ? w.material
-          : 'solid') as 'solid' | 'brick' | 'glass' | 'hedge' | 'half',
+          : 'solid') as 'solid' | 'brick' | 'cement' | 'glass' | 'hedge' | 'half',
         occlusionHz: clampFinite(w?.occlusionHz, 260, 12000, 520),
         attenuation: clampFinite(w?.attenuation, 0.1, 1, 0.34),
         color:
@@ -542,7 +549,7 @@ function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
             ? w.color.trim()
             : undefined,
         heightM: typeof w?.heightM === 'number' ? clampFinite(w.heightM, 0.8, 6.5, 2.92) : undefined,
-        level: (w?.level === 1 ? 1 : 0) as 0 | 1,
+        level: (w?.level === 2 ? 2 : w?.level === 1 ? 1 : 0) as 0 | 1 | 2,
         ...(Array.isArray(w?.plasters) && w.plasters.length > 0
           ? {
               plasters: w.plasters
@@ -561,12 +568,14 @@ function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
                       ? p.color.trim()
                       : '#F4EFE6';
                   const side = (p?.side === 'back' ? 'back' : 'front') as 'front' | 'back';
+                  const finish = p?.finish === 'brick' ? ('brick' as const) : undefined;
                   return {
                     side,
                     u1,
                     u2,
                     ...(v1 > 0.001 || v2 < 0.999 ? { v1, v2 } : {}),
                     color,
+                    ...(finish ? { finish } : {}),
                   };
                 })
                 .filter(
@@ -574,6 +583,21 @@ function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
                     p.u2 - p.u1 >= 0.01 && (p.v2 ?? 1) - (p.v1 ?? 0) >= 0.04,
                 ),
             }
+          : {}),
+        ...(typeof w?.winSillM === 'number' && Number.isFinite(w.winSillM)
+          ? { winSillM: Number(clampFinite(w.winSillM, 0.1, 5.0, 0.86).toFixed(2)) }
+          : {}),
+        ...(typeof w?.winHeightM === 'number' && Number.isFinite(w.winHeightM)
+          ? { winHeightM: Number(clampFinite(w.winHeightM, 0.25, 5.5, 1.45).toFixed(2)) }
+          : {}),
+        ...(w?.winBaseMaterial === 'brick' || w?.winBaseMaterial === 'cement' || w?.winBaseMaterial === 'solid'
+          ? { winBaseMaterial: w.winBaseMaterial as 'solid' | 'brick' | 'cement' }
+          : {}),
+        ...(typeof w?.winFrameColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(w.winFrameColor.trim())
+          ? { winFrameColor: w.winFrameColor.trim() }
+          : {}),
+        ...(typeof w?.baseElevM === 'number' && Number.isFinite(w.baseElevM) && w.baseElevM > 0.005
+          ? { baseElevM: Number(clampFinite(w.baseElevM, 0, 2.0, 0).toFixed(2)) }
           : {}),
       }))
     : [];
@@ -584,13 +608,22 @@ function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
         kind: typeof it?.kind === 'string' ? it.kind.slice(0, 32) : 'round_table',
         x: clampFinite(it?.x, 0, MAX_COORD_X, 500),
         y: clampFinite(it?.y, 0, MAX_COORD_Y, 500),
-        w: clampFinite(it?.w, 8, 2400, 64),
-        h: clampFinite(it?.h, 8, 2400, 64),
+        w: clampFinite(it?.w, 6, 2400, 64),
+        h: clampFinite(it?.h, 4, 2400, 64),
         rotation: typeof it?.rotation === 'number' && Number.isFinite(it.rotation) ? it.rotation : 0,
         color: typeof it?.color === 'string' ? it.color.slice(0, 32) : undefined,
         accent: typeof it?.accent === 'string' ? it.accent.slice(0, 32) : undefined,
         solid: Boolean(it?.solid),
-        level: (it?.level === 1 ? 1 : 0) as 0 | 1,
+        level: (it?.level === 2 ? 2 : it?.level === 1 ? 1 : 0) as 0 | 1 | 2,
+        ...(typeof it?.baseElevM === 'number' && Number.isFinite(it.baseElevM) && it.baseElevM > 0.001
+          ? { baseElevM: Number(clampFinite(it.baseElevM, 0, 6, 0).toFixed(2)) }
+          : {}),
+        ...(typeof it?.heightM === 'number' && Number.isFinite(it.heightM) && it.heightM > 0.05
+          ? { heightM: Number(clampFinite(it.heightM, 0.08, 6.5, 1.2).toFixed(2)) }
+          : {}),
+        ...(typeof it?.mountY === 'number' && Number.isFinite(it.mountY) && it.mountY >= 0
+          ? { mountY: Number(clampFinite(it.mountY, 0, 5.0, 0.95).toFixed(2)) }
+          : {}),
       }))
     : [];
 
@@ -607,7 +640,7 @@ function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
         s?.style === 'wood'
           ? s.style
           : 'office') as 'office' | 'stool' | 'lounge' | 'cushion' | 'wood',
-        level: (s?.level === 1 ? 1 : 0) as 0 | 1,
+        level: (s?.level === 2 ? 2 : s?.level === 1 ? 1 : 0) as 0 | 1 | 2,
       }))
     : [];
 

@@ -251,17 +251,17 @@ export const classroomMap: MapDefinition = {
       accent: '#B88D61',
       solid: true,
     },
-    // Curved D-front teacher desk in upper-right along the step-up edge (0.78 m × 0.38 m), facing West
+    // Slim stone curved D-front teacher desk in upper-right along the step-up edge, facing West
     {
       id: 'cls_teacher_desk',
       kind: 'teacher_desk',
-      x: 1344 - 78,
-      y: 468 - 38,
-      w: 156,
-      h: 76,
+      x: 1344 - 58,
+      y: 468 - 30,
+      w: 116,
+      h: 60,
       rotation: Math.PI / 2,
-      color: '#9C714A',
-      accent: '#3B7EA1',
+      color: '#CEC8BD',
+      accent: '#56524B',
       solid: true,
     },
     // Class door (South wall, 0.75 m wide, just left of step line x=1274, opens inward North)

@@ -1,10 +1,14 @@
 export type MapId = 'studio' | 'classroom' | 'garden' | 'blank';
 
+export type StoryLevel = 0 | 1 | 2;
+
 export type LightingMood = 'day' | 'sunset' | 'night';
 
-export type WallMaterial = 'solid' | 'brick' | 'glass' | 'hedge' | 'half';
+export type WallMaterial = 'solid' | 'brick' | 'cement' | 'glass' | 'hedge' | 'half';
 
 export type WallPlasterSide = 'front' | 'back';
+
+export type WallFaceFinish = 'plaster' | 'brick';
 
 export interface WallPlasterPatch {
   /** Which face of the wall: 'front' (+local Z, right of x1->x2) or 'back' (-local Z, left) */
@@ -15,8 +19,10 @@ export interface WallPlasterPatch {
   /** Normalized vertical span on the plasterable wall shaft (0..1, v1 < v2; default 0..1 full height) */
   v1?: number;
   v2?: number;
-  /** Plaster coat hex color (e.g. '#F4EFE6') */
+  /** Surface coat hex color (e.g. '#F4EFE6' plaster or '#C9A462' yellow brick) */
   color: string;
+  /** Surface finish material on this face region: 'plaster' (default) or 'brick' */
+  finish?: WallFaceFinish;
 }
 
 export interface WallSegment {
@@ -35,10 +41,20 @@ export interface WallSegment {
   color?: string;
   /** Optional custom wall height in meters (0.8 .. 6.5) */
   heightM?: number;
-  /** Story level: 0 = ground floor (default), 1 = second floor (+3.0m) */
-  level?: 0 | 1;
-  /** Optional partial / one-sided plaster coat regions painted onto this wall */
+  /** Story level: 0 = ground floor (0m), 1 = second floor (+3.0m), 2 = rooftop (+6.0m) */
+  level?: StoryLevel;
+  /** Optional explicit raised foundation base elevation in meters (e.g. 0.45 = 3 steps above yard), even without a FloorRegion underneath */
+  baseElevM?: number;
+  /** Optional partial / one-sided plaster or brick coat regions painted onto this wall */
   plasters?: WallPlasterPatch[];
+  /** For framed `win_*` segments: custom sill height above floor in meters */
+  winSillM?: number;
+  /** For framed `win_*` segments: custom glass opening height in meters */
+  winHeightM?: number;
+  /** For framed `win_*` segments: parent wall material preserved on knee wall & header */
+  winBaseMaterial?: 'solid' | 'brick' | 'cement';
+  /** For framed `win_*` segments: custom aluminum/uPVC/wood frame hex color */
+  winFrameColor?: string;
 }
 
 export type ZoneKind = 'private' | 'stage' | 'ambient';
@@ -65,6 +81,14 @@ export type FloorSurfaceType =
   | 'cafe_tile'
   | 'stone'
   | 'grass'
+  | 'football_turf'
+  | 'sport_court'
+  | 'asphalt'
+  | 'cement_tile'
+  | 'brick_paver'
+  | 'ceramic'
+  | 'marble'
+  | 'concrete'
   | 'gravel'
   | 'stage_wood'
   | 'water';
@@ -79,8 +103,10 @@ export interface FloorRegion {
   color: string;
   accentColor?: string;
   rounded?: number;
-  /** Story level: 0 = ground floor, 1 = walkable second-floor deck slab (+3.0m) */
-  level?: 0 | 1;
+  /** Story level: 0 = ground floor, 1 = second-floor deck slab (+3.0m), 2 = rooftop (+6.0m) */
+  level?: StoryLevel;
+  /** Optional raised plinth elevation in meters above the story base (e.g. 0.30 = 2 steps, 0.45 = 3 steps above yard) */
+  elevM?: number;
 }
 
 export type FurnitureKind =
@@ -112,7 +138,10 @@ export type FurnitureKind =
   | 'teacher_desk_lectern'
   | 'single_chair'
   | 'armchair'
+  | 'tufted_chair'
+  | 'tablet_chair'
   | 'chalkboard'
+  | 'free_whiteboard'
   | 'locker'
   | 'noticeboard'
   | 'lab_table'
@@ -124,17 +153,36 @@ export type FurnitureKind =
   | 'iron_door'
   | 'iron_double_door'
   | 'window_frame'
+  | 'wall_window'
+  | 'radiator_sm'
+  | 'radiator_md'
+  | 'radiator_lg'
   | 'stairs'
   | 'tall_stairs'
   | 'step_stairs'
+  | 'stone_dais'
+  | 'free_stage'
   | 'platform'
   | 'roof_slab'
+  | 'rooftop_deck'
+  | 'brick_balcony'
+  | 'water_tank'
+  | 'ac_unit'
   | 'canopy'
   | 'pillar'
   | 'railing'
   | 'basketball_hoop'
   | 'soccer_goal'
-  | 'volleyball_net';
+  | 'volleyball_net'
+  | 'kitchen_counter'
+  | 'kitchen_sink'
+  | 'fridge'
+  | 'stove'
+  | 'samovar'
+  | 'microwave'
+  | 'upper_cabinet'
+  | 'coffee_machine'
+  | 'dining_table';
 
 export interface FurnitureItem {
   id: string;
@@ -147,8 +195,14 @@ export interface FurnitureItem {
   color?: string;
   accent?: string;
   solid: boolean;
-  /** Story level: 0 = ground floor, 1 = second floor (+3.0m) */
-  level?: 0 | 1;
+  /** Story level: 0 = ground floor, 1 = second floor (+3.0m), 2 = rooftop (+6.0m) */
+  level?: StoryLevel;
+  /** Optional starting vertical elevation offset in meters above its story floor (e.g. chained stairs: 0, 1, 2m) */
+  baseElevM?: number;
+  /** Optional custom vertical height in meters (e.g. free-size whiteboard height) */
+  heightM?: number;
+  /** Optional custom bottom mounting height in meters above story floor (e.g. free-size whiteboard sill) */
+  mountY?: number;
   labelFa?: string;
   labelEn?: string;
 }
@@ -160,8 +214,8 @@ export interface SeatPoint {
   facing: number; // radians
   color?: string;
   style?: 'office' | 'stool' | 'lounge' | 'cushion' | 'wood';
-  /** Story level: 0 = ground floor, 1 = second floor (+3.0m) */
-  level?: 0 | 1;
+  /** Story level: 0 = ground floor, 1 = second floor (+3.0m), 2 = rooftop (+6.0m) */
+  level?: StoryLevel;
 }
 
 export interface WindowLight {

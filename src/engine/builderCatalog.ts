@@ -5,13 +5,15 @@ import type {
   FurnitureKind,
   MapDefinition,
   MapZone,
+  StoryLevel,
+  WallFaceFinish,
   WallMaterial,
   WallPlasterPatch,
   WallPlasterSide,
   WallSegment,
   ZoneKind,
 } from '../maps/types';
-import { isCircularFurniture } from './geometry';
+import { isCircularFurniture, isOutdoorGroundSurface, STAIR_FLIGHT_RISE_M } from './geometry';
 
 export type BuildTool =
   | 'select'
@@ -34,7 +36,7 @@ export type HitTarget =
   | { kind: 'zone'; id: string }
   | { kind: 'floor'; index: number };
 
-export type FurnitureCategory = 'arch' | 'school' | 'tables' | 'seating' | 'nature' | 'decor';
+export type FurnitureCategory = 'arch' | 'school' | 'tables' | 'seating' | 'pantry' | 'nature' | 'decor';
 
 export interface FurniturePreset {
   kind: FurnitureKind;
@@ -55,29 +57,41 @@ export interface FurniturePreset {
 
 export const FURNITURE_CATALOG: FurniturePreset[] = [
   // Architecture: Doors (Wood, Painted Single, Heavy Iron), Windows, Steep Stone Stairs, Platforms, Pillars, Railings
-  { kind: 'doorway', nameFa: 'درِ باز کلاس (چوبی)', nameEn: 'Open Class Door (Wood)', category: 'arch', w: 104, h: 20, solid: false, defaultColor: '#8A6340', icon: '🚪', autoCutWall: 'door' },
-  { kind: 'single_door', nameFa: 'تک‌درِ رنگی مدرن', nameEn: 'Single Painted Door', category: 'arch', w: 92, h: 20, solid: false, defaultColor: '#EFECE6', defaultAccent: '#46423D', icon: '🚪', autoCutWall: 'door' },
-  { kind: 'iron_door', nameFa: 'تک‌درِ آهنی سنگین', nameEn: 'Single Iron Door', category: 'arch', w: 96, h: 22, solid: false, defaultColor: '#3B424A', defaultAccent: '#9FB6C3', icon: '🛡️', autoCutWall: 'door' },
+  { kind: 'doorway', nameFa: 'درِ باز کلاس (چوبی)', nameEn: 'Open Class Door (Wood)', category: 'arch', w: 76, h: 20, solid: false, defaultColor: '#8A6340', icon: '🚪', autoCutWall: 'door' },
+  { kind: 'single_door', nameFa: 'تک‌درِ رنگی مدرن', nameEn: 'Single Painted Door', category: 'arch', w: 66, h: 20, solid: false, defaultColor: '#EFECE6', defaultAccent: '#46423D', icon: '🚪', autoCutWall: 'door' },
+  { kind: 'iron_door', nameFa: 'تک‌درِ آهنی سنگین', nameEn: 'Single Iron Door', category: 'arch', w: 70, h: 22, solid: false, defaultColor: '#3B424A', defaultAccent: '#9FB6C3', icon: '🛡️', autoCutWall: 'door' },
   { kind: 'iron_double_door', nameFa: 'درِ آهنی دولنگه ورودی', nameEn: 'Double Iron Gate Door', category: 'arch', w: 168, h: 24, solid: false, defaultColor: '#2E5A88', defaultAccent: '#1E242B', icon: '🔩', autoCutWall: 'door' },
   { kind: 'double_door', nameFa: 'درِ دوتکه چوبی ورودی', nameEn: 'Double Wood Entrance', category: 'arch', w: 156, h: 22, solid: false, defaultColor: '#7A5434', defaultAccent: '#B8D4DF', icon: '🏛️', autoCutWall: 'door' },
+  { kind: 'wall_window', nameFa: 'پنجره آزاد (فقط روی دیوار)', nameEn: 'Free-Size Window (Wall Only)', category: 'arch', w: 72, h: 16, solid: false, defaultColor: '#F3EFE7', defaultAccent: '#8BBAC7', icon: '🪟', autoCutWall: 'window' },
   { kind: 'window_frame', nameFa: 'پنجره قاب‌دار (برش دیوار)', nameEn: 'Framed Window (Auto-Cut)', category: 'arch', w: 168, h: 16, solid: false, defaultColor: '#F3EFE7', defaultAccent: '#8BBAC7', icon: '🪟', autoCutWall: 'window' },
-  { kind: 'stairs', nameFa: 'پله سنگی نیم‌طبقه تند (1.1m)', nameEn: 'Steep Stone Half Stairs (1.1m)', category: 'arch', w: 112, h: 104, solid: false, defaultColor: '#C2BCB2', defaultAccent: '#343A40', icon: '🪜' },
-  { kind: 'tall_stairs', nameFa: 'پله سنگی طبقه دوم تند (3.0m)', nameEn: 'Steep Stone 2nd-Floor Stairs (3m)', category: 'arch', w: 120, h: 192, solid: false, defaultColor: '#BEB8AE', defaultAccent: '#2F353B', icon: '🏗️' },
+  { kind: 'radiator_sm', nameFa: 'شوفاژ کوچک (۶ پره)', nameEn: 'Radiator · Small (6-Fin)', category: 'arch', w: 30, h: 10, solid: false, defaultColor: '#F1F2F4', defaultAccent: '#B8C0C8', icon: '♨️' },
+  { kind: 'radiator_md', nameFa: 'شوفاژ متوسط (۱۲ پره)', nameEn: 'Radiator · Medium (12-Fin)', category: 'arch', w: 54, h: 10, solid: false, defaultColor: '#F1F2F4', defaultAccent: '#B8C0C8', icon: '♨️' },
+  { kind: 'radiator_lg', nameFa: 'شوفاژ بزرگ (۲۰ پره)', nameEn: 'Radiator · Large (20-Fin)', category: 'arch', w: 84, h: 10, solid: false, defaultColor: '#F1F2F4', defaultAccent: '#B8C0C8', icon: '♨️' },
+  { kind: 'stairs', nameFa: 'پله سنگی اتصالی (شیب‌دار · 1m)', nameEn: 'Steep Chainable Stone Stairs (1.0m)', category: 'arch', w: 112, h: 64, solid: false, defaultColor: '#C2BCB2', defaultAccent: '#343A40', icon: '🪜' },
+  { kind: 'tall_stairs', nameFa: 'پله سنگی یکسره (3.0m)', nameEn: 'Full-Story Stone Stairs (3.0m)', category: 'arch', w: 120, h: 192, solid: false, defaultColor: '#BEB8AE', defaultAccent: '#2F353B', icon: '🏗️' },
   { kind: 'step_stairs', nameFa: 'پله سنگی کوتاه ورودی', nameEn: 'Steep Stone Entry Steps', category: 'arch', w: 144, h: 48, solid: false, defaultColor: '#C5BFB5', defaultAccent: '#68635B', icon: '📶' },
-  { kind: 'platform', nameFa: 'سکوی بلند / پاگرد (1.1m)', nameEn: 'Raised Deck / Landing', category: 'arch', w: 224, h: 192, solid: false, defaultColor: '#E5DAC8', defaultAccent: '#8F7A62', icon: '🧱' },
-  { kind: 'roof_slab', nameFa: 'سقف و نورگیر کلاس', nameEn: 'Roof & Skylight Slab', category: 'arch', w: 320, h: 256, solid: false, defaultColor: '#E7E2D8', defaultAccent: '#474F58', icon: '🏠' },
+  { kind: 'platform', nameFa: 'پاگرد پیچش / سطح صاف پله (تغییر سایز)', nameEn: 'Stair Turn Landing / Platform (Resizable)', category: 'arch', w: 224, h: 112, solid: false, defaultColor: '#CEC8BE', defaultAccent: '#7C7468', icon: '🧱' },
+  { kind: 'roof_slab', nameFa: 'سقف و نورگیر کلاس (ابعاد آزاد)', nameEn: 'Roof & Skylight Slab (Free-Size)', category: 'arch', w: 320, h: 256, solid: false, defaultColor: '#E7E2D8', defaultAccent: '#474F58', icon: '🏠' },
+  { kind: 'brick_balcony', nameFa: 'بالکن آجری آزاد (تغییر سایز)', nameEn: 'Free-Size Brick Balcony', category: 'arch', w: 192, h: 112, solid: false, defaultColor: '#A84E3A', defaultAccent: '#6E747A', icon: '🧱' },
+  { kind: 'rooftop_deck', nameFa: 'پشت‌بام آماده با جان‌پناه', nameEn: 'Walkable Rooftop Deck + Parapet', category: 'arch', w: 384, h: 288, solid: false, defaultColor: '#666E76', defaultAccent: '#C5BFB5', icon: '🌤️' },
+  { kind: 'water_tank', nameFa: 'منبع آب پشت‌بام', nameEn: 'Rooftop Water Tank', category: 'arch', w: 72, h: 72, solid: true, defaultColor: '#DCE2E8', defaultAccent: '#46525E', icon: '🛢️' },
+  { kind: 'ac_unit', nameFa: 'کولر آبی پشت‌بام', nameEn: 'Rooftop Evaporative Cooler', category: 'arch', w: 78, h: 78, solid: true, defaultColor: '#E2E5E8', defaultAccent: '#6A7A86', icon: '❄️' },
   { kind: 'canopy', nameFa: 'سایه‌بان حیاط / ورودی', nameEn: 'Yard Canopy / Pergola', category: 'arch', w: 256, h: 192, solid: false, defaultColor: '#D97757', defaultAccent: '#3C424A', icon: '🏕️' },
-  { kind: 'pillar', nameFa: 'ستون معماری مدرسه', nameEn: 'School Column / Pillar', category: 'arch', w: 34, h: 34, solid: true, defaultColor: '#EAE4D8', defaultAccent: '#8C6C4D', icon: '🗿' },
+  { kind: 'pillar', nameFa: 'ستون آجری باریک مدرسه', nameEn: 'Slim Brick School Pillar', category: 'arch', w: 20, h: 20, solid: true, defaultColor: '#B46248', defaultAccent: '#CFC7BA', icon: '🧱' },
   { kind: 'railing', nameFa: 'نرده و حفاظ / فنس حیاط', nameEn: 'Railing / Yard Fence', category: 'arch', w: 128, h: 14, solid: true, defaultColor: '#4E565F', defaultAccent: '#B68A5C', icon: '🚧' },
 
   // School & Classroom (incl. 5 Teacher Desk styles & sizes!)
   { kind: 'school_desk', nameFa: 'نیمکت دونفره + ۲ صندلی', nameEn: 'Double Desk + 2 Seats', category: 'school', w: 128, h: 48, solid: true, defaultColor: '#D8B68A', defaultAccent: '#5C646D', icon: '🏫', autoSeats: 2 },
   { kind: 'single_desk', nameFa: 'میز تک‌نفره + صندلی', nameEn: 'Single Desk + Seat', category: 'school', w: 68, h: 46, solid: true, defaultColor: '#D8B68A', defaultAccent: '#5C646D', icon: '📝', autoSeats: 1 },
+  { kind: 'tablet_chair', nameFa: 'صندلی دسته‌دار دانشجویی', nameEn: 'Student Tablet-Arm Chair', category: 'school', w: 50, h: 54, solid: false, defaultColor: '#1648A0', defaultAccent: '#BE7F4C', icon: '🪑', autoSeats: 1 },
   { kind: 'teacher_desk_sm', nameFa: 'میز معلم کوچک (جمع‌وجور)', nameEn: "Teacher Desk · Small", category: 'school', w: 108, h: 52, solid: true, defaultColor: '#C49A6C', defaultAccent: '#3E464E', icon: '📘', autoSeats: 1 },
-  { kind: 'teacher_desk', nameFa: 'میز معلم متوسط + کره', nameEn: "Teacher Desk · Medium", category: 'school', w: 148, h: 60, solid: true, defaultColor: '#9C714A', defaultAccent: '#3B6E8C', icon: '🌍', autoSeats: 1 },
+  { kind: 'stone_dais', nameFa: 'نیم‌سن سنگی معلم (ابعاد آزاد)', nameEn: 'Low Stone Teacher Dais', category: 'school', w: 224, h: 112, solid: false, defaultColor: '#C9C3B8', defaultAccent: '#5C574F', icon: '🪨' },
+  { kind: 'free_stage', nameFa: 'سن آزاد (۳ پله · ارتفاع دلخواه)', nameEn: 'Free-Size Stage (Adjustable)', category: 'arch', w: 176, h: 112, solid: false, defaultColor: '#C9C3B8', defaultAccent: '#5C574F', icon: '🎭' },
+  { kind: 'teacher_desk', nameFa: 'میز معلم نیم‌گرد سنگی', nameEn: 'Stone Semi-Round Teacher Desk', category: 'school', w: 76, h: 38, solid: true, defaultColor: '#CEC8BD', defaultAccent: '#56524B', icon: '🪨', autoSeats: 1 },
   { kind: 'teacher_desk_lg', nameFa: 'میز معلم بزرگ (اساتید)', nameEn: "Teacher Desk · Large", category: 'school', w: 196, h: 72, solid: true, defaultColor: '#7A5434', defaultAccent: '#2E5A88', icon: '💼', autoSeats: 1 },
   { kind: 'teacher_desk_l', nameFa: 'میز معلم Lشکل مدیریتی', nameEn: "Teacher Desk · L-Shape", category: 'school', w: 212, h: 132, solid: true, defaultColor: '#6B4E34', defaultAccent: '#38414B', icon: '🖥️', autoSeats: 1 },
   { kind: 'teacher_desk_lectern', nameFa: 'میز تدریس با تریبون کتاب', nameEn: "Teacher Lectern Desk", category: 'school', w: 126, h: 56, solid: true, defaultColor: '#A97B50', defaultAccent: '#48525C', icon: '📖', autoSeats: 1 },
+  { kind: 'free_whiteboard', nameFa: 'وایت‌برد آزاد (ابعاد دلخواه)', nameEn: 'Free-Size Whiteboard', category: 'school', w: 106, h: 8, solid: false, defaultColor: '#F7F9FB', defaultAccent: '#C2C8CE', icon: '⬜' },
   { kind: 'chalkboard', nameFa: 'تخته سیاه / وایت‌برد', nameEn: 'Chalk / Whiteboard', category: 'school', w: 280, h: 16, solid: true, defaultColor: '#264E3B', defaultAccent: '#B88D61', icon: '🧑‍🏫' },
   { kind: 'locker', nameFa: 'کمد دانش‌آموز (۳تایی)', nameEn: 'Student Lockers', category: 'school', w: 118, h: 36, solid: true, defaultColor: '#48657C', defaultAccent: '#CBD4DC', icon: '🗄️' },
   { kind: 'noticeboard', nameFa: 'تابلوی اعلانات', nameEn: 'Noticeboard', category: 'school', w: 116, h: 12, solid: false, defaultColor: '#C69D72', defaultAccent: '#6B4E34', icon: '📌' },
@@ -96,9 +110,21 @@ export const FURNITURE_CATALOG: FurniturePreset[] = [
   { kind: 'counter', nameFa: 'کانتر کافه / بار', nameEn: 'Espresso Counter', category: 'tables', w: 72, h: 196, solid: true, defaultColor: '#7D5A44', defaultAccent: '#EFE6D9', icon: '☕' },
   { kind: 'podium', nameFa: 'تریبون ارائه', nameEn: 'Stage Podium', category: 'tables', w: 36, h: 52, solid: true, defaultColor: '#5E422E', defaultAccent: '#E8D5BC', icon: '🎙️' },
 
-  // Seating
-  { kind: 'single_chair', nameFa: 'صندلی تک‌نفره کلاسی', nameEn: 'Single Class Chair', category: 'seating', w: 44, h: 44, solid: false, defaultColor: '#A97F56', defaultAccent: '#383E45', icon: '🪑', autoSeats: 1 },
-  { kind: 'armchair', nameFa: 'صندلی تک‌نفره معلم / اداری', nameEn: 'Single Executive Chair', category: 'seating', w: 52, h: 52, solid: false, defaultColor: '#3B424A', defaultAccent: '#252A30', icon: '💺', autoSeats: 1 },
+  // Seating (compact realistic classroom & visitor proportions)
+  { kind: 'single_chair', nameFa: 'صندلی تک‌نفره کلاسی', nameEn: 'Single Class Chair', category: 'seating', w: 34, h: 34, solid: false, defaultColor: '#A97F56', defaultAccent: '#383E45', icon: '🪑', autoSeats: 1 },
+  { kind: 'armchair', nameFa: 'صندلی تک‌نفره معلم / اداری', nameEn: 'Single Executive Chair', category: 'seating', w: 40, h: 40, solid: false, defaultColor: '#3B424A', defaultAccent: '#252A30', icon: '💺', autoSeats: 1 },
+  { kind: 'tufted_chair', nameFa: 'صندلی چرم لمسه پایه استیل', nameEn: 'Tufted Chrome Visitor Chair', category: 'seating', w: 40, h: 42, solid: false, defaultColor: '#1E2023', defaultAccent: '#DCE2E8', icon: '🪑', autoSeats: 1 },
+
+  // Pantry & Kitchenette (آبدارخانه)
+  { kind: 'kitchen_counter', nameFa: 'کابینت و کانتر آبدارخانه', nameEn: 'Pantry Counter & Cabinet', category: 'pantry', w: 128, h: 54, solid: true, defaultColor: '#ECE7DE', defaultAccent: '#524B44', icon: '🗄️' },
+  { kind: 'kitchen_sink', nameFa: 'کابینت سینک ظرفشویی استیل', nameEn: 'Stainless Kitchen Sink', category: 'pantry', w: 120, h: 54, solid: true, defaultColor: '#ECE7DE', defaultAccent: '#C8D0D8', icon: '🚰' },
+  { kind: 'fridge', nameFa: 'یخچال و فریزر آبدارخانه', nameEn: 'Refrigerator / Freezer', category: 'pantry', w: 66, h: 64, solid: true, defaultColor: '#D6DCE2', defaultAccent: '#4A525A', icon: '🧊' },
+  { kind: 'stove', nameFa: 'اجاق گاز ۴ شعله', nameEn: '4-Burner Gas Stove', category: 'pantry', w: 68, h: 56, solid: true, defaultColor: '#F0EEE9', defaultAccent: '#2A2E33', icon: '🔥' },
+  { kind: 'samovar', nameFa: 'میز سماور و قوری چای', nameEn: 'Samovar & Tea Station', category: 'pantry', w: 80, h: 50, solid: true, defaultColor: '#B8956A', defaultAccent: '#D8B25C', icon: '🫖' },
+  { kind: 'microwave', nameFa: 'میز مایکروویو و کتری برقی', nameEn: 'Microwave & Kettle Cart', category: 'pantry', w: 72, h: 48, solid: true, defaultColor: '#E5DFD3', defaultAccent: '#2F343A', icon: '📻' },
+  { kind: 'coffee_machine', nameFa: 'دستگاه اسپرسوساز و فنجان', nameEn: 'Coffee & Espresso Station', category: 'pantry', w: 76, h: 48, solid: true, defaultColor: '#7C5A3C', defaultAccent: '#2B3036', icon: '☕' },
+  { kind: 'upper_cabinet', nameFa: 'کابینت دیواری بالا', nameEn: 'Wall Upper Cabinet', category: 'pantry', w: 128, h: 32, solid: false, defaultColor: '#F2EDE4', defaultAccent: '#8C7A68', icon: '📦' },
+  { kind: 'dining_table', nameFa: 'میز غذاخوری آبدارخانه + ۲ صندلی', nameEn: 'Pantry Dining Table + 2 Seats', category: 'pantry', w: 112, h: 68, solid: true, defaultColor: '#C9A47A', defaultAccent: '#3B424A', icon: '🍽️', autoSeats: 2 },
   { kind: 'sofa', nameFa: 'مبل دو نفره', nameEn: 'Lounge Sofa', category: 'seating', w: 136, h: 54, solid: true, defaultColor: '#D97757', defaultAccent: '#B35B3E', icon: '🛋️' },
   { kind: 'bench', nameFa: 'نیمکت چوبی', nameEn: 'Wood Bench', category: 'seating', w: 118, h: 34, solid: true, defaultColor: '#A67C52', icon: '🪑' },
   { kind: 'pouf', nameFa: 'پاف نشیمن', nameEn: 'Floor Pouf', category: 'seating', w: 42, h: 42, solid: false, defaultColor: '#C48B3F', icon: '🟠' },
@@ -141,6 +167,17 @@ export const WALL_PRESETS: WallPreset[] = [
     descFa: 'آجر مدرسه · قطع ۹۰٪ صدا (280Hz)',
     descEn: 'Masonry brick · cuts 90% sound (280Hz)',
     swatch: '#A84E3A',
+  },
+  {
+    material: 'cement',
+    nameFa: 'دیوار سیمانی',
+    nameEn: 'Cement Wall',
+    thickness: 19,
+    occlusionHz: 310,
+    attenuation: 0.14,
+    descFa: 'نمای سیمانی مات · قطع ۸۶٪ صدا (310Hz)',
+    descEn: 'Matte rendered cement · cuts 86% sound (310Hz)',
+    swatch: '#8B9094',
   },
   {
     material: 'solid',
@@ -188,25 +225,50 @@ export const WALL_PRESETS: WallPreset[] = [
   },
 ];
 
+export type FloorPresetCategory = 'indoor' | 'yard' | 'roof';
+
 export interface FloorPreset {
   surface: FloorSurfaceType;
+  category: FloorPresetCategory;
   nameFa: string;
   nameEn: string;
   color: string;
   accentColor: string;
+  badge?: string;
 }
 
 export const FLOOR_PRESETS: FloorPreset[] = [
-  { surface: 'terrazzo', nameFa: 'موزاییک مدرسه', nameEn: 'School Terrazzo', color: '#F4F0E6', accentColor: '#DFD6C7' },
-  { surface: 'stone', nameFa: 'سنگ حیاط/راهرو', nameEn: 'Stone / Court', color: '#E3DCD0', accentColor: '#CEC5B5' },
-  { surface: 'oak', nameFa: 'پارکت بلوط', nameEn: 'Oak Wood', color: '#F1E6D6', accentColor: '#E5D6C0' },
-  { surface: 'carpet', nameFa: 'کفپوش ورزشی', nameEn: 'Court Paint', color: '#D98E6C', accentColor: '#C67B5A' },
-  { surface: 'carpet', nameFa: 'موکت سبز', nameEn: 'Sage Carpet', color: '#E2EBE3', accentColor: '#CFDEC9' },
-  { surface: 'carpet', nameFa: 'موکت آبی', nameEn: 'Slate Carpet', color: '#E1E9EF', accentColor: '#CDD8E3' },
-  { surface: 'cafe_tile', nameFa: 'کاشی بوفه/کافه', nameEn: 'Canteen Tile', color: '#F6EDE1', accentColor: '#E6D0BA' },
-  { surface: 'grass', nameFa: 'چمن حیاط', nameEn: 'School Lawn', color: '#DCE5CC', accentColor: '#C9D6B2' },
-  { surface: 'water', nameFa: 'حوض آب', nameEn: 'Pool Water', color: '#6FB4B9', accentColor: '#98D2D6' },
-  { surface: 'stage_wood', nameFa: 'سکوی پای تخته', nameEn: 'Stage Deck', color: '#D5A97E', accentColor: '#BA8B5D' },
+  // Index 0 kept as classic school terrazzo for room default
+  { surface: 'terrazzo', category: 'indoor', nameFa: 'موزاییک مدرسه', nameEn: 'School Terrazzo', color: '#E8E1D3', accentColor: '#C4B7A2' },
+  { surface: 'football_turf', category: 'yard', nameFa: 'چمن فوتبال خط‌کشی‌شده', nameEn: 'Football Pitch Turf', color: '#2B8C45', accentColor: '#217036', badge: '⚽' },
+  { surface: 'grass', category: 'yard', nameFa: 'چمن طبیعی حیاط', nameEn: 'Lush Yard Lawn', color: '#4B9B3F', accentColor: '#3A7F30', badge: '🌿' },
+  { surface: 'grass', category: 'yard', nameFa: 'چمن پارک پررنگ', nameEn: 'Deep Park Grass', color: '#2F7532', accentColor: '#235B26', badge: '🌱' },
+  { surface: 'sport_court', category: 'yard', nameFa: 'زمین بسکتبال / والیبال', nameEn: 'Basketball / Sport Court', color: '#2D6DA3', accentColor: '#CE623B', badge: '🏀' },
+  { surface: 'sport_court', category: 'yard', nameFa: 'زمین ورزش سبز/آجری', nameEn: 'Green / Clay Sport Court', color: '#2E8061', accentColor: '#BD5A3E', badge: '🏐' },
+  { surface: 'asphalt', category: 'yard', nameFa: 'آسفالت حیاط مدرسه', nameEn: 'Schoolyard Asphalt', color: '#3E434A', accentColor: '#2B3036', badge: '🛣️' },
+  { surface: 'cement_tile', category: 'yard', nameFa: 'تایل سیمانی نیمه‌تیره (یک‌رنگ)', nameEn: 'Semi-Dark Cement Tile (Uniform)', color: '#6E747A', accentColor: '#484E54', badge: '⬛' },
+  { surface: 'cement_tile', category: 'yard', nameFa: 'تایل سیمانی دودی تیره (یک‌رنگ)', nameEn: 'Dark Charcoal Cement Tile (Uniform)', color: '#575D63', accentColor: '#393E43' },
+  { surface: 'cement_tile', category: 'yard', nameFa: 'تایل سیمانی طوسی (یک‌رنگ)', nameEn: 'Medium Gray Cement Tile (Uniform)', color: '#82878D', accentColor: '#5B6066' },
+  { surface: 'brick_paver', category: 'yard', nameFa: 'سنگ‌فرش آجری حیاط', nameEn: 'Terracotta Brick Paver', color: '#B36148', accentColor: '#86422F', badge: '🧱' },
+  { surface: 'brick_paver', category: 'yard', nameFa: 'کفپوش بتنی / کوبیک', nameEn: 'Interlock Cobble Paver', color: '#8F8A81', accentColor: '#6C6760' },
+  { surface: 'stone', category: 'yard', nameFa: 'سنگ حیاط و پیاده‌رو', nameEn: 'Courtyard Stone Slab', color: '#CFC6B6', accentColor: '#ACA18F' },
+  { surface: 'gravel', category: 'yard', nameFa: 'شن و ماسه باغچه', nameEn: 'Garden Gravel', color: '#C2B399', accentColor: '#97876D' },
+  { surface: 'water', category: 'yard', nameFa: 'حوض آب / استخر', nameEn: 'Reflecting Pool', color: '#3896AE', accentColor: '#6DC8DB', badge: '💧' },
+  // Indoor classrooms, hallways, offices, prayer hall, canteen, stage
+  { surface: 'ceramic', category: 'indoor', nameFa: 'سرامیک براق روشن', nameEn: 'Glossy Cream Ceramic', color: '#EFECE5', accentColor: '#C2BBB0' },
+  { surface: 'ceramic', category: 'indoor', nameFa: 'سرامیک طوسی مدرن', nameEn: 'Modern Gray Ceramic', color: '#CBD0D4', accentColor: '#98A0A7' },
+  { surface: 'marble', category: 'indoor', nameFa: 'سنگ مرمر راهرو', nameEn: 'Veined Marble Hall', color: '#E5E1D9', accentColor: '#A9A194' },
+  { surface: 'oak', category: 'indoor', nameFa: 'پارکت بلوط گرم', nameEn: 'Warm Oak Parquet', color: '#C99B69', accentColor: '#9B6F42' },
+  { surface: 'oak', category: 'indoor', nameFa: 'پارکت گردویی تیره', nameEn: 'Dark Walnut Parquet', color: '#7D573A', accentColor: '#5B3D26' },
+  { surface: 'cafe_tile', category: 'indoor', nameFa: 'کاشی شطرنجی بوفه', nameEn: 'Canteen Checkered Tile', color: '#F2E7D8', accentColor: '#8B5E3C' },
+  { surface: 'carpet', category: 'indoor', nameFa: 'موکت سبز کلاس/نمازخانه', nameEn: 'Emerald Carpet', color: '#4D8060', accentColor: '#396449' },
+  { surface: 'carpet', category: 'indoor', nameFa: 'موکت آبی سرمه‌ای', nameEn: 'Navy Slate Carpet', color: '#3F6482', accentColor: '#2D4B64' },
+  { surface: 'carpet', category: 'indoor', nameFa: 'کفپوش ورزشی آجری', nameEn: 'Terracotta Gym Mat', color: '#C97553', accentColor: '#A45A3C' },
+  { surface: 'stage_wood', category: 'indoor', nameFa: 'چوب صحنه و سکو', nameEn: 'Stage Timber Deck', color: '#B8824F', accentColor: '#8B5D32' },
+  // Rooftop & industrial concrete
+  { surface: 'concrete', category: 'roof', nameFa: 'بتن صیقلی / سیمان', nameEn: 'Polished Concrete', color: '#9FA5AC', accentColor: '#7B828A' },
+  { surface: 'asphalt', category: 'roof', nameFa: 'ایزوگام پشت‌بام', nameEn: 'Rooftop Isogam', color: '#4A525B', accentColor: '#353C44' },
+  { surface: 'terrazzo', category: 'roof', nameFa: 'موزاییک پشت‌بام', nameEn: 'Rooftop Mosaic', color: '#C8C1B6', accentColor: '#A69E91' },
 ];
 
 export const ZONE_STYLE_PRESETS: Record<
@@ -235,6 +297,74 @@ export function isDoorKind(kind: FurnitureKind | string): boolean {
   );
 }
 
+export function isRadiatorKind(kind: FurnitureKind | string): boolean {
+  return kind === 'radiator_sm' || kind === 'radiator_md' || kind === 'radiator_lg';
+}
+
+export function isDaisOrStageKind(kind: FurnitureKind | string): boolean {
+  return kind === 'stone_dais' || kind === 'free_stage';
+}
+
+export function isBrickBalconyKind(kind: FurnitureKind | string): boolean {
+  return kind === 'brick_balcony';
+}
+
+export const BALCONY_PARAPET_PRESETS: Array<{ value: number; labelFa: string; labelEn: string }> = [
+  { value: 0.55, labelFa: '55cm کوتاه', labelEn: '0.55m Low' },
+  { value: 0.9, labelFa: '90cm استاندارد', labelEn: '0.90m Std' },
+  { value: 1.05, labelFa: '105cm مدرسه', labelEn: '1.05m School' },
+  { value: 1.25, labelFa: '125cm بلند', labelEn: '1.25m Tall' },
+  { value: 1.6, labelFa: '160cm محرم', labelEn: '1.60m High' },
+];
+
+export const BALCONY_FLOOR_COLORS: Array<{ hex: string; nameFa: string; nameEn: string }> = [
+  { hex: '#6E747A', nameFa: 'تایل سیمانی نیمه‌تیره', nameEn: 'Semi-Dark Cement Tile' },
+  { hex: '#575D63', nameFa: 'تایل دودی تیره', nameEn: 'Dark Charcoal Tile' },
+  { hex: '#82878D', nameFa: 'تایل طوسی', nameEn: 'Medium Gray Tile' },
+  { hex: '#CFC6B6', nameFa: 'سنگ حیاط کرم', nameEn: 'Cream Courtyard Stone' },
+  { hex: '#DDD5C7', nameFa: 'موزاییک روشن', nameEn: 'Light Terrazzo' },
+  { hex: '#A65C43', nameFa: 'آجرکف سنتی', nameEn: 'Terracotta Paver' },
+];
+
+export const STAGE_HEIGHT_PRESETS: Array<{ value: number; labelFa: string; labelEn: string }> = [
+  { value: 0.15, labelFa: '۱ پله (15cm)', labelEn: '1 st · 15cm' },
+  { value: 0.22, labelFa: 'نیم‌سن (22cm)', labelEn: 'Dais · 22cm' },
+  { value: 0.3, labelFa: '۲ پله (30cm)', labelEn: '2 st · 30cm' },
+  { value: 0.45, labelFa: '۳ پله (45cm)', labelEn: '3 st · 45cm' },
+  { value: 0.6, labelFa: '۴ پله (60cm)', labelEn: '4 st · 60cm' },
+  { value: 0.75, labelFa: '۵ پله (75cm)', labelEn: '5 st · 75cm' },
+];
+
+export const STAGE_WOOD_COLORS: Array<{ hex: string; nameFa: string; nameEn: string }> = [
+  { hex: '#B68A5C', nameFa: 'چوب بلوط سن', nameEn: 'Warm Oak Stage' },
+  { hex: '#8E623D', nameFa: 'چوب گردویی سن', nameEn: 'Walnut Stage' },
+];
+
+export const RADIATOR_COLORS: Array<{ hex: string; nameFa: string; nameEn: string }> = [
+  { hex: '#F1F2F4', nameFa: 'سفید براق', nameEn: 'Gloss White' },
+  { hex: '#EAE4D8', nameFa: 'کرم شیری', nameEn: 'Warm Cream' },
+  { hex: '#C6CCD2', nameFa: 'نقره‌ای متالیک', nameEn: 'Metallic Silver' },
+  { hex: '#565E66', nameFa: 'طوسی آنتراسیت', nameEn: 'Anthracite' },
+  { hex: '#2D3136', nameFa: 'مشکی مات', nameEn: 'Matte Black' },
+];
+
+export const WHITEBOARD_COLORS: Array<{ hex: string; nameFa: string; nameEn: string }> = [
+  { hex: '#F7F9FB', nameFa: 'سفید مغناطیسی', nameEn: 'Porcelain White' },
+  { hex: '#FAF7F0', nameFa: 'سفید گرم', nameEn: 'Warm Ivory' },
+  { hex: '#E8F3F8', nameFa: 'شیشه‌ای آبی روشن', nameEn: 'Ice Glassboard' },
+  { hex: '#264E3B', nameFa: 'سبز تخته کلاسی', nameEn: 'Classic Green' },
+  { hex: '#24292E', nameFa: 'مشکی شیشه‌ای', nameEn: 'Black Glassboard' },
+];
+
+export const WINDOW_FRAME_COLORS: Array<{ hex: string; nameFa: string; nameEn: string }> = [
+  { hex: '#F3EFE7', nameFa: 'سفید UPVC', nameEn: 'White uPVC' },
+  { hex: '#47433E', nameFa: 'آنتراسیت کلاسیک', nameEn: 'Classic Charcoal' },
+  { hex: '#24272B', nameFa: 'آلومینیوم مشکی', nameEn: 'Matte Black' },
+  { hex: '#B9C1C8', nameFa: 'آلومینیوم نقره‌ای', nameEn: 'Anodized Silver' },
+  { hex: '#6E5A46', nameFa: 'برنز قهوه‌ای', nameEn: 'Bronze Brown' },
+  { hex: '#8A6340', nameFa: 'چوب بلوط', nameEn: 'Natural Oak' },
+];
+
 export const DOOR_COLORS: Array<{ hex: string; nameFa: string; nameEn: string }> = [
   { hex: '#2E5A88', nameFa: 'آبی مدرسه‌ای', nameEn: 'School Blue' },
   { hex: '#2E5E4E', nameFa: 'سبز یشمی', nameEn: 'Jade Green' },
@@ -251,6 +381,7 @@ export const DOOR_COLORS: Array<{ hex: string; nameFa: string; nameEn: string }>
 ];
 
 export const STONE_COLORS: Array<{ hex: string; nameFa: string; nameEn: string }> = [
+  { hex: '#CEC8BD', nameFa: 'تراورتن کرم', nameEn: 'Cream Travertine' },
   { hex: '#C2BCB2', nameFa: 'تراورتن روشن', nameEn: 'Light Travertine' },
   { hex: '#8F9398', nameFa: 'گرانیت طوسی', nameEn: 'Gray Granite' },
   { hex: '#E3DFD7', nameFa: 'مرمر سفید', nameEn: 'White Marble' },
@@ -292,7 +423,7 @@ export function buildAutoSeatsForFurniture(
     facing: localFacing + rot,
     color,
     style,
-    ...(item.level === 1 ? { level: 1 as const } : {}),
+    ...(item.level === 1 || item.level === 2 ? { level: item.level } : {}),
   });
 
   if (item.kind === 'school_desk') {
@@ -322,6 +453,19 @@ export function buildAutoSeatsForFurniture(
   }
   if (item.kind === 'armchair') {
     return [place(0, 0, Math.PI / 2, 'office', item.color ?? '#3B424A')];
+  }
+  if (item.kind === 'tufted_chair') {
+    return [place(0, 0, Math.PI / 2, 'office', item.color ?? '#1E2023')];
+  }
+  if (item.kind === 'tablet_chair') {
+    return [place(0, 0, Math.PI / 2, 'wood', item.accent ?? '#BE7F4C')];
+  }
+  if (item.kind === 'dining_table') {
+    const sx = item.w / 2 + 24;
+    return [
+      place(-sx, 0, 0, 'wood', '#3B424A'),
+      place(sx, 0, Math.PI, 'wood', '#3B424A'),
+    ];
   }
   if (item.kind === 'lab_table') {
     const sy = item.h / 2 + 24;
@@ -367,7 +511,7 @@ function isPointInFurniture(f: FurnitureItem, wx: number, wy: number): boolean {
   }
   const cx = f.x + f.w / 2;
   const cy = f.y + f.h / 2;
-  const rot = -(f.rotation ?? 0);
+  const rot = f.kind === 'brick_balcony' ? 0 : -(f.rotation ?? 0);
   const dx = wx - cx;
   const dy = wy - cy;
   const lx = dx * Math.cos(rot) - dy * Math.sin(rot);
@@ -375,7 +519,16 @@ function isPointInFurniture(f: FurnitureItem, wx: number, wy: number): boolean {
   return Math.abs(lx) <= f.w / 2 + 8 && Math.abs(ly) <= f.h / 2 + 8;
 }
 
-const LOW_PRIORITY_FURNITURE = new Set<FurnitureKind>(['rug', 'platform', 'roof_slab', 'canopy']);
+const LOW_PRIORITY_FURNITURE = new Set<FurnitureKind>([
+  'rug',
+  'stone_dais',
+  'free_stage',
+  'platform',
+  'roof_slab',
+  'rooftop_deck',
+  'brick_balcony',
+  'canopy',
+]);
 
 /** Curated architectural wall colors for classrooms, corridors & exterior facades */
 export const WALL_COLORS: string[] = [
@@ -415,13 +568,20 @@ export function hitTestMapElement(
   wx: number,
   wy: number,
   filter: EraseFilter = 'all',
-  preferredLevel?: 0 | 1,
+  preferredLevel?: StoryLevel,
 ): HitTarget | null {
-  const passLevels: Array<0 | 1 | undefined> =
-    preferredLevel === undefined ? [undefined] : [preferredLevel, preferredLevel === 1 ? 0 : 1];
+  const passLevels: Array<StoryLevel | undefined> =
+    preferredLevel === undefined
+      ? [undefined]
+      : preferredLevel === 2
+        ? [2, 1, 0]
+        : preferredLevel === 1
+          ? [1, 2, 0]
+          : [0, 1, 2];
 
   for (const lvl of passLevels) {
-    const matchLvl = (v?: 0 | 1) => lvl === undefined || (v === 1 ? 1 : 0) === lvl;
+    const matchLvl = (v?: StoryLevel) =>
+      lvl === undefined || (v === 2 ? 2 : v === 1 ? 1 : 0) === lvl;
 
     // 1. Non-rug, non-platform, non-roof furniture (reverse order = newest on top)
     if (filter === 'all' || filter === 'furniture') {
@@ -536,7 +696,7 @@ export function snapToWallEndpoint(
   x: number,
   y: number,
   radius = 22,
-  level: 0 | 1 = 0,
+  level: StoryLevel = 0,
 ): { x: number; y: number; snapped: boolean } {
   let bestX = x;
   let bestY = y;
@@ -573,34 +733,52 @@ export function snapToWallAnchor(
   y: number,
   endpointRadius = 28,
   segmentRadius = 20,
-  level: 0 | 1 = 0,
-): { x: number; y: number; snapped: boolean; kind: 'none' | 'endpoint' | 'segment' } {
-  const ep = snapToWallEndpoint(walls, x, y, endpointRadius, level);
-  if (ep.snapped) return { x: ep.x, y: ep.y, snapped: true, kind: 'endpoint' };
+  level: StoryLevel = 0,
+  includeLowerLevel = false,
+): { x: number; y: number; snapped: boolean; kind: 'none' | 'endpoint' | 'segment'; fromLowerLevel?: boolean } {
+  const tryLevel = (
+    targetLvl: StoryLevel,
+    structuralOnly: boolean,
+  ): { x: number; y: number; snapped: boolean; kind: 'none' | 'endpoint' | 'segment' } => {
+    const filtered = structuralOnly
+      ? walls.filter((w) => w.material !== 'half' && w.material !== 'hedge')
+      : walls;
+    const ep = snapToWallEndpoint(filtered, x, y, endpointRadius, targetLvl);
+    if (ep.snapped) return { x: ep.x, y: ep.y, snapped: true, kind: 'endpoint' };
 
-  let bestX = x;
-  let bestY = y;
-  let bestD = segmentRadius;
-  let snapped = false;
-  for (let i = 0; i < walls.length; i++) {
-    const w = walls[i];
-    if ((w.level ?? 0) !== level) continue;
-    const dx = w.x2 - w.x1;
-    const dy = w.y2 - w.y1;
-    const lenSq = dx * dx + dy * dy;
-    if (lenSq < 16) continue;
-    const t = Math.max(0, Math.min(1, ((x - w.x1) * dx + (y - w.y1) * dy) / lenSq));
-    const px = w.x1 + dx * t;
-    const py = w.y1 + dy * t;
-    const d = Math.hypot(x - px, y - py);
-    if (d < bestD) {
-      bestD = d;
-      bestX = Math.round(px);
-      bestY = Math.round(py);
-      snapped = true;
+    let bestX = x;
+    let bestY = y;
+    let bestD = segmentRadius;
+    let snapped = false;
+    for (let i = 0; i < filtered.length; i++) {
+      const w = filtered[i];
+      if ((w.level ?? 0) !== targetLvl) continue;
+      const dx = w.x2 - w.x1;
+      const dy = w.y2 - w.y1;
+      const lenSq = dx * dx + dy * dy;
+      if (lenSq < 16) continue;
+      const t = Math.max(0, Math.min(1, ((x - w.x1) * dx + (y - w.y1) * dy) / lenSq));
+      const px = w.x1 + dx * t;
+      const py = w.y1 + dy * t;
+      const d = Math.hypot(x - px, y - py);
+      if (d < bestD) {
+        bestD = d;
+        bestX = Math.round(px);
+        bestY = Math.round(py);
+        snapped = true;
+      }
     }
+    return { x: bestX, y: bestY, snapped, kind: snapped ? 'segment' : 'none' };
+  };
+
+  const same = tryLevel(level, false);
+  if (same.snapped) return same;
+
+  if (includeLowerLevel && level >= 1) {
+    const lower = tryLevel((level - 1) as StoryLevel, true);
+    if (lower.snapped) return { ...lower, fromLowerLevel: true };
   }
-  return { x: bestX, y: bestY, snapped, kind: snapped ? 'segment' : 'none' };
+  return { x, y, snapped: false, kind: 'none' };
 }
 
 export interface WallEndJoin {
@@ -626,7 +804,7 @@ export interface WallEndJoin {
 export interface AngledCornerPost {
   x: number;
   y: number;
-  level: 0 | 1;
+  level: StoryLevel;
   thicknessPx: number;
   heightM: number;
   material: WallMaterial;
@@ -637,7 +815,7 @@ function defaultWallHeightM(w: WallSegment): number {
   if (typeof w.heightM === 'number' && Number.isFinite(w.heightM)) {
     return Math.max(0.6, Math.min(6.5, w.heightM));
   }
-  if (w.material === 'brick') return 2.92;
+  if (w.material === 'brick' || w.material === 'cement') return 2.92;
   if (w.material === 'solid') {
     return w.id.startsWith('cls_wall_') ? 2.92 : w.id.includes('outer_') ? 2.45 : 2.15;
   }
@@ -647,7 +825,8 @@ function defaultWallHeightM(w: WallSegment): number {
 }
 
 const MAT_JOIN_RANK: Record<WallMaterial, number> = {
-  brick: 4,
+  brick: 5,
+  cement: 4,
   solid: 3,
   hedge: 2,
   half: 1,
@@ -737,7 +916,7 @@ export function computeWallCornerJoins(walls: WallSegment[]): {
   for (let i = 0; i < n; i++) {
     if (lens[i] < 4) continue;
     const wi = walls[i];
-    const lvlI = wi.level === 1 ? 1 : 0;
+    const lvlI = wi.level === 2 ? 2 : wi.level === 1 ? 1 : 0;
     for (let eI = 0; eI < 2; eI++) {
       const px = eI === 0 ? wi.x1 : wi.x2;
       const py = eI === 0 ? wi.y1 : wi.y2;
@@ -746,7 +925,7 @@ export function computeWallCornerJoins(walls: WallSegment[]): {
       for (let j = 0; j < n; j++) {
         if (j === i || lens[j] < 4) continue;
         const wj = walls[j];
-        if ((wj.level === 1 ? 1 : 0) !== lvlI) continue;
+        if ((wj.level === 2 ? 2 : wj.level === 1 ? 1 : 0) !== lvlI) continue;
         const cross = Math.abs(uxs[i] * uys[j] - uys[i] * uxs[j]);
         if (cross >= 0.14) continue;
         for (let eJ = 0; eJ < 2; eJ++) {
@@ -773,7 +952,7 @@ export function computeWallCornerJoins(walls: WallSegment[]): {
 
   const angledPosts: AngledCornerPost[] = [];
   const registerAngledPost = (x: number, y: number, w: WallSegment) => {
-    const lvl: 0 | 1 = w.level === 1 ? 1 : 0;
+    const lvl: StoryLevel = w.level === 2 ? 2 : w.level === 1 ? 1 : 0;
     const h = defaultWallHeightM(w);
     const existing = angledPosts.find(
       (p) => p.level === lvl && Math.hypot(p.x - x, p.y - y) <= END_TOL + 2,
@@ -810,7 +989,7 @@ export function computeWallCornerJoins(walls: WallSegment[]): {
     const li = lens[i];
     if (li < 4) continue;
     const wi = walls[i];
-    const lvlI = wi.level === 1 ? 1 : 0;
+    const lvlI = wi.level === 2 ? 2 : wi.level === 1 ? 1 : 0;
     const jRec = joins[i];
 
     for (let eI = 0; eI < 2; eI++) {
@@ -839,7 +1018,7 @@ export function computeWallCornerJoins(walls: WallSegment[]): {
       for (let j = 0; j < n; j++) {
         if (j === i || lens[j] < 4) continue;
         const wj = walls[j];
-        if ((wj.level === 1 ? 1 : 0) !== lvlI) continue;
+        if ((wj.level === 2 ? 2 : wj.level === 1 ? 1 : 0) !== lvlI) continue;
         const dot = Math.abs(uxs[i] * uxs[j] + uys[i] * uys[j]);
         const cross = Math.abs(uxs[i] * uys[j] - uys[i] * uxs[j]);
         if (cross < 0.14) continue; // parallel / collinear already handled
@@ -1036,6 +1215,968 @@ export function snapOpeningToWall(
   };
 }
 
+/** True when a wall segment can host a wall-only free-size window cutout (`solid` or `brick`). */
+export function isWallWindowTarget(wall: WallSegment): boolean {
+  return (
+    !wall.id.startsWith('win_') &&
+    (wall.material === 'solid' || wall.material === 'brick' || wall.material === 'cement')
+  );
+}
+
+/**
+ * Snaps a slim wall-mounted fixture (e.g. radiator or whiteboard) flush onto whichever face
+ * (`front` or `back`) of the nearest wall the cursor sits on, orienting local `+Z` outward.
+ */
+export function snapWallMountToWall(
+  walls: WallSegment[],
+  item: FurnitureItem,
+  opts?: { tolerance?: number; allowWindowWalls?: boolean; faceGapPx?: number },
+): { item: FurnitureItem; wallIndex: number; side: WallPlasterSide; snapped: boolean } {
+  const tolerance = opts?.tolerance ?? 44;
+  const allowWindowWalls = opts?.allowWindowWalls ?? true;
+  const faceGapPx = opts?.faceGapPx ?? 1.8;
+  const cx = item.x + item.w / 2;
+  const cy = item.y + item.h / 2;
+  const targetLvl = item.level ?? 0;
+
+  let bestIdx = -1;
+  let bestDist = tolerance;
+  let bestT = 0.5;
+  let bestSide: WallPlasterSide = 'front';
+
+  for (let i = 0; i < walls.length; i++) {
+    const wl = walls[i];
+    if ((wl.level ?? 0) !== targetLvl) continue;
+    const isWin = wl.id.startsWith('win_');
+    if (isWin && !allowWindowWalls) continue;
+    if (
+      !isWin &&
+      wl.material !== 'solid' &&
+      wl.material !== 'brick' &&
+      wl.material !== 'cement' &&
+      wl.material !== 'half'
+    ) {
+      continue;
+    }
+    const dx = wl.x2 - wl.x1;
+    const dy = wl.y2 - wl.y1;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq < 24 * 24) continue;
+    const len = Math.sqrt(lenSq);
+    const t = Math.max(0, Math.min(1, ((cx - wl.x1) * dx + (cy - wl.y1) * dy) / lenSq));
+    const px = wl.x1 + dx * t;
+    const py = wl.y1 + dy * t;
+    const d = Math.hypot(cx - px, cy - py);
+    if (d < bestDist) {
+      bestDist = d;
+      bestIdx = i;
+      bestT = t;
+      const frontNx = -dy / len;
+      const frontNy = dx / len;
+      const signed = (cx - px) * frontNx + (cy - py) * frontNy;
+      bestSide = signed < 0 ? 'back' : 'front';
+    }
+  }
+
+  if (bestIdx < 0) {
+    return { item, wallIndex: -1, side: 'front', snapped: false };
+  }
+
+  const wl = walls[bestIdx];
+  const dx = wl.x2 - wl.x1;
+  const dy = wl.y2 - wl.y1;
+  const len = Math.hypot(dx, dy);
+  const ux = dx / len;
+  const uy = dy / len;
+  const frontNx = -uy;
+  const frontNy = ux;
+  const sideSign = bestSide === 'back' ? -1 : 1;
+  const margin = Math.min(item.w / 2, len * 0.48);
+  const centerS = Math.max(margin, Math.min(len - margin, bestT * len));
+  const offset = wl.thickness / 2 + item.h / 2 + faceGapPx;
+  const snapCx = wl.x1 + ux * centerS + frontNx * sideSign * offset;
+  const snapCy = wl.y1 + uy * centerS + frontNy * sideSign * offset;
+  const rot = bestSide === 'front' ? Math.atan2(uy, ux) : Math.atan2(-uy, -ux);
+
+  return {
+    item: {
+      ...item,
+      x: Number((snapCx - item.w / 2).toFixed(1)),
+      y: Number((snapCy - item.h / 2).toFixed(1)),
+      rotation: rot,
+    },
+    wallIndex: bestIdx,
+    side: bestSide,
+    snapped: true,
+  };
+}
+
+/**
+ * Builds a flush wall-mounted `free_whiteboard` `FurnitureItem` from normalized effective wall
+ * coordinates `[u1, u2]`, bottom height `mountY`, and vertical height `heightM`.
+ */
+export function computeWallMountedBoardItem(opts: {
+  id?: string;
+  wall: WallSegment;
+  join?: WallEndJoin;
+  side: WallPlasterSide;
+  u1: number;
+  u2: number;
+  heightM: number;
+  mountY: number;
+  color: string;
+  accent?: string;
+  level?: StoryLevel;
+  minWidthPx?: number;
+}): FurnitureItem {
+  const { wall, join, side, color, accent, level } = opts;
+  const f = getEffectiveWallFrame(wall, join);
+  const lo = Math.max(0, Math.min(1, Math.min(opts.u1, opts.u2)));
+  const hi = Math.max(0, Math.min(1, Math.max(opts.u1, opts.u2)));
+  const minW = Math.min(opts.minWidthPx ?? 16, Math.max(8, f.effLenPx));
+  let s1 = lo * f.effLenPx;
+  let s2 = hi * f.effLenPx;
+  if (s2 - s1 < minW) {
+    const mid = (s1 + s2) / 2;
+    s1 = Math.max(0, mid - minW / 2);
+    s2 = Math.min(f.effLenPx, s1 + minW);
+    s1 = Math.max(0, s2 - minW);
+  }
+  const boardW = Math.max(8, Number((s2 - s1).toFixed(1)));
+  const boardDepth = 6;
+  const midS = (s1 + s2) / 2;
+  const sideSign = side === 'back' ? -1 : 1;
+  // Sit proud of both bare wall and optional 2.4cm one-sided plaster coat
+  const offset = wall.thickness / 2 + boardDepth / 2 + 1.5;
+  const cx = f.effX1 + f.ux * midS + f.frontNx * sideSign * offset;
+  const cy = f.effY1 + f.uy * midS + f.frontNy * sideSign * offset;
+  const rot = side === 'front' ? Math.atan2(f.uy, f.ux) : Math.atan2(-f.uy, -f.ux);
+  const wallH = defaultWallHeightM(wall);
+  const safeH = Number(Math.max(0.3, Math.min(Math.max(0.35, wallH - 0.16), opts.heightM)).toFixed(2));
+  const safeMount = Number(
+    Math.max(0.12, Math.min(Math.max(0.12, wallH - safeH - 0.06), opts.mountY)).toFixed(2),
+  );
+  const lvl = level ?? wall.level;
+
+  return {
+    id: opts.id ?? makeId('item'),
+    kind: 'free_whiteboard',
+    x: Number((cx - boardW / 2).toFixed(1)),
+    y: Number((cy - boardDepth / 2).toFixed(1)),
+    w: boardW,
+    h: boardDepth,
+    rotation: rot,
+    color,
+    accent: accent ?? '#C2C8CE',
+    solid: false,
+    heightM: safeH,
+    mountY: safeMount,
+    ...(lvl === 1 || lvl === 2 ? { level: lvl } : {}),
+  };
+}
+
+export interface StairChainSnapResult {
+  item: FurnitureItem;
+  snapped: boolean;
+  /** 1-based flight index when chained (e.g. 2 for 1→2m, 3 for 2→3m reaching Floor 2) */
+  flightNumber?: number;
+  /** Resulting top elevation (meters above this item's story base) */
+  topElevM?: number;
+  /** Type of chain attachment for UI feedback */
+  snapMode?: 'straight' | 'l_turn' | 'u_turn' | 'landing' | 'landing_extend' | 'below';
+}
+
+function normAngleDiff(a: number, b: number): number {
+  let d = ((a - b) % (Math.PI * 2) + Math.PI * 3) % (Math.PI * 2) - Math.PI;
+  return Math.abs(d);
+}
+
+/**
+ * Auto-snaps modular stone `stairs` (1.0m rise each) and turning landing `platform`s into seamless
+ * straight, 90° L-turn, or 180° U-turn switchback staircases.
+ *
+ * Typical U-turn switchback flow:
+ * 1. Chain 2 or 3 `stairs` flights back-to-back (`0 → 1 → 2m` or `0 → 1 → 2 → 3m`).
+ * 2. Snap a `platform` landing flush onto the top of the last flight — left-flush, right-flush
+ *    (leaving room right beside the incoming flight for a parallel return run!), or centered.
+ *    Additional `platform`s also snap edge-to-edge at the exact same height.
+ * 3. Place the next `stairs` flight off ANY edge of the landing — including right beside the
+ *    incoming flight heading 180° upward (U-turn switchback) or 90° sideways (L-turn). The snap
+ *    avoids overlapping the incoming flight and even auto-orients outward when hovering past an edge.
+ */
+export function snapStairChain(
+  furniture: FurnitureItem[],
+  item: FurnitureItem,
+  maxDistPx = 124,
+): StairChainSnapResult {
+  if (item.kind !== 'stairs' && item.kind !== 'platform') {
+    return { item, snapped: false };
+  }
+  const itLvl: StoryLevel = item.level === 2 ? 2 : item.level === 1 ? 1 : 0;
+  const cx = item.x + item.w / 2;
+  const cy = item.y + item.h / 2;
+  const candRot = item.rotation ?? 0;
+
+  let bestScore = maxDistPx;
+  let best: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    rotation: number;
+    baseElevM: number;
+    snapMode: StairChainSnapResult['snapMode'];
+  } | null = null;
+
+  if (item.kind === 'stairs') {
+    for (let i = 0; i < furniture.length; i++) {
+      const prev = furniture[i];
+      if (prev.id === item.id) continue;
+      const pLvl: StoryLevel = prev.level === 2 ? 2 : prev.level === 1 ? 1 : 0;
+      if (pLvl !== itLvl) continue;
+
+      if (prev.kind === 'stairs') {
+        const pRot = prev.rotation ?? 0;
+        const pfx = -Math.sin(pRot);
+        const pfy = Math.cos(pRot);
+        const pcx = prev.x + prev.w / 2;
+        const pcy = prev.y + prev.h / 2;
+        const topX = pcx + pfx * (prev.h / 2);
+        const topY = pcy + pfy * (prev.h / 2);
+        const botX = pcx - pfx * (prev.h / 2);
+        const botY = pcy - pfy * (prev.h / 2);
+        const prevBase = typeof prev.baseElevM === 'number' ? prev.baseElevM : 0;
+        const nextBase = Math.min(6, Number((prevBase + STAIR_FLIGHT_RISE_M).toFixed(2)));
+        const angDiff = normAngleDiff(candRot, pRot);
+        const isSameDir = angDiff < 0.95;
+        const isLTurn = angDiff >= 0.95 && angDiff < 2.2;
+
+        // 1. Continue UP straight back-to-back off `prev` top step (only when facing same direction,
+        //    so a user who rotated 180° for a U-turn off a landing is never yanked back!)
+        const straightCx = topX + pfx * (item.h / 2);
+        const straightCy = topY + pfy * (item.h / 2);
+        const dStraight = Math.hypot(cx - straightCx, cy - straightCy);
+        const dTop = Math.hypot(cx - topX, cy - topY);
+
+        if (isSameDir && Math.min(dStraight, dTop + 14) < bestScore) {
+          // Ensure candidate isn't hovering behind the bottom entry step or far off to the side
+          const alongPrev = (cx - pcx) * pfx + (cy - pcy) * pfy;
+          const lateralPrev = Math.abs((cx - pcx) * Math.cos(pRot) + (cy - pcy) * Math.sin(pRot));
+          if (alongPrev > prev.h * 0.15 && lateralPrev < prev.w * 0.82) {
+            bestScore = Math.min(dStraight, dTop + 14);
+            best = {
+              x: Math.round(straightCx - item.w / 2),
+              y: Math.round(straightCy - item.h / 2),
+              w: item.w,
+              h: item.h,
+              rotation: pRot,
+              baseElevM: nextBase,
+              snapMode: 'straight',
+            };
+          }
+        } else if (isLTurn) {
+          // 2. Continue UP with 90° L-turn right off `prev` top edge
+          const cfx = -Math.sin(candRot);
+          const cfy = Math.cos(candRot);
+          const turnCx = topX + pfx * (item.w / 2) + cfx * (item.h / 2);
+          const turnCy = topY + pfy * (item.w / 2) + cfy * (item.h / 2);
+          const dTurn = Math.hypot(cx - turnCx, cy - turnCy);
+          if (dTurn < bestScore) {
+            bestScore = dTurn;
+            best = {
+              x: Math.round(turnCx - item.w / 2),
+              y: Math.round(turnCy - item.h / 2),
+              w: item.w,
+              h: item.h,
+              rotation: candRot,
+              baseElevM: nextBase,
+              snapMode: 'l_turn',
+            };
+          }
+        }
+
+        // 3. Prepend DOWN before an already-elevated flight's bottom step (same direction only)
+        if (prevBase >= STAIR_FLIGHT_RISE_M - 0.01 && isSameDir) {
+          const belowCx = botX - pfx * (item.h / 2);
+          const belowCy = botY - pfy * (item.h / 2);
+          const dBelow = Math.hypot(cx - belowCx, cy - belowCy);
+          const lateralPrev = Math.abs((cx - pcx) * Math.cos(pRot) + (cy - pcy) * Math.sin(pRot));
+          if (dBelow < bestScore && lateralPrev < prev.w * 0.72) {
+            bestScore = dBelow;
+            best = {
+              x: Math.round(belowCx - item.w / 2),
+              y: Math.round(belowCy - item.h / 2),
+              w: item.w,
+              h: item.h,
+              rotation: pRot,
+              baseElevM: Math.max(0, Number((prevBase - STAIR_FLIGHT_RISE_M).toFixed(2))),
+              snapMode: 'below',
+            };
+          }
+        }
+      } else if (prev.kind === 'platform') {
+        // 4. Continue UP departing outward from ANY edge of a turning landing platform
+        //    (straight, 90° L-turn, OR 180° U-turn switchback right alongside an incoming flight!)
+        const pRot = prev.rotation ?? 0;
+        const pCos = Math.cos(pRot);
+        const pSin = Math.sin(pRot);
+        const pcx = prev.x + prev.w / 2;
+        const pcy = prev.y + prev.h / 2;
+        const platBase = typeof prev.baseElevM === 'number' ? prev.baseElevM : 0;
+        const platTop = Math.min(6, Number((platBase + STAIR_FLIGHT_RISE_M).toFixed(2)));
+        const hw = prev.w / 2;
+        const hh = prev.h / 2;
+
+        // Cursor center in platform local coordinates
+        const cdx = cx - pcx;
+        const cdy = cy - pcy;
+        const clx = cdx * pCos + cdy * pSin;
+        const cly = -cdx * pSin + cdy * pCos;
+
+        // Candidate's current climbing forward direction & bottom entry in platform local coords
+        const cfx = -Math.sin(candRot);
+        const cfy = Math.cos(candRot);
+        const lfx = cfx * pCos + cfy * pSin;
+        const lfy = -cfx * pSin + cfy * pCos;
+        const botDx = cx - cfx * (item.h / 2) - pcx;
+        const botDy = cy - cfy * (item.h / 2) - pcy;
+        const blx = botDx * pCos + botDy * pSin;
+        const bly = -botDx * pSin + botDy * pCos;
+
+        // Collect flights feeding INTO this landing edge (so U-turn flights snap cleanly beside them!)
+        const incomingByEdge: Record<number, Array<{ min: number; max: number; center: number }>> = {
+          0: [],
+          1: [],
+          2: [],
+          3: [],
+        };
+        for (let j = 0; j < furniture.length; j++) {
+          const st = furniture[j];
+          if (st.id === item.id || st.kind !== 'stairs') continue;
+          const sLvl: StoryLevel = st.level === 2 ? 2 : st.level === 1 ? 1 : 0;
+          if (sLvl !== itLvl) continue;
+          const sTop = Number(((typeof st.baseElevM === 'number' ? st.baseElevM : 0) + STAIR_FLIGHT_RISE_M).toFixed(2));
+          if (Math.abs(sTop - platTop) > 0.35) continue;
+          const sRot = st.rotation ?? 0;
+          const sfx = -Math.sin(sRot);
+          const sfy = Math.cos(sRot);
+          const sTopX = st.x + st.w / 2 + sfx * (st.h / 2);
+          const sTopY = st.y + st.h / 2 + sfy * (st.h / 2);
+          const slx = (sTopX - pcx) * pCos + (sTopY - pcy) * pSin;
+          const sly = -(sTopX - pcx) * pSin + (sTopY - pcy) * pCos;
+          const slfx = sfx * pCos + sfy * pSin;
+          const slfy = -sfx * pSin + sfy * pCos;
+          const shw = st.w / 2;
+          if (Math.abs(sly - hh) <= 22 && slfy < -0.65 && Math.abs(slx) <= hw + shw) {
+            incomingByEdge[0].push({ min: slx - shw, max: slx + shw, center: slx });
+          } else if (Math.abs(sly + hh) <= 22 && slfy > 0.65 && Math.abs(slx) <= hw + shw) {
+            incomingByEdge[1].push({ min: slx - shw, max: slx + shw, center: slx });
+          } else if (Math.abs(slx - hw) <= 22 && slfx < -0.65 && Math.abs(sly) <= hh + shw) {
+            incomingByEdge[2].push({ min: sly - shw, max: sly + shw, center: sly });
+          } else if (Math.abs(slx + hw) <= 22 && slfx > 0.65 && Math.abs(sly) <= hh + shw) {
+            incomingByEdge[3].push({ min: sly - shw, max: sly + shw, center: sly });
+          }
+        }
+
+        const edges = [
+          { idx: 0, nx: 0, ny: 1, edgePos: hh, halfSpan: hw, botDist: Math.abs(bly - hh), botAlong: blx, cOut: cly - hh, cAlong: clx, axis: 'y' as const },
+          { idx: 1, nx: 0, ny: -1, edgePos: -hh, halfSpan: hw, botDist: Math.abs(bly + hh), botAlong: blx, cOut: -hh - cly, cAlong: clx, axis: 'y' as const },
+          { idx: 2, nx: 1, ny: 0, edgePos: hw, halfSpan: hh, botDist: Math.abs(blx - hw), botAlong: bly, cOut: clx - hw, cAlong: cly, axis: 'x' as const },
+          { idx: 3, nx: -1, ny: 0, edgePos: -hw, halfSpan: hh, botDist: Math.abs(blx + hw), botAlong: bly, cOut: -hw - clx, cAlong: cly, axis: 'x' as const },
+        ];
+
+        const clampAlong = (val: number, halfSpan: number) => {
+          const margin = halfSpan - item.w / 2;
+          if (margin <= 0) return 0;
+          return Math.max(-margin, Math.min(margin, val));
+        };
+
+        for (const e of edges) {
+          const facingOut = lfx * e.nx + lfy * e.ny > 0.7;
+          const wnx = e.nx * pCos - e.ny * pSin;
+          const wny = e.nx * pSin + e.ny * pCos;
+          const autoOutRot = Math.atan2(-wnx, wny);
+
+          let useRot = candRot;
+          let rawAlong = e.botAlong;
+          let edgeDist = e.botDist;
+          let isAutoOriented = false;
+
+          if (facingOut) {
+            if (e.botDist > 76 || Math.abs(e.botAlong) > e.halfSpan + 36) continue;
+          } else {
+            // Auto-orient outward when cursor hovers cleanly outside this landing edge!
+            // Makes L-turn (90°) & U-turn (180° return beside incoming stairs) effortless even before pressing R.
+            if (e.cOut < 6 || e.cOut > item.h + 56 || Math.abs(e.cAlong) > e.halfSpan + 28) continue;
+            useRot = autoOutRot;
+            rawAlong = e.cAlong;
+            edgeDist = Math.abs(e.cOut - item.h / 2);
+            isAutoOriented = true;
+          }
+
+          const inc = incomingByEdge[e.idx];
+          let snapAlong = clampAlong(rawAlong, e.halfSpan);
+          let hasIncomingOnEdge = inc.length > 0;
+
+          if (hasIncomingOnEdge) {
+            // If auto-orienting while hovering right on top of the incoming flight, skip it so we don't fight straight chains
+            const insideIncoming = inc.some(
+              (span) => rawAlong > span.min + 10 && rawAlong < span.max - 10,
+            );
+            if (isAutoOriented && insideIncoming && e.halfSpan * 2 < item.w * 1.65) {
+              continue;
+            }
+            // Shift flush alongside the incoming flight so U-turn switchback stairs sit side-by-side with 0 overlap!
+            for (const span of inc) {
+              const leftEdge = snapAlong - item.w / 2;
+              const rightEdge = snapAlong + item.w / 2;
+              const overlaps = leftEdge < span.max - 0.1 && rightEdge > span.min + 0.1;
+              const rightCand = span.max + item.w / 2;
+              const leftCand = span.min - item.w / 2;
+              const rightFits = rightCand + item.w / 2 <= e.halfSpan + 10;
+              const leftFits = leftCand - item.w / 2 >= -e.halfSpan - 10;
+              if (overlaps) {
+                if (rightFits && leftFits) {
+                  snapAlong = rawAlong >= span.center ? rightCand : leftCand;
+                } else if (rightFits) {
+                  snapAlong = rightCand;
+                } else if (leftFits) {
+                  snapAlong = leftCand;
+                } else {
+                  // Narrow custom landing: allow small overhang beside incoming flight if user holds to that side
+                  const preferRight = rawAlong >= span.center;
+                  const cand = preferRight ? rightCand : leftCand;
+                  if (Math.abs(cand) <= e.halfSpan + item.w * 0.15) {
+                    snapAlong = cand;
+                  }
+                }
+              } else if (rightFits && Math.abs(leftEdge - span.max) <= 14) {
+                // Magnetic 0px seam lock right alongside the incoming flight
+                snapAlong = rightCand;
+              } else if (leftFits && Math.abs(rightEdge - span.min) <= 14) {
+                snapAlong = leftCand;
+              }
+            }
+            // If cursor is clearly directly over the incoming flight while auto-orienting, only snap if shifted cleanly beside it
+            if (isAutoOriented && insideIncoming && Math.abs(rawAlong - snapAlong) > item.w * 0.92) {
+              continue;
+            }
+          }
+
+          const snapLx = e.axis === 'y' ? snapAlong : e.edgePos;
+          const snapLy = e.axis === 'y' ? e.edgePos : snapAlong;
+          const ufx = -Math.sin(useRot);
+          const ufy = Math.cos(useRot);
+          const worldEdgeX = pcx + snapLx * pCos - snapLy * pSin;
+          const worldEdgeY = pcy + snapLx * pSin + snapLy * pCos;
+          const sCx = worldEdgeX + ufx * (item.h / 2);
+          const sCy = worldEdgeY + ufy * (item.h / 2);
+          const centerDist = Math.hypot(cx - sCx, cy - sCy);
+          // Give landing edges strong priority over lower flights right beside them
+          const score = isAutoOriented
+            ? Math.min(edgeDist + 10, centerDist + 4)
+            : Math.min(edgeDist + 2, centerDist);
+
+          if (score < bestScore) {
+            bestScore = score;
+            const snapMode: StairChainSnapResult['snapMode'] = hasIncomingOnEdge
+              ? 'u_turn'
+              : Object.values(incomingByEdge).some((arr) => arr.length > 0) &&
+                  (incomingByEdge[e.idx ^ 1]?.length ?? 0) === 0
+                ? 'l_turn'
+                : 'straight';
+            best = {
+              x: Math.round(sCx - item.w / 2),
+              y: Math.round(sCy - item.h / 2),
+              w: item.w,
+              h: item.h,
+              rotation: useRot,
+              baseElevM: platTop,
+              snapMode,
+            };
+          }
+        }
+      }
+    }
+  } else {
+    // `platform` turning landing snapping:
+    // A) Flush onto the top edge of any `stairs` flight (left-flush, right-flush for U-turns, or centered!)
+    // B) Edge-to-edge onto an existing `platform` at the EXACT same height (for wider / L-shape landings!)
+    const shortSide = Math.min(item.w, item.h);
+    const longSide = Math.max(item.w, item.h);
+
+    for (let i = 0; i < furniture.length; i++) {
+      const prev = furniture[i];
+      if (prev.id === item.id) continue;
+      const pLvl: StoryLevel = prev.level === 2 ? 2 : prev.level === 1 ? 1 : 0;
+      if (pLvl !== itLvl) continue;
+      const prevBase = typeof prev.baseElevM === 'number' ? prev.baseElevM : 0;
+
+      if (prev.kind === 'stairs') {
+        const pRot = prev.rotation ?? 0;
+        const pfx = -Math.sin(pRot);
+        const pfy = Math.cos(pRot);
+        const prx = Math.cos(pRot);
+        const pry = Math.sin(pRot);
+        const pcx = prev.x + prev.w / 2;
+        const pcy = prev.y + prev.h / 2;
+        const topX = pcx + pfx * (prev.h / 2);
+        const topY = pcy + pfy * (prev.h / 2);
+
+        // Keep cardinal-aligned platforms rotation=0 with swapped (w, h) so 4-corner free resizing always works!
+        const isEastWest = Math.abs(pfx) > 0.99;
+        const isNorthSouth = Math.abs(pfy) > 0.99;
+        const platDepth = shortSide;
+        const platSpan = longSide;
+        const outW = isEastWest ? platDepth : isNorthSouth ? platSpan : item.w;
+        const outH = isEastWest ? platSpan : isNorthSouth ? platDepth : item.h;
+        const outRot = isEastWest || isNorthSouth ? 0 : pRot;
+
+        // 3 magnetic alignments along top edge: centered, flush-left (room to turn right), flush-right (room to turn left)
+        const effSpan = isEastWest || isNorthSouth ? platSpan : item.w;
+        const effDepth = isEastWest || isNorthSouth ? platDepth : item.h;
+        const shift = Math.max(0, (effSpan - prev.w) / 2);
+        const offsets = shift > 6 ? [0, shift, -shift] : [0];
+
+        for (const off of offsets) {
+          const candCx = topX + pfx * (effDepth / 2) + prx * off;
+          const candCy = topY + pfy * (effDepth / 2) + pry * off;
+          const d = Math.hypot(cx - candCx, cy - candCy);
+          if (d < bestScore) {
+            bestScore = d;
+            best = {
+              x: Math.round(candCx - outW / 2),
+              y: Math.round(candCy - outH / 2),
+              w: outW,
+              h: outH,
+              rotation: outRot,
+              baseElevM: prevBase,
+              snapMode: 'landing',
+            };
+          }
+        }
+      } else if (prev.kind === 'platform') {
+        const pRot = prev.rotation ?? 0;
+        const normPRot = Math.abs(((pRot % Math.PI) + Math.PI) % Math.PI);
+        if (normPRot > 0.05 && Math.abs(normPRot - Math.PI) > 0.05) continue;
+        const pcx = prev.x + prev.w / 2;
+        const pcy = prev.y + prev.h / 2;
+        const iw = item.w;
+        const ih = item.h;
+        const cands = [
+          // East & West extensions (match Y top/bottom/center)
+          { x: prev.x + prev.w, y: prev.y },
+          { x: prev.x + prev.w, y: prev.y + prev.h - ih },
+          { x: prev.x - iw, y: prev.y },
+          { x: prev.x - iw, y: prev.y + prev.h - ih },
+          // South & North extensions (match X left/right/center)
+          { x: prev.x, y: prev.y + prev.h },
+          { x: prev.x + prev.w - iw, y: prev.y + prev.h },
+          { x: prev.x, y: prev.y - ih },
+          { x: prev.x + prev.w - iw, y: prev.y - ih },
+        ];
+        // Also centered on each side if sizes differ
+        if (prev.w !== iw || prev.h !== ih) {
+          cands.push(
+            { x: prev.x + prev.w, y: Math.round(pcy - ih / 2) },
+            { x: prev.x - iw, y: Math.round(pcy - ih / 2) },
+            { x: Math.round(pcx - iw / 2), y: prev.y + prev.h },
+            { x: Math.round(pcx - iw / 2), y: prev.y - ih },
+          );
+        }
+        for (const c of cands) {
+          const d = Math.hypot(cx - (c.x + iw / 2), cy - (c.y + ih / 2)) + 10;
+          if (d < bestScore) {
+            bestScore = d;
+            best = {
+              x: Math.round(c.x),
+              y: Math.round(c.y),
+              w: iw,
+              h: ih,
+              rotation: 0,
+              baseElevM: prevBase,
+              snapMode: 'landing_extend',
+            };
+          }
+        }
+      }
+    }
+  }
+
+  if (!best) return { item, snapped: false };
+  const topElevM = Number((best.baseElevM + STAIR_FLIGHT_RISE_M).toFixed(2));
+  const flightNumber = Math.round(topElevM / STAIR_FLIGHT_RISE_M);
+  return {
+    item: {
+      ...item,
+      x: best.x,
+      y: best.y,
+      w: best.w,
+      h: best.h,
+      rotation: best.rotation,
+      ...(best.baseElevM > 0.001 ? { baseElevM: best.baseElevM } : { baseElevM: undefined }),
+    },
+    snapped: true,
+    flightNumber,
+    topElevM,
+    snapMode: best.snapMode,
+  };
+}
+
+export const FLOOR_ELEV_PRESETS: Array<{ value: number; steps: number; labelFa: string; labelEn: string }> = [
+  { value: 0, steps: 0, labelFa: 'هم‌کف (حیاط)', labelEn: '0m Yard' },
+  { value: 0.15, steps: 1, labelFa: '۱ پله (15cm)', labelEn: '1 Step' },
+  { value: 0.3, steps: 2, labelFa: '۲ پله (30cm)', labelEn: '2 Steps' },
+  { value: 0.45, steps: 3, labelFa: '۳ پله (45cm)', labelEn: '3 Steps' },
+  { value: 0.6, steps: 4, labelFa: '۴ پله (60cm)', labelEn: '4 Steps' },
+  { value: 0.75, steps: 5, labelFa: '۵ پله (75cm)', labelEn: '5 Steps' },
+];
+
+/**
+ * Raises or lowers all non-yard building floor slabs (`index >= 1`, excluding lawns & pools)
+ * uniformly across stories so a 1-, 2-, or 3-story school building elevates cleanly above the yard
+ * while preserving exact 3.0m floor-to-floor spacing.
+ */
+export function setSchoolBuildingElevation(
+  floors: FloorRegion[],
+  rawElevM: number,
+): { floors: FloorRegion[]; count: number } {
+  const clamped = Number(Math.max(0, Math.min(1.8, rawElevM)).toFixed(2));
+  let count = 0;
+  const next = floors.map((fl, idx) => {
+    if (idx === 0) return fl;
+    if (isOutdoorGroundSurface(fl.surface)) return fl;
+    count++;
+    const copy: FloorRegion = { ...fl };
+    if (clamped > 0.005) {
+      copy.elevM = clamped;
+    } else {
+      delete copy.elevM;
+    }
+    return copy;
+  });
+  return { floors: next, count };
+}
+
+/**
+ * Raises or lowers the explicit foundation base elevation (`WallSegment.baseElevM`) of ALL
+ * building walls uniformly across stories so even walls drawn without a `FloorRegion` slab
+ * underneath sit at the exact same plinth height (e.g. +0.45m = 3 steps).
+ */
+export function setAllWallsBaseElevation(
+  walls: WallSegment[],
+  rawElevM: number,
+  options?: { includeHedges?: boolean },
+): { walls: WallSegment[]; count: number } {
+  const clamped = Number(Math.max(0, Math.min(2.0, rawElevM)).toFixed(2));
+  const includeHedges = options?.includeHedges ?? false;
+  let count = 0;
+  const next = walls.map((wl) => {
+    if (!includeHedges && wl.material === 'hedge') return wl;
+    count++;
+    const copy: WallSegment = { ...wl };
+    if (clamped > 0.005) {
+      copy.baseElevM = clamped;
+    } else {
+      delete copy.baseElevM;
+    }
+    return copy;
+  });
+  return { walls: next, count };
+}
+
+/** Default header bottom Y (meters above door base) where an overhead wall lintel begins seamlessly. */
+export function getDoorHeaderBottomM(kind: FurnitureKind | string): number {
+  switch (kind) {
+    case 'single_door':
+      return 2.27;
+    case 'iron_door':
+      return 2.31;
+    case 'iron_double_door':
+      return 2.96; // Above forged iron transom grille
+    case 'double_door':
+      return 3.02; // Above glazed wooden transom window
+    case 'doorway':
+    default:
+      return 2.26;
+  }
+}
+
+export interface DoorLintelCoat {
+  side: 'front' | 'back'; // In door local frame (+Z = front, -Z = back)
+  color: string;
+  finish: 'plaster' | 'brick';
+  y1M: number; // Relative to door base (meters)
+  y2M: number; // Relative to door base (meters)
+}
+
+export interface DoorLintelSpec {
+  /** Span center offset along door local +X axis (map px) */
+  centerOffsetPx: number;
+  /** Lateral offset along door local +Z axis to match flanking wall centerline (map px) */
+  perpOffsetPx: number;
+  /** Total span width between flanking wall stub ends (map px) */
+  spanPx: number;
+  /** Wall thickness (map px) */
+  thicknessPx: number;
+  material: 'solid' | 'brick' | 'cement';
+  color?: string;
+  isOuter: boolean;
+  isClassPlaster: boolean;
+  /** Lintel bottom Y relative to door base (meters) */
+  botYRelM: number;
+  /** Lintel top Y relative to door base (meters, matching flanking wall top) */
+  topYRelM: number;
+  /** Matching one-sided plaster / brick coats bridging across the overhead door lintel */
+  coats: DoorLintelCoat[];
+}
+
+function resolveEffectiveWallHeightM(wl: WallSegment): number {
+  if (typeof wl.heightM === 'number' && Number.isFinite(wl.heightM)) {
+    return Math.max(0.8, Math.min(6.5, wl.heightM));
+  }
+  if (wl.material === 'brick' || wl.material === 'cement') return 2.92;
+  if (wl.id.startsWith('cls_wall_')) return 2.92;
+  if (wl.id.includes('outer_')) return 2.45;
+  return 2.15;
+}
+
+/**
+ * Finds collinear flanking wall stub(s) beside a placed door (`isDoorKind`) so the 3D renderer
+ * keeps a continuous solid/brick header wall (lintel) ABOVE the door frame instead of leaving an
+ * open slot up to the sky. Works seamlessly for both newly placed AND existing saved doors while
+ * keeping the doorway 100% open & walkable for collision and pathfinding!
+ */
+export function findDoorFlankingWallLintel(
+  walls: WallSegment[],
+  door: Pick<FurnitureItem, 'kind' | 'x' | 'y' | 'w' | 'h' | 'rotation' | 'level'>,
+  doorBaseElevM: number,
+  resolveWallBaseElevM: (wall: WallSegment) => number,
+): DoorLintelSpec | null {
+  if (!isDoorKind(door.kind)) return null;
+  const lvl: StoryLevel = door.level === 2 ? 2 : door.level === 1 ? 1 : 0;
+  const cx = door.x + door.w / 2;
+  const cy = door.y + door.h / 2;
+  const rot = door.rotation ?? 0;
+  const ux = Math.cos(rot);
+  const uy = Math.sin(rot);
+  const nx = -Math.sin(rot);
+  const ny = Math.cos(rot);
+  const halfW = door.w / 2;
+  const reach = halfW + 52;
+
+  interface FlankHit {
+    wall: WallSegment;
+    edgeS: number;
+    touchIsEnd: boolean; // true if wall's (x2,y2) is the edge facing the door
+    dotSign: 1 | -1; // +1 if wall +X matches door +X
+    perp: number;
+    mat: 'solid' | 'brick' | 'cement';
+    topAbsM: number;
+  }
+
+  let leftHit: FlankHit | null = null;
+  let rightHit: FlankHit | null = null;
+
+  for (let i = 0; i < walls.length; i++) {
+    const wl = walls[i];
+    const wlLvl: StoryLevel = wl.level === 2 ? 2 : wl.level === 1 ? 1 : 0;
+    if (wlLvl !== lvl) continue;
+    let mat: 'solid' | 'brick' | 'cement' | null = null;
+    if (wl.material === 'brick') mat = 'brick';
+    else if (wl.material === 'cement') mat = 'cement';
+    else if (wl.material === 'solid') mat = 'solid';
+    else if (
+      wl.material === 'glass' &&
+      (wl.winBaseMaterial === 'brick' || wl.winBaseMaterial === 'cement' || wl.winBaseMaterial === 'solid')
+    ) {
+      mat = wl.winBaseMaterial;
+    }
+    if (!mat) continue;
+
+    const dx = wl.x2 - wl.x1;
+    const dy = wl.y2 - wl.y1;
+    const wLen = Math.hypot(dx, dy);
+    if (wLen < 6) continue;
+    const wux = dx / wLen;
+    const wuy = dy / wLen;
+    const dot = wux * ux + wuy * uy;
+    if (Math.abs(dot) < 0.94) continue;
+
+    const sA = (wl.x1 - cx) * ux + (wl.y1 - cy) * uy;
+    const sB = (wl.x2 - cx) * ux + (wl.y2 - cy) * uy;
+    const pA = (wl.x1 - cx) * nx + (wl.y1 - cy) * ny;
+    const pB = (wl.x2 - cx) * nx + (wl.y2 - cy) * ny;
+    const perp = (pA + pB) / 2;
+    if (Math.abs(perp) > 22) continue;
+
+    const sMin = Math.min(sA, sB);
+    const sMax = Math.max(sA, sB);
+
+    // If a continuous solid wall already runs uninterrupted across the door, skip duplicate header
+    if (sMin < -halfW * 0.4 && sMax > halfW * 0.4) return null;
+
+    const dotSign: 1 | -1 = dot >= 0 ? 1 : -1;
+    const topAbsM = resolveWallBaseElevM(wl) + resolveEffectiveWallHeightM(wl);
+
+    if (sMax <= 10 && sMax >= -reach) {
+      if (!leftHit || sMax > leftHit.edgeS) {
+        leftHit = {
+          wall: wl,
+          edgeS: sMax,
+          touchIsEnd: sB >= sA,
+          dotSign,
+          perp: sB >= sA ? pB : pA,
+          mat,
+          topAbsM,
+        };
+      }
+    } else if (sMin >= -10 && sMin <= reach) {
+      if (!rightHit || sMin < rightHit.edgeS) {
+        rightHit = {
+          wall: wl,
+          edgeS: sMin,
+          touchIsEnd: sB <= sA,
+          dotSign,
+          perp: sB <= sA ? pB : pA,
+          mat,
+          topAbsM,
+        };
+      }
+    }
+  }
+
+  if (!leftHit && !rightHit) return null;
+
+  const leftS = leftHit ? leftHit.edgeS : Math.min(rightHit!.edgeS - 20, -halfW);
+  const rightS = rightHit ? rightHit.edgeS : Math.max(leftHit!.edgeS + 20, halfW);
+  const spanPx = rightS - leftS;
+  if (spanPx < 8) return null;
+
+  const ref = leftHit ?? rightHit!;
+  const botYRelM = getDoorHeaderBottomM(door.kind);
+  const maxTopAbsM = Math.max(leftHit ? leftHit.topAbsM : 0, rightHit ? rightHit.topAbsM : 0);
+  const topYRelM = maxTopAbsM - doorBaseElevM;
+  if (topYRelM - botYRelM <= 0.04) return null;
+
+  const perpOffsetPx =
+    leftHit && rightHit ? (leftHit.perp + rightHit.perp) / 2 : ref.perp;
+  const thicknessPx = Math.max(
+    leftHit ? leftHit.wall.thickness : 0,
+    rightHit ? rightHit.wall.thickness : 0,
+  );
+
+  // Carry over any one-sided plaster or brick coat touching the doorway cut on the flanking wall(s)
+  const coats: DoorLintelCoat[] = [];
+  const seenSideKey = new Set<string>();
+  const collectCoats = (hit: FlankHit | null) => {
+    if (!hit || !hit.wall.plasters || hit.wall.plasters.length === 0) return;
+    const wlBase = resolveWallBaseElevM(hit.wall);
+    const { baseY, topY } = getWallPlasterVerticalBounds(hit.wall);
+    const vSpan = Math.max(0.05, topY - baseY);
+    for (const p of hit.wall.plasters) {
+      const touchesDoor = hit.touchIsEnd ? p.u2 >= 0.92 : p.u1 <= 0.08;
+      if (!touchesDoor) continue;
+      const pv1 = wlBase + baseY + (p.v1 ?? 0) * vSpan - doorBaseElevM;
+      const pv2 = wlBase + baseY + (p.v2 ?? 1) * vSpan - doorBaseElevM;
+      const y1M = Math.max(botYRelM, pv1);
+      const y2M = Math.min(topYRelM, pv2);
+      if (y2M - y1M < 0.03) continue;
+      // If wall runs opposite to door local +X (dotSign === -1), front/back normal flips!
+      const doorSide: 'front' | 'back' =
+        hit.dotSign === 1 ? p.side : p.side === 'front' ? 'back' : 'front';
+      const key = `${doorSide}:${p.color}:${p.finish ?? 'plaster'}:${y1M.toFixed(2)}:${y2M.toFixed(2)}`;
+      if (seenSideKey.has(key)) continue;
+      seenSideKey.add(key);
+      coats.push({
+        side: doorSide,
+        color: p.color,
+        finish: p.finish === 'brick' ? 'brick' : 'plaster',
+        y1M,
+        y2M,
+      });
+    }
+  };
+  collectCoats(leftHit);
+  collectCoats(rightHit);
+
+  return {
+    centerOffsetPx: (leftS + rightS) / 2,
+    perpOffsetPx,
+    spanPx,
+    thicknessPx,
+    material: ref.mat,
+    color: ref.wall.color,
+    isOuter: ref.wall.id.includes('outer_'),
+    isClassPlaster: ref.wall.id.startsWith('cls_wall_'),
+    botYRelM,
+    topYRelM,
+    coats,
+  };
+}
+
+/**
+ * Finds the nearest raised `FloorRegion` (`elevM > 0.05`) OR raised `free_stage` / `stone_dais`
+ * adjacent to a `step_stairs` entry staircase so dropping steps next to a raised school plinth
+ * OR a custom yard stage auto-matches the exact rise height!
+ */
+export function findAdjacentRaisedFloorElev(
+  floors: FloorRegion[],
+  item: Pick<FurnitureItem, 'x' | 'y' | 'w' | 'h' | 'level'>,
+  searchMarginPx = 56,
+  furniture?: FurnitureItem[],
+): number | null {
+  const lvl: StoryLevel = item.level === 2 ? 2 : item.level === 1 ? 1 : 0;
+  const cx = item.x + item.w / 2;
+  const cy = item.y + item.h / 2;
+  const rx = item.w / 2 + searchMarginPx;
+  const ry = item.h / 2 + searchMarginPx;
+  let bestDist = Infinity;
+  let bestElev: number | null = null;
+  for (let i = 1; i < floors.length; i++) {
+    const fl = floors[i];
+    const flLvl: StoryLevel = fl.level === 2 ? 2 : fl.level === 1 ? 1 : 0;
+    if (flLvl !== lvl) continue;
+    const ev = typeof fl.elevM === 'number' && Number.isFinite(fl.elevM) ? fl.elevM : 0;
+    if (ev <= 0.05) continue;
+    if (cx + rx < fl.x || cx - rx > fl.x + fl.w || cy + ry < fl.y || cy - ry > fl.y + fl.h) {
+      continue;
+    }
+    const nearX = Math.max(fl.x, Math.min(fl.x + fl.w, cx));
+    const nearY = Math.max(fl.y, Math.min(fl.y + fl.h, cy));
+    const dist = Math.hypot(cx - nearX, cy - nearY);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestElev = Number(Math.min(1.8, ev).toFixed(2));
+    }
+  }
+  if (furniture) {
+    for (let i = 0; i < furniture.length; i++) {
+      const f = furniture[i];
+      if (!isDaisOrStageKind(f.kind)) continue;
+      const fLvl: StoryLevel = f.level === 2 ? 2 : f.level === 1 ? 1 : 0;
+      if (fLvl !== lvl) continue;
+      const ev =
+        typeof f.heightM === 'number' && Number.isFinite(f.heightM) && f.heightM > 0.05
+          ? f.heightM
+          : f.kind === 'free_stage'
+            ? 0.45
+            : 0.22;
+      if (cx + rx < f.x || cx - rx > f.x + f.w || cy + ry < f.y || cy - ry > f.y + f.h) {
+        continue;
+      }
+      const nearX = Math.max(f.x, Math.min(f.x + f.w, cx));
+      const nearY = Math.max(f.y, Math.min(f.y + f.h, cy));
+      const dist = Math.hypot(cx - nearX, cy - nearY);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestElev = Number(Math.min(1.8, ev).toFixed(2));
+      }
+    }
+  }
+  return bestElev;
+}
+
 export interface BuildRoomParams {
   x: number;
   y: number;
@@ -1044,7 +2185,8 @@ export interface BuildRoomParams {
   wallMaterial: WallMaterial;
   wallColor?: string;
   wallHeightM?: number;
-  level?: 0 | 1;
+  level?: StoryLevel;
+  elevM?: number;
   floorPresetIdx: number;
   doorSide: DoorSide;
   withDoorFrame: boolean;
@@ -1066,7 +2208,8 @@ export function buildRoomElements(params: BuildRoomParams): {
   const { x, y, w, h, wallMaterial, doorSide, withDoorFrame, withWindows, withPrivateZone } = params;
   const wp = WALL_PRESETS.find((p) => p.material === wallMaterial) ?? WALL_PRESETS[0];
   const fp = FLOOR_PRESETS[params.floorPresetIdx] ?? FLOOR_PRESETS[0];
-  const lvl = params.level === 1 ? (1 as const) : undefined;
+  const lvl: StoryLevel | undefined =
+    params.level === 2 ? 2 : params.level === 1 ? 1 : undefined;
   const customColor = params.wallColor;
   const customHeight = params.wallHeightM;
 
@@ -1082,7 +2225,7 @@ export function buildRoomElements(params: BuildRoomParams): {
     attenuation: isWin ? 0.52 : wp.attenuation,
     ...(customColor ? { color: customColor } : {}),
     ...(customHeight ? { heightM: customHeight } : {}),
-    ...(lvl === 1 ? { level: 1 as const } : {}),
+    ...(lvl === 1 || lvl === 2 ? { level: lvl } : {}),
   });
 
   const walls: WallSegment[] = [];
@@ -1176,6 +2319,10 @@ export function buildRoomElements(params: BuildRoomParams): {
   buildSide('west', x, y, x, y + h);
   buildSide('east', x + w, y, x + w, y + h);
 
+  const floorElev =
+    typeof params.elevM === 'number' && Number.isFinite(params.elevM) && params.elevM > 0.005
+      ? Number(Math.max(0, Math.min(2.0, params.elevM)).toFixed(2))
+      : 0;
   const floor: FloorRegion = {
     id: makeId('fl'),
     x: Math.round(x),
@@ -1185,7 +2332,8 @@ export function buildRoomElements(params: BuildRoomParams): {
     surface: fp.surface,
     color: fp.color,
     accentColor: fp.accentColor,
-    ...(lvl === 1 ? { level: 1 as const } : {}),
+    ...(lvl === 1 || lvl === 2 ? { level: lvl } : {}),
+    ...(floorElev > 0.005 ? { elevM: floorElev } : {}),
   };
 
   let zone: MapZone | null = null;
@@ -1216,6 +2364,19 @@ export interface WallPlasterColorPreset {
   nameEn: string;
 }
 
+export const BRICK_FACE_COLORS: WallPlasterColorPreset[] = [
+  { hex: '#B46248', nameFa: 'آجر قرمز کلاسیک', nameEn: 'Classic Terracotta' },
+  { hex: '#8F3E32', nameFa: 'آجر قهوه‌ای سرخ', nameEn: 'Deep Rust Brick' },
+  { hex: '#C9A462', nameFa: 'آجر زرد اصفهانی', nameEn: 'Yellow Ochre Brick' },
+  { hex: '#D8C398', nameFa: 'آجر بهمنی کرم', nameEn: 'Cream Sand Brick' },
+  { hex: '#E5DED2', nameFa: 'آجر سفید نما', nameEn: 'Whitewashed Brick' },
+  { hex: '#C87B5A', nameFa: 'آجر گلبهی گرم', nameEn: 'Warm Salmon Brick' },
+  { hex: '#6E4E3D', nameFa: 'آجر شکلاتی تیره', nameEn: 'Dark Espresso Brick' },
+  { hex: '#8A867E', nameFa: 'آجر طوسی سنگی', nameEn: 'Stone Gray Brick' },
+  { hex: '#44484E', nameFa: 'آجر دودی / لافت', nameEn: 'Charcoal Loft Brick' },
+  { hex: '#6F3138', nameFa: 'آجر زرشکی سنتی', nameEn: 'Aged Burgundy Brick' },
+];
+
 export const PLASTER_COLORS: WallPlasterColorPreset[] = [
   { hex: '#F4EFE6', nameFa: 'گچ سفید گرم', nameEn: 'Warm White' },
   { hex: '#FAF8F4', nameFa: 'سفید صدفی', nameEn: 'Pure Gypsum' },
@@ -1230,7 +2391,12 @@ export const PLASTER_COLORS: WallPlasterColorPreset[] = [
 ];
 
 export function isWallPlasterable(wall: WallSegment): boolean {
-  return wall.material === 'brick' || wall.material === 'solid' || wall.material === 'half';
+  return (
+    wall.material === 'brick' ||
+    wall.material === 'cement' ||
+    wall.material === 'solid' ||
+    wall.material === 'half'
+  );
 }
 
 /**
@@ -1245,6 +2411,10 @@ export function getWallPlasterVerticalBounds(wall: WallSegment): {
   const wallH = defaultWallHeightM(wall);
   if (wall.material === 'brick') {
     const plinthH = Math.min(0.22, wallH * 0.22);
+    return { baseY: plinthH, topY: wallH, wallH };
+  }
+  if (wall.material === 'cement') {
+    const plinthH = Math.min(0.18, wallH * 0.2);
     return { baseY: plinthH, topY: wallH, wallH };
   }
   if (wall.material === 'solid') {
@@ -1289,12 +2459,14 @@ function normalizePlasterRect(p: WallPlasterPatch): WallPlasterPatch {
   const v1 = Number(Math.max(0, Math.min(1, Math.min(rv1, rv2))).toFixed(4));
   const v2 = Number(Math.max(0, Math.min(1, Math.max(rv1, rv2))).toFixed(4));
   const color = /^#[0-9a-fA-F]{6}$/.test(p.color.trim()) ? p.color.trim().toUpperCase() : '#F4EFE6';
+  const finish: WallFaceFinish | undefined = p.finish === 'brick' ? 'brick' : undefined;
   return {
     side: p.side === 'back' ? 'back' : 'front',
     u1,
     u2,
     ...(v1 > 0.001 || v2 < 0.999 ? { v1, v2 } : {}),
     color,
+    ...(finish ? { finish } : {}),
   };
 }
 
@@ -1318,7 +2490,17 @@ function subtractPlasterRect(
   const out: WallPlasterPatch[] = [];
   const push = (u1: number, u2: number, v1: number, v2: number) => {
     if (u2 - u1 >= MIN_PLASTER_DU && v2 - v1 >= MIN_PLASTER_DV) {
-      out.push(normalizePlasterRect({ side: a.side, u1, u2, v1, v2, color: a.color }));
+      out.push(
+        normalizePlasterRect({
+          side: a.side,
+          u1,
+          u2,
+          v1,
+          v2,
+          color: a.color,
+          finish: a.finish,
+        }),
+      );
     }
   };
   // Left & right full-height strips
@@ -1330,7 +2512,7 @@ function subtractPlasterRect(
   return out;
 }
 
-/** Greedily merges touching/adjacent same-side, same-color plaster rectangles sharing an exact edge. */
+/** Greedily merges touching/adjacent same-side, same-color, same-finish coat rectangles sharing an exact edge. */
 function mergeAdjacentPlasters(list: WallPlasterPatch[]): WallPlasterPatch[] {
   const arr = list.map(normalizePlasterRect);
   let changed = true;
@@ -1340,9 +2522,17 @@ function mergeAdjacentPlasters(list: WallPlasterPatch[]): WallPlasterPatch[] {
       const a = arr[i];
       const av1 = a.v1 ?? 0;
       const av2 = a.v2 ?? 1;
+      const aFin = a.finish === 'brick' ? 'brick' : 'plaster';
       for (let j = i + 1; j < arr.length; j++) {
         const b = arr[j];
-        if (a.side !== b.side || a.color.toUpperCase() !== b.color.toUpperCase()) continue;
+        const bFin = b.finish === 'brick' ? 'brick' : 'plaster';
+        if (
+          a.side !== b.side ||
+          aFin !== bFin ||
+          a.color.toUpperCase() !== b.color.toUpperCase()
+        ) {
+          continue;
+        }
         const bv1 = b.v1 ?? 0;
         const bv2 = b.v2 ?? 1;
         // Horizontal merge (matching vertical span)
@@ -1359,6 +2549,7 @@ function mergeAdjacentPlasters(list: WallPlasterPatch[]): WallPlasterPatch[] {
             v1: Math.min(av1, bv1),
             v2: Math.max(av2, bv2),
             color: a.color,
+            finish: a.finish,
           });
           arr.splice(j, 1);
           changed = true;
@@ -1378,6 +2569,7 @@ function mergeAdjacentPlasters(list: WallPlasterPatch[]): WallPlasterPatch[] {
             v1: Math.min(av1, bv1),
             v2: Math.max(av2, bv2),
             color: a.color,
+            finish: a.finish,
           });
           arr.splice(j, 1);
           changed = true;
@@ -1466,6 +2658,7 @@ export function remapPlastersForSubSegment(
         v1: p.v1,
         v2: p.v2,
         color: p.color,
+        finish: p.finish,
       }),
     );
   }
@@ -1509,7 +2702,7 @@ export function pickWallFace2D(
   joins: WallEndJoin[],
   mx: number,
   my: number,
-  level: 0 | 1,
+  level: StoryLevel,
   maxDistPx = 38,
   lockWallId?: string,
   lockSide?: WallPlasterSide,
@@ -1538,7 +2731,7 @@ export function pickWallFace2D(
   for (let i = 0; i < walls.length; i++) {
     const wl = walls[i];
     if (!isWallPlasterable(wl)) continue;
-    if ((wl.level === 1 ? 1 : 0) !== level) continue;
+    if ((wl.level === 2 ? 2 : wl.level === 1 ? 1 : 0) !== level) continue;
     const f = getEffectiveWallFrame(wl, joins[i]);
     const proj = (mx - f.effX1) * f.ux + (my - f.effY1) * f.uy;
     const clampedProj = Math.max(0, Math.min(f.effLenPx, proj));
@@ -1700,7 +2893,7 @@ export function splitWallsForWindow(
       material: 'glass',
       occlusionHz: 1150,
       attenuation: 0.52,
-      ...(winItem.level === 1 ? { level: 1 as const } : {}),
+      ...(winItem.level === 1 || winItem.level === 2 ? { level: winItem.level } : {}),
     };
     return { walls: [...walls, standalone], windowWall: standalone, didCut: false };
   }
@@ -1727,27 +2920,296 @@ export function splitWallsForWindow(
     y1: wy1,
     x2: wx2,
     y2: wy2,
-    thickness: 12,
+    thickness: wl.thickness,
     material: 'glass',
     occlusionHz: 1150,
     attenuation: 0.52,
     ...(wl.color ? { color: wl.color } : {}),
     ...(wl.heightM ? { heightM: wl.heightM } : {}),
-    ...(wl.level === 1 ? { level: 1 as const } : {}),
+    ...(wl.level === 1 || wl.level === 2 ? { level: wl.level } : {}),
+    ...(wl.material === 'brick' || wl.material === 'cement' || wl.material === 'solid'
+      ? { winBaseMaterial: wl.material }
+      : {}),
+    ...(winItem.color && /^#[0-9a-fA-F]{6}$/.test(winItem.color)
+      ? { winFrameColor: winItem.color }
+      : {}),
+    ...(remapPlastersForSubSegment(wl.plasters, s1 / len, s2 / len)
+      ? { plasters: remapPlastersForSubSegment(wl.plasters, s1 / len, s2 / len) }
+      : {}),
   };
 
   const replacement: WallSegment[] = [];
   if (s1 >= 14) {
-    replacement.push({ ...wl, id: makeId('wall'), x2: wx1, y2: wy1 });
+    const leftPlasters = remapPlastersForSubSegment(wl.plasters, 0, s1 / len);
+    replacement.push({
+      ...wl,
+      id: makeId('wall'),
+      x2: wx1,
+      y2: wy1,
+      plasters: leftPlasters,
+    });
   }
   replacement.push(windowWall);
   if (len - s2 >= 14) {
-    replacement.push({ ...wl, id: makeId('wall'), x1: wx2, y1: wy2 });
+    const rightPlasters = remapPlastersForSubSegment(wl.plasters, s2 / len, 1);
+    replacement.push({
+      ...wl,
+      id: makeId('wall'),
+      x1: wx2,
+      y1: wy2,
+      plasters: rightPlasters,
+    });
   }
 
   const nextWalls = walls.slice();
   nextWalls.splice(bestIdx, 1, ...replacement);
   return { walls: nextWalls, windowWall, didCut: true };
+}
+
+/**
+ * Strictly wall-only free-size window cutter: splits an existing `solid` or `brick` wall along
+ * pixel span `[rawS1, rawS2]` (measured from `(x1,y1)` toward `(x2,y2)`), inserts a real framed
+ * glass window segment (`win_u_*`) preserving parent wall thickness, material, color, height,
+ * custom sill/glass height, frame color, and sliced one-sided plaster/brick coats.
+ * NEVER spawns a floating open-air window.
+ */
+export function insertFreeWallWindow(
+  walls: WallSegment[],
+  wallId: string,
+  rawS1: number,
+  rawS2: number,
+  opts?: {
+    winSillM?: number;
+    winHeightM?: number;
+    winFrameColor?: string;
+    minWidthPx?: number;
+    minStubPx?: number;
+  },
+): { walls: WallSegment[]; windowWall: WallSegment | null; ok: boolean } {
+  const idx = walls.findIndex((w) => w.id === wallId);
+  if (idx < 0) return { walls, windowWall: null, ok: false };
+  const wl = walls[idx];
+  if (!isWallWindowTarget(wl)) return { walls, windowWall: null, ok: false };
+
+  const dx = wl.x2 - wl.x1;
+  const dy = wl.y2 - wl.y1;
+  const len = Math.hypot(dx, dy);
+  const minW = opts?.minWidthPx ?? 16;
+  if (len < minW + 2) return { walls, windowWall: null, ok: false };
+
+  const ux = dx / len;
+  const uy = dy / len;
+  const edgePad = len >= minW + 16 ? 4 : 0;
+  let s1 = Math.max(edgePad, Math.min(len - edgePad, Math.min(rawS1, rawS2)));
+  let s2 = Math.max(edgePad, Math.min(len - edgePad, Math.max(rawS1, rawS2)));
+  if (s2 - s1 < minW) {
+    const mid = (s1 + s2) / 2;
+    s1 = Math.max(edgePad, mid - minW / 2);
+    s2 = Math.min(len - edgePad, s1 + minW);
+    s1 = Math.max(edgePad, s2 - minW);
+  }
+  const minStub = opts?.minStubPx ?? 8;
+  if (s1 < minStub) s1 = 0;
+  if (len - s2 < minStub) s2 = len;
+  if (s2 - s1 < minW) return { walls, windowWall: null, ok: false };
+
+  const wx1 = s1 === 0 ? wl.x1 : Math.round(wl.x1 + ux * s1);
+  const wy1 = s1 === 0 ? wl.y1 : Math.round(wl.y1 + uy * s1);
+  const wx2 = s2 === len ? wl.x2 : Math.round(wl.x1 + ux * s2);
+  const wy2 = s2 === len ? wl.y2 : Math.round(wl.y1 + uy * s2);
+  if (Math.hypot(wx2 - wx1, wy2 - wy1) < minW * 0.8) {
+    return { walls, windowWall: null, ok: false };
+  }
+
+  const wallH = defaultWallHeightM(wl);
+  const rawSill = opts?.winSillM ?? Math.min(0.86, wallH * 0.3);
+  const winSillM = Number(Math.max(0.12, Math.min(Math.max(0.15, wallH - 0.45), rawSill)).toFixed(2));
+  const rawWinH = opts?.winHeightM ?? Math.max(0.55, wallH - winSillM - 0.42);
+  const winHeightM = Number(
+    Math.max(0.3, Math.min(Math.max(0.32, wallH - winSillM - 0.12), rawWinH)).toFixed(2),
+  );
+  const frameHex =
+    opts?.winFrameColor && /^#[0-9a-fA-F]{6}$/.test(opts.winFrameColor.trim())
+      ? opts.winFrameColor.trim()
+      : '#F3EFE7';
+
+  const winPlasters = remapPlastersForSubSegment(wl.plasters, s1 / len, s2 / len);
+  const windowWall: WallSegment = {
+    id: makeId('win_u'),
+    x1: wx1,
+    y1: wy1,
+    x2: wx2,
+    y2: wy2,
+    thickness: wl.thickness,
+    material: 'glass',
+    occlusionHz: 1150,
+    attenuation: 0.52,
+    winSillM,
+    winHeightM,
+    winBaseMaterial:
+      wl.material === 'brick' ? 'brick' : wl.material === 'cement' ? 'cement' : 'solid',
+    winFrameColor: frameHex,
+    ...(wl.color ? { color: wl.color } : {}),
+    ...(wl.heightM ? { heightM: wl.heightM } : {}),
+    ...(wl.level === 1 || wl.level === 2 ? { level: wl.level } : {}),
+    ...(winPlasters ? { plasters: winPlasters } : {}),
+  };
+
+  const replacement: WallSegment[] = [];
+  if (s1 >= minStub) {
+    const leftPlasters = remapPlastersForSubSegment(wl.plasters, 0, s1 / len);
+    replacement.push({
+      ...wl,
+      id: makeId('wall'),
+      x2: wx1,
+      y2: wy1,
+      plasters: leftPlasters,
+    });
+  }
+  replacement.push(windowWall);
+  if (len - s2 >= minStub) {
+    const rightPlasters = remapPlastersForSubSegment(wl.plasters, s2 / len, 1);
+    replacement.push({
+      ...wl,
+      id: makeId('wall'),
+      x1: wx2,
+      y1: wy2,
+      plasters: rightPlasters,
+    });
+  }
+
+  const nextWalls = walls.slice();
+  nextWalls.splice(idx, 1, ...replacement);
+  return { walls: nextWalls, windowWall, ok: true };
+}
+
+/**
+ * Grows or shrinks an existing `win_*` window wall segment in-place along its axis, seamlessly
+ * adjusting collinear neighboring `solid`/`brick` wall stubs so no gaps ever appear.
+ */
+export function resizeWindowWallWidth(
+  walls: WallSegment[],
+  windowWallId: string,
+  targetWidthPx: number,
+  minWidthPx = 16,
+): WallSegment[] {
+  const idx = walls.findIndex((w) => w.id === windowWallId);
+  if (idx < 0) return walls;
+  const win = walls[idx];
+  if (!win.id.startsWith('win_')) return walls;
+
+  const dx = win.x2 - win.x1;
+  const dy = win.y2 - win.y1;
+  const curLen = Math.hypot(dx, dy);
+  if (curLen < 4) return walls;
+  const ux = dx / curLen;
+  const uy = dy / curLen;
+  const lvl = win.level ?? 0;
+
+  const matchNeighbor = (px: number, py: number, dirSign: -1 | 1) => {
+    for (let i = 0; i < walls.length; i++) {
+      if (i === idx) continue;
+      const w = walls[i];
+      if ((w.level ?? 0) !== lvl) continue;
+      if (!isWallWindowTarget(w)) continue;
+      const wdx = w.x2 - w.x1;
+      const wdy = w.y2 - w.y1;
+      const wLen = Math.hypot(wdx, wdy);
+      if (wLen < 2) continue;
+      const dot = Math.abs((wdx * ux + wdy * uy) / wLen);
+      if (dot < 0.992) continue;
+      const d1 = Math.hypot(w.x1 - px, w.y1 - py);
+      const d2 = Math.hypot(w.x2 - px, w.y2 - py);
+      if (d2 <= 3 && (w.x1 - px) * ux * dirSign + (w.y1 - py) * uy * dirSign > 1) {
+        return { index: i, touchEnd: 2 as const, avail: wLen };
+      }
+      if (d1 <= 3 && (w.x2 - px) * ux * dirSign + (w.y2 - py) * uy * dirSign > 1) {
+        return { index: i, touchEnd: 1 as const, avail: wLen };
+      }
+    }
+    return null;
+  };
+
+  const left = matchNeighbor(win.x1, win.y1, -1);
+  const right = matchNeighbor(win.x2, win.y2, 1);
+  const maxExtendL = left ? Math.max(0, left.avail - 6) : 0;
+  const maxExtendR = right ? Math.max(0, right.avail - 6) : 0;
+  const desired = Math.max(minWidthPx, targetWidthPx);
+  const delta = desired - curLen;
+
+  let shiftL = 0; // positive extends window toward -u (left)
+  let shiftR = 0; // positive extends window toward +u (right)
+  if (delta >= 0) {
+    const clampedDelta = Math.min(delta, maxExtendL + maxExtendR);
+    if (clampedDelta < 0.5) return walls;
+    const half = clampedDelta / 2;
+    shiftL = Math.min(half, maxExtendL);
+    shiftR = Math.min(clampedDelta - shiftL, maxExtendR);
+    shiftL = Math.min(clampedDelta - shiftR, maxExtendL);
+  } else {
+    const shrink = Math.min(-delta, curLen - minWidthPx);
+    if (shrink < 0.5) return walls;
+    shiftL = -shrink / 2;
+    shiftR = -shrink / 2;
+  }
+
+  const nx1 = Math.round(win.x1 - ux * shiftL);
+  const ny1 = Math.round(win.y1 - uy * shiftL);
+  const nx2 = Math.round(win.x2 + ux * shiftR);
+  const ny2 = Math.round(win.y2 + uy * shiftR);
+  if (Math.hypot(nx2 - nx1, ny2 - ny1) < minWidthPx * 0.85) return walls;
+
+  const baseMat: 'brick' | 'cement' | 'solid' =
+    win.winBaseMaterial === 'brick'
+      ? 'brick'
+      : win.winBaseMaterial === 'cement'
+        ? 'cement'
+        : 'solid';
+  const makeFillerStub = (x1: number, y1: number, x2: number, y2: number): WallSegment => ({
+    id: makeId('wall'),
+    x1,
+    y1,
+    x2,
+    y2,
+    thickness: win.thickness,
+    material: baseMat,
+    occlusionHz: baseMat === 'brick' ? 280 : baseMat === 'cement' ? 310 : 520,
+    attenuation: baseMat === 'brick' ? 0.1 : baseMat === 'cement' ? 0.14 : 0.34,
+    ...(win.color ? { color: win.color } : {}),
+    ...(win.heightM ? { heightM: win.heightM } : {}),
+    ...(win.level === 1 || win.level === 2 ? { level: win.level } : {}),
+  });
+
+  const next = walls.map((w) => ({ ...w }));
+  next[idx] = { ...next[idx], x1: nx1, y1: ny1, x2: nx2, y2: ny2 };
+
+  if (left) {
+    const lw = next[left.index];
+    if (left.touchEnd === 2) {
+      lw.x2 = nx1;
+      lw.y2 = ny1;
+    } else {
+      lw.x1 = nx1;
+      lw.y1 = ny1;
+    }
+  } else if (shiftL < -2) {
+    next.push(makeFillerStub(win.x1, win.y1, nx1, ny1));
+  }
+
+  if (right) {
+    const rw = next[right.index];
+    if (right.touchEnd === 1) {
+      rw.x1 = nx2;
+      rw.y1 = ny2;
+    } else {
+      rw.x2 = nx2;
+      rw.y2 = ny2;
+    }
+  } else if (shiftR < -2) {
+    next.push(makeFillerStub(nx2, ny2, win.x2, win.y2));
+  }
+
+  return next.filter((w) => Math.hypot(w.x2 - w.x1, w.y2 - w.y1) >= 2);
 }
 
 // ============================================================================
@@ -1762,13 +3224,14 @@ export interface RoomRect {
   y: number;
   w: number;
   h: number;
-  level: 0 | 1;
+  level: StoryLevel;
 }
 
 export interface ResizableRoomInfo {
   kind: 'room' | 'floor' | 'zone';
-  floorIndex: number; // -1 for standalone zone
+  floorIndex: number; // -1 for standalone zone or resizable surface furniture (e.g. stone_dais)
   zoneId: string | null;
+  furnitureId?: string;
   rect: RoomRect;
   wallCount: number;
 }
@@ -1778,7 +3241,7 @@ export interface OpenedWallHighlight {
   y1: number;
   x2: number;
   y2: number;
-  level: 0 | 1;
+  level: StoryLevel;
 }
 
 interface MountedPropRecord {
@@ -1800,6 +3263,7 @@ export interface RoomResizeSnapshot {
   kind: 'room' | 'floor' | 'zone';
   floorIndex: number;
   zoneId: string | null;
+  furnitureId?: string;
   origRect: RoomRect;
   sides: Record<RoomSide, RoomSideSnapshot>;
   ownedWallIds: Set<string>;
@@ -2023,8 +3487,9 @@ export function snapPointToWallLines(
   x: number,
   y: number,
   radius = 18,
-  level: 0 | 1 = 0,
+  level: StoryLevel = 0,
   excludeWallIds?: Set<string>,
+  includeLowerLevel = false,
 ): { x: number; y: number; snappedX: boolean; snappedY: boolean } {
   let bestX = x;
   let bestY = y;
@@ -2035,7 +3500,9 @@ export function snapPointToWallLines(
 
   for (let i = 0; i < walls.length; i++) {
     const w = walls[i];
-    if ((w.level ?? 0) !== level) continue;
+    const wLvl: StoryLevel = w.level === 2 ? 2 : w.level === 1 ? 1 : 0;
+    const isLower = includeLowerLevel && level >= 1 && wLvl === level - 1 && w.material !== 'half' && w.material !== 'hedge';
+    if (wLvl !== level && !isLower) continue;
     if (excludeWallIds && excludeWallIds.has(w.id)) continue;
     if (isVerticalWall(w)) {
       const lo = Math.min(w.y1, w.y2);
@@ -2135,7 +3602,7 @@ export function resolveResizableBounds(
       y: fl.y,
       w: fl.w,
       h: fl.h,
-      level: fl.level === 1 ? 1 : 0,
+      level: fl.level === 2 ? 2 : fl.level === 1 ? 1 : 0,
     };
     let wallCount = 0;
     for (let i = 0; i < map.walls.length; i++) {
@@ -2183,7 +3650,7 @@ export function resolveResizableBounds(
   if (target.kind === 'wall') {
     const w = map.walls.find((it) => it.id === target.id);
     if (!w) return null;
-    const wLvl: 0 | 1 = w.level === 1 ? 1 : 0;
+    const wLvl: StoryLevel = w.level === 2 ? 2 : w.level === 1 ? 1 : 0;
     let best: ResizableRoomInfo | null = null;
     let bestArea = Infinity;
     for (let i = map.floors.length - 1; i >= 1; i--) {
@@ -2201,6 +3668,36 @@ export function resolveResizableBounds(
       }
     }
     return best;
+  }
+
+  if (target.kind === 'furniture') {
+    const f = map.furniture.find((it) => it.id === target.id);
+    if (
+      !f ||
+      (!isDaisOrStageKind(f.kind) &&
+        f.kind !== 'platform' &&
+        f.kind !== 'brick_balcony' &&
+        f.kind !== 'roof_slab' &&
+        f.kind !== 'rooftop_deck')
+    ) {
+      return null;
+    }
+    // `brick_balcony` keeps its (x, y, w, h) axis-aligned in all 4 open-side orientations!
+    if (f.kind !== 'brick_balcony') {
+      const rot = Math.abs((((f.rotation ?? 0) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2));
+      const axisAligned =
+        rot < 0.05 || Math.abs(rot - Math.PI) < 0.05 || Math.abs(rot - Math.PI * 2) < 0.05;
+      if (!axisAligned) return null;
+    }
+    const fLvl: StoryLevel = f.level === 2 ? 2 : f.level === 1 ? 1 : 0;
+    return {
+      kind: 'floor',
+      floorIndex: -1,
+      zoneId: null,
+      furnitureId: f.id,
+      rect: { x: f.x, y: f.y, w: f.w, h: f.h, level: fLvl },
+      wallCount: 0,
+    };
   }
 
   return null;
@@ -2369,6 +3866,7 @@ export function captureRoomResizeSnapshot(
     kind: info.kind,
     floorIndex: info.floorIndex,
     zoneId: info.zoneId,
+    ...(info.furnitureId ? { furnitureId: info.furnitureId } : {}),
     origRect: rect,
     sides,
     ownedWallIds,
@@ -2730,10 +4228,21 @@ export function computeResizedRoomFromSnapshot(
     : undefined;
 
   if (snapshot.kind !== 'room') {
+    const fId = snapshot.furnitureId;
     return {
       foreignWalls,
       roomWalls: [],
-      furniture: snapshot.baseFurniture.map((f) => ({ ...f })),
+      furniture: snapshot.baseFurniture.map((f) =>
+        fId && f.id === fId
+          ? {
+              ...f,
+              x: Math.round(newRect.x),
+              y: Math.round(newRect.y),
+              w: Math.max(28, Math.round(newRect.w)),
+              h: Math.max(28, Math.round(newRect.h)),
+            }
+          : { ...f },
+      ),
       floor,
       zone,
     };
@@ -3248,4 +4757,421 @@ export function mergeRoomWalls(params: MergeRoomWallsParams): MergeRoomWallsResu
     openedCount,
   };
 }
+
+/* -------------------------------------------------------------------------- */
+/* Upper-story (Floor 2 / Rooftop) structural support validation              */
+/* Prevents placing walls, rooms, floors, furniture, or seats floating in air */
+/* -------------------------------------------------------------------------- */
+
+function distPointToSegSq(
+  px: number,
+  py: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-4) {
+    const ex = px - x1;
+    const ey = py - y1;
+    return ex * ex + ey * ey;
+  }
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+  const nx = x1 + dx * t;
+  const ny = y1 + dy * t;
+  return (px - nx) * (px - nx) + (py - ny) * (py - ny);
+}
+
+function isPointInsideRotatedRect(
+  px: number,
+  py: number,
+  item: Pick<FurnitureItem, 'x' | 'y' | 'w' | 'h' | 'rotation'>,
+  marginPx = 0,
+): boolean {
+  const cx = item.x + item.w / 2;
+  const cy = item.y + item.h / 2;
+  const dx = px - cx;
+  const dy = py - cy;
+  const rot = -(item.rotation ?? 0);
+  const cos = Math.cos(rot);
+  const sin = Math.sin(rot);
+  const lx = dx * cos - dy * sin;
+  const ly = dx * sin + dy * cos;
+  return Math.abs(lx) <= item.w / 2 + marginPx && Math.abs(ly) <= item.h / 2 + marginPx;
+}
+
+/**
+ * Returns true if `(x, y)` sits on a real walkable floor/deck/roof surface on `level >= 1`:
+ * - A `FloorRegion` placed on `level` (`idx >= 1`)
+ * - A `roof_slab`, `rooftop_deck`, or `canopy` placed on `level - 1` (acting as the ceiling deck)
+ * - A `rooftop_deck`, `free_stage`, `stone_dais`, or `platform` placed on `level`
+ */
+export function hasUpperLevelSurfaceAt(
+  map: Pick<MapDefinition, 'floors' | 'furniture'>,
+  x: number,
+  y: number,
+  level: StoryLevel,
+  marginPx = 8,
+): boolean {
+  if (level === 0) return true;
+  for (let i = 1; i < map.floors.length; i++) {
+    const fl = map.floors[i];
+    const flLvl: StoryLevel = fl.level === 2 ? 2 : fl.level === 1 ? 1 : 0;
+    if (flLvl !== level) continue;
+    if (
+      x >= fl.x - marginPx &&
+      x <= fl.x + fl.w + marginPx &&
+      y >= fl.y - marginPx &&
+      y <= fl.y + fl.h + marginPx
+    ) {
+      return true;
+    }
+  }
+  const lowerLvl = level - 1;
+  for (let i = 0; i < map.furniture.length; i++) {
+    const it = map.furniture[i];
+    const itLvl: StoryLevel = it.level === 2 ? 2 : it.level === 1 ? 1 : 0;
+    if (
+      itLvl === lowerLvl &&
+      (it.kind === 'roof_slab' || it.kind === 'rooftop_deck' || it.kind === 'canopy')
+    ) {
+      if (isPointInsideRotatedRect(x, y, it, marginPx)) return true;
+    }
+    if (
+      itLvl === level &&
+      (it.kind === 'rooftop_deck' ||
+        it.kind === 'brick_balcony' ||
+        it.kind === 'free_stage' ||
+        it.kind === 'stone_dais' ||
+        it.kind === 'platform')
+    ) {
+      const checkRect = it.kind === 'brick_balcony' ? { ...it, rotation: 0 } : it;
+      if (isPointInsideRotatedRect(x, y, checkRect, marginPx)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true if `(x, y)` is directly supported by a load-bearing structure on `level - 1`:
+ * a structural wall (`solid` / `brick` / `glass`), a `pillar`, or a door/window lintel opening.
+ */
+export function hasUpperLevelStructureAt(
+  map: Pick<MapDefinition, 'walls' | 'furniture'>,
+  x: number,
+  y: number,
+  level: StoryLevel,
+  tolPx = 22,
+): boolean {
+  if (level === 0) return true;
+  const lowerLvl: StoryLevel = (level - 1) as StoryLevel;
+  for (let i = 0; i < map.walls.length; i++) {
+    const w = map.walls[i];
+    const wLvl: StoryLevel = w.level === 2 ? 2 : w.level === 1 ? 1 : 0;
+    if (wLvl !== lowerLvl) continue;
+    if (w.material === 'half' || w.material === 'hedge') continue;
+    const maxD = tolPx + (w.thickness ?? 16) * 0.5;
+    if (distPointToSegSq(x, y, w.x1, w.y1, w.x2, w.y2) <= maxD * maxD) {
+      return true;
+    }
+  }
+  for (let i = 0; i < map.furniture.length; i++) {
+    const it = map.furniture[i];
+    const itLvl: StoryLevel = it.level === 2 ? 2 : it.level === 1 ? 1 : 0;
+    if (itLvl !== lowerLvl) continue;
+    if (
+      it.kind === 'pillar' ||
+      isDoorKind(it.kind) ||
+      it.kind === 'window_frame' ||
+      it.kind === 'wall_window'
+    ) {
+      if (isPointInsideRotatedRect(x, y, it, tolPx)) return true;
+    }
+  }
+  return false;
+}
+
+/** Returns true if `(x, y)` is near any structural wall on the SAME story `level`. */
+function hasSameLevelWallNear(
+  map: Pick<MapDefinition, 'walls'>,
+  x: number,
+  y: number,
+  level: StoryLevel,
+  tolPx = 30,
+): boolean {
+  for (let i = 0; i < map.walls.length; i++) {
+    const w = map.walls[i];
+    const wLvl: StoryLevel = w.level === 2 ? 2 : w.level === 1 ? 1 : 0;
+    if (wLvl !== level) continue;
+    if (w.material === 'hedge') continue;
+    const maxD = tolPx + (w.thickness ?? 16) * 0.5;
+    if (distPointToSegSq(x, y, w.x1, w.y1, w.x2, w.y2) <= maxD * maxD) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Checks whether a wall drawn from `(x1,y1)` to `(x2,y2)` on `level >= 1` is continuously supported
+ * along its entire span by lower-story walls/pillars/lintels OR by an upper-story floor/roof slab.
+ */
+export function isUpperLevelWallSupported(
+  map: Pick<MapDefinition, 'floors' | 'walls' | 'furniture'>,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  level: StoryLevel,
+  tolPx = 22,
+): boolean {
+  if (level === 0) return true;
+  const len = Math.hypot(x2 - x1, y2 - y1);
+  const steps = Math.max(4, Math.ceil(len / 24));
+  for (let s = 0; s <= steps; s++) {
+    const t = s / steps;
+    const px = x1 + (x2 - x1) * t;
+    const py = y1 + (y2 - y1) * t;
+    if (
+      !hasUpperLevelSurfaceAt(map, px, py, level, 12) &&
+      !hasUpperLevelStructureAt(map, px, py, level, tolPx)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Returns true if a point falls inside an indoor/building FloorRegion on `level - 1`. */
+function isInsideLowerBuildingFloor(
+  map: Pick<MapDefinition, 'floors'>,
+  x: number,
+  y: number,
+  level: StoryLevel,
+  marginPx = 24,
+): boolean {
+  const lowerLvl: StoryLevel = (level - 1) as StoryLevel;
+  for (let i = 1; i < map.floors.length; i++) {
+    const fl = map.floors[i];
+    const flLvl: StoryLevel = fl.level === 2 ? 2 : fl.level === 1 ? 1 : 0;
+    if (flLvl !== lowerLvl) continue;
+    if (lowerLvl === 0 && isOutdoorGroundSurface(fl.surface)) continue;
+    if (
+      x >= fl.x - marginPx &&
+      x <= fl.x + fl.w + marginPx &&
+      y >= fl.y - marginPx &&
+      y <= fl.y + fl.h + marginPx
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Checks whether a new floor/ceiling slab (`FloorRegion`, `roof_slab`, `rooftop_deck`) on `level >= 1`
+ * rests on real structure (an existing upper deck OR lower-story walls/pillars enclosing it) rather
+ * than floating over empty yard/air.
+ */
+export function isUpperLevelFloorSupported(
+  map: Pick<MapDefinition, 'floors' | 'walls' | 'furniture'>,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  level: StoryLevel,
+): boolean {
+  if (level === 0) return true;
+  const corners: Array<[number, number]> = [
+    [x, y],
+    [x + w, y],
+    [x + w, y + h],
+    [x, y + h],
+  ];
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+
+  // Case 1: Drawing an overlay texture (carpet/oak/ceramic) entirely inside an existing upper floor
+  if (
+    hasUpperLevelSurfaceAt(map, cx, cy, level, 12) &&
+    corners.every(([px, py]) => hasUpperLevelSurfaceAt(map, px, py, level, 14))
+  ) {
+    return true;
+  }
+
+  // Case 2: Spanning a structural ceiling/floor slab across lower-story walls/pillars
+  // Count how many distinct perimeter sides touch real support (lower wall/pillar/lintel or existing upper deck)
+  const edges: Array<[number, number, number, number]> = [
+    [x, y, x + w, y],
+    [x + w, y, x + w, y + h],
+    [x + w, y + h, x, y + h],
+    [x, y + h, x, y],
+  ];
+  let supportedSides = 0;
+  let totalEdgeHits = 0;
+  for (const [ax, ay, bx, by] of edges) {
+    let sideHits = 0;
+    for (let s = 0; s <= 4; s++) {
+      const t = s / 4;
+      const px = ax + (bx - ax) * t;
+      const py = ay + (by - ay) * t;
+      if (
+        hasUpperLevelStructureAt(map, px, py, level, 28) ||
+        hasUpperLevelSurfaceAt(map, px, py, level, 16)
+      ) {
+        sideHits++;
+        totalEdgeHits++;
+      }
+    }
+    if (sideHits >= 2) supportedSides++;
+  }
+  if (supportedSides < 2 && totalEdgeHits < 4) return false;
+
+  // Every corner must also lie on lower-story structure, an existing upper surface, or an indoor lower-floor slab
+  return corners.every(
+    ([px, py]) =>
+      hasUpperLevelStructureAt(map, px, py, level, 34) ||
+      hasUpperLevelSurfaceAt(map, px, py, level, 20) ||
+      isInsideLowerBuildingFloor(map, px, py, level, 28),
+  );
+}
+
+/**
+ * Checks whether a full 4-wall room drawn on `level >= 1` is supported on all 4 perimeter walls
+ * (either over existing lower-story walls/pillars or on top of an existing upper-story floor slab).
+ */
+export function isUpperLevelRoomSupported(
+  map: Pick<MapDefinition, 'floors' | 'walls' | 'furniture'>,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  level: StoryLevel,
+): boolean {
+  if (level === 0) return true;
+  return (
+    isUpperLevelWallSupported(map, x, y, x + w, y, level, 26) &&
+    isUpperLevelWallSupported(map, x + w, y, x + w, y + h, level, 26) &&
+    isUpperLevelWallSupported(map, x + w, y + h, x, y + h, level, 26) &&
+    isUpperLevelWallSupported(map, x, y + h, x, y, level, 26)
+  );
+}
+
+/** Checks whether a single furniture item can be placed/dropped on `level >= 1` without floating in air. */
+export function isUpperLevelItemSupported(
+  map: Pick<MapDefinition, 'floors' | 'walls' | 'furniture'>,
+  item: Pick<FurnitureItem, 'kind' | 'x' | 'y' | 'w' | 'h' | 'rotation' | 'level'>,
+  levelOverride?: StoryLevel,
+): boolean {
+  const lvl: StoryLevel =
+    levelOverride !== undefined ? levelOverride : item.level === 2 ? 2 : item.level === 1 ? 1 : 0;
+  if (lvl === 0) return true;
+
+  const isCirc = isCircularFurniture(item as FurnitureItem);
+  const cx = isCirc ? item.x : item.x + item.w / 2;
+  const cy = isCirc ? item.y : item.y + item.h / 2;
+
+  // Free-size cantilevered brick balconies can be freely placed & extended over open air on any story!
+  if (item.kind === 'brick_balcony') {
+    return true;
+  }
+
+  if (item.kind === 'roof_slab' || item.kind === 'rooftop_deck') {
+    return isUpperLevelFloorSupported(map, item.x, item.y, item.w, item.h, lvl);
+  }
+
+  // Wall-mounted openings & fixtures must attach to an actual wall on the same upper level
+  if (
+    isDoorKind(item.kind) ||
+    item.kind === 'window_frame' ||
+    item.kind === 'wall_window' ||
+    item.kind === 'chalkboard' ||
+    item.kind === 'noticeboard' ||
+    isRadiatorKind(item.kind)
+  ) {
+    const wallReach = Math.max(30, Math.min(item.w, item.h) * 0.5 + 18);
+    return hasSameLevelWallNear(map, cx, cy, lvl, wallReach);
+  }
+
+  // Pillars may stack directly on lower pillars/walls OR sit on an upper deck
+  if (item.kind === 'pillar') {
+    return (
+      hasUpperLevelSurfaceAt(map, cx, cy, lvl, 10) ||
+      hasUpperLevelStructureAt(map, cx, cy, lvl, 24)
+    );
+  }
+
+  // Railings / parapets may sit along upper slab edges OR directly atop lower-story walls
+  if (item.kind === 'railing') {
+    const rot = item.rotation ?? 0;
+    const halfL = item.w * 0.45;
+    const dx = Math.cos(rot) * halfL;
+    const dy = Math.sin(rot) * halfL;
+    return isUpperLevelWallSupported(map, cx - dx, cy - dy, cx + dx, cy + dy, lvl, 24);
+  }
+
+  // Circular items (trees, plants, round tables, lamps, bins, coolers)
+  if (isCirc) {
+    const r = Math.max(item.w, item.h) * 0.25;
+    return (
+      hasUpperLevelSurfaceAt(map, cx, cy, lvl, 8) &&
+      hasUpperLevelSurfaceAt(map, cx + r, cy, lvl, 10) &&
+      hasUpperLevelSurfaceAt(map, cx - r, cy, lvl, 10) &&
+      hasUpperLevelSurfaceAt(map, cx, cy + r, lvl, 10) &&
+      hasUpperLevelSurfaceAt(map, cx, cy - r, lvl, 10)
+    );
+  }
+
+  // General furniture, stages, seats, desks, lockers, coolers, tanks: center + inner 70% corners on surface!
+  const rot = item.rotation ?? 0;
+  const cos = Math.cos(rot);
+  const sin = Math.sin(rot);
+  const hx = item.w * 0.35;
+  const hy = item.h * 0.35;
+  const pts: Array<[number, number]> = [
+    [cx, cy],
+    [cx - hx * cos + hy * sin, cy - hx * sin - hy * cos],
+    [cx + hx * cos + hy * sin, cy + hx * sin - hy * cos],
+    [cx + hx * cos - hy * sin, cy + hx * sin + hy * cos],
+    [cx - hx * cos - hy * sin, cy - hx * sin + hy * cos],
+  ];
+  return pts.every(([px, py]) => hasUpperLevelSurfaceAt(map, px, py, lvl, 10));
+}
+
+/** Checks whether a standalone seat point on `level >= 1` rests on an existing surface. */
+export function isUpperLevelPointSupported(
+  map: Pick<MapDefinition, 'floors' | 'furniture'>,
+  x: number,
+  y: number,
+  level: StoryLevel,
+): boolean {
+  if (level === 0) return true;
+  return hasUpperLevelSurfaceAt(map, x, y, level, 8);
+}
+
+/** Checks whether a zone rectangle on `level >= 1` rests on an existing surface. */
+export function isUpperLevelZoneSupported(
+  map: Pick<MapDefinition, 'floors' | 'furniture'>,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  level: StoryLevel,
+): boolean {
+  if (level === 0) return true;
+  const ix = w * 0.15;
+  const iy = h * 0.15;
+  const pts: Array<[number, number]> = [
+    [x + w / 2, y + h / 2],
+    [x + ix, y + iy],
+    [x + w - ix, y + iy],
+    [x + w - ix, y + h - iy],
+    [x + ix, y + h - iy],
+  ];
+  return pts.every(([px, py]) => hasUpperLevelSurfaceAt(map, px, py, level, 10));
+}
+
 
