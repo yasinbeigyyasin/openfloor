@@ -9,10 +9,28 @@ export interface SpatialNodeHandle {
 }
 
 interface RemotePeerAudio {
+  trackId: string;
   stream: MediaStream;
-  source: MediaStreamAudioSourceNode;
+  source: MediaStreamAudioSourceNode | null;
   keepAliveAudio: HTMLAudioElement;
   handle: SpatialNodeHandle;
+  directFallback: boolean;
+}
+
+interface RelayPeerAudio {
+  handle: SpatialNodeHandle;
+  nextPlayTime: number;
+  lastChunkAt: number;
+  lastLevel: number;
+}
+
+function isIOSDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return (
+    /iPad|iPhone|iPod/.test(ua) ||
+    (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints ?? 0) > 1)
+  );
 }
 
 export class SpatialAudioEngine {
@@ -24,6 +42,7 @@ export class SpatialAudioEngine {
 
   private masterVolume = 0.85;
   private peerAudios = new Map<string, RemotePeerAudio>();
+  private relayAudios = new Map<string, RelayPeerAudio>();
   private peerVolumeOverrides = new Map<string, number>();
   private pxPerMeter = PX_PER_METER;
 
@@ -63,7 +82,7 @@ export class SpatialAudioEngine {
       this.masterGain.connect(this.ctx.destination);
     }
 
-    if (this.ctx.state === 'suspended') {
+    if ((this.ctx.state as string) !== 'running') {
       void this.ctx.resume().catch(() => {});
     }
     return this.ctx;
@@ -80,8 +99,14 @@ export class SpatialAudioEngine {
   public async resume(): Promise<boolean> {
     try {
       const ctx = this.ensureContext();
-      if (ctx.state === 'suspended') {
+      if ((ctx.state as string) !== 'running') {
         await ctx.resume();
+      }
+      // Also kick any <audio> element whose autoplay was deferred prior to a touch gesture
+      for (const rec of this.peerAudios.values()) {
+        if (rec.keepAliveAudio.paused) {
+          void rec.keepAliveAudio.play().catch(() => {});
+        }
       }
       return ctx.state === 'running';
     } catch {
@@ -102,6 +127,10 @@ export class SpatialAudioEngine {
     const existing = this.peerAudios.get(id);
     if (existing) {
       existing.handle.setVolumeMultiplier(clamped);
+    }
+    const relay = this.relayAudios.get(id);
+    if (relay) {
+      relay.handle.setVolumeMultiplier(clamped);
     }
   }
 
@@ -274,62 +303,187 @@ export class SpatialAudioEngine {
     };
   }
 
-  /** Attaches a remote WebRTC audio stream into the HRTF spatial pipeline */
+  /** Attaches a remote WebRTC audio stream into the HRTF spatial pipeline (with iOS direct <audio> fallback) */
   public attachPeerStream(peerId: string, stream: MediaStream) {
+    const audioTracks = stream.getAudioTracks();
+    if (audioTracks.length === 0) return;
+    const primaryTrack = audioTracks[0];
     const existing = this.peerAudios.get(peerId);
-    if (existing && existing.stream === stream) return;
+    // Deduplicate by track ID (not MediaStream wrapper identity!) so ICE state changes never drop audio
+    if (existing && existing.trackId === primaryTrack.id && primaryTrack.readyState === 'live') {
+      if (existing.keepAliveAudio.paused) {
+        void existing.keepAliveAudio.play().catch(() => {});
+      }
+      return;
+    }
     if (existing) {
       this.detachPeerStream(peerId);
     }
 
-    if (stream.getAudioTracks().length === 0) return;
-
     const ctx = this.ensureContext();
-    const audioOnly = new MediaStream(stream.getAudioTracks());
+    const audioOnly = new MediaStream([primaryTrack]);
+    // iOS Safari silently drops WebRTC remote streams routed strictly through AudioContext + HRTF
+    const directFallback = isIOSDevice();
 
-    // Chromium workaround: keep a muted <audio> element playing so WebRTC feeds AudioContext
+    // Attach hidden <audio> element into document.body (needed by Chromium WebRTC pipeline AND iOS direct playback)
     const keepAliveAudio = document.createElement('audio');
     keepAliveAudio.srcObject = audioOnly;
-    keepAliveAudio.muted = true;
+    keepAliveAudio.muted = !directFallback;
+    keepAliveAudio.volume = directFallback ? 0 : 1;
     keepAliveAudio.autoplay = true;
     keepAliveAudio.setAttribute('playsinline', 'true');
+    keepAliveAudio.setAttribute('webkit-playsinline', 'true');
+    keepAliveAudio.style.display = 'none';
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.appendChild(keepAliveAudio);
+    }
     void keepAliveAudio.play().catch(() => {});
 
-    const source = ctx.createMediaStreamSource(audioOnly);
     const mult = this.peerVolumeOverrides.get(peerId) ?? 1;
     const handle = this.createSpatialHandle(mult);
-    source.connect(handle.input);
+    let source: MediaStreamAudioSourceNode | null = null;
+    if (!directFallback) {
+      try {
+        source = ctx.createMediaStreamSource(audioOnly);
+        source.connect(handle.input);
+      } catch {
+        // Fallback to direct <audio> element if MediaStreamSource creation fails
+        keepAliveAudio.muted = false;
+        keepAliveAudio.volume = 0;
+        source = null;
+      }
+    }
 
     this.peerAudios.set(peerId, {
+      trackId: primaryTrack.id,
       stream,
       source,
       keepAliveAudio,
       handle,
+      directFallback: directFallback || source === null,
     });
   }
 
   public detachPeerStream(peerId: string) {
     const rec = this.peerAudios.get(peerId);
-    if (!rec) return;
-    this.peerAudios.delete(peerId);
-    try {
-      rec.source.disconnect();
-    } catch {
-      // ignore
+    if (rec) {
+      this.peerAudios.delete(peerId);
+      try {
+        rec.source?.disconnect();
+      } catch {
+        // ignore
+      }
+      rec.handle.dispose();
+      rec.keepAliveAudio.pause();
+      rec.keepAliveAudio.srcObject = null;
+      try {
+        rec.keepAliveAudio.remove();
+      } catch {
+        // ignore
+      }
     }
-    rec.handle.dispose();
-    rec.keepAliveAudio.pause();
-    rec.keepAliveAudio.srcObject = null;
+    this.detachPeerRelay(peerId);
+  }
+
+  public detachPeerRelay(peerId: string) {
+    const relay = this.relayAudios.get(peerId);
+    if (!relay) return;
+    this.relayAudios.delete(peerId);
+    relay.handle.dispose();
+  }
+
+  /**
+   * Plays a decoded WebSocket voice-relay PCM frame through the exact same HRTF + wall-occlusion
+   * spatial pipeline used by WebRTC streams (used automatically when P2P WebRTC is blocked by NAT/no TURN).
+   */
+  public pushRelayAudio(peerId: string, samples: Float32Array, sampleRate: number) {
+    if (samples.length === 0) return;
+    const ctx = this.ensureContext();
+    if ((ctx.state as string) !== 'running') {
+      void ctx.resume().catch(() => {});
+      return;
+    }
+
+    let relay = this.relayAudios.get(peerId);
+    if (!relay) {
+      const mult = this.peerVolumeOverrides.get(peerId) ?? 1;
+      relay = {
+        handle: this.createSpatialHandle(mult),
+        nextPlayTime: 0,
+        lastChunkAt: 0,
+        lastLevel: 0,
+      };
+      this.relayAudios.set(peerId, relay);
+    }
+
+    // Track lightweight RMS level for speaking ring feedback
+    let sumSq = 0;
+    for (let i = 0; i < samples.length; i++) {
+      sumSq += samples[i] * samples[i];
+    }
+    relay.lastLevel = Math.min(1, Math.sqrt(sumSq / samples.length) * 4.5);
+    relay.lastChunkAt = performance.now();
+
+    const buf = ctx.createBuffer(1, samples.length, Math.max(6000, Math.min(48000, sampleRate)));
+    buf.getChannelData(0).set(samples);
+
+    // Apply tiny 3ms edge fade to eliminate clicks between consecutive 64ms relay frames
+    const data = buf.getChannelData(0);
+    const fadeN = Math.min(24, Math.floor(data.length / 4));
+    for (let i = 0; i < fadeN; i++) {
+      const w = i / fadeN;
+      data[i] *= w;
+      data[data.length - 1 - i] *= w;
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(relay.handle.input);
+
+    const now = ctx.currentTime;
+    // Small 75ms jitter buffer; snap forward if fallen behind or drifted > 320ms
+    if (relay.nextPlayTime < now + 0.015 || relay.nextPlayTime > now + 0.35) {
+      relay.nextPlayTime = now + 0.075;
+    }
+    src.start(relay.nextPlayTime);
+    relay.nextPlayTime += buf.duration;
   }
 
   public updatePeerSpatial(peerId: string, x: number, y: number, link: AcousticLink) {
     const rec = this.peerAudios.get(peerId);
-    if (!rec) return;
-    rec.handle.updateSpatial(x, y, link);
+    const mult = this.peerVolumeOverrides.get(peerId) ?? 1;
+    if (rec) {
+      const ctxRunning = this.ctx && this.ctx.state === 'running';
+      if (rec.directFallback || !ctxRunning) {
+        // Direct <audio> output (iOS Safari or suspended AudioContext) scaled by distance & wall attenuation
+        rec.keepAliveAudio.muted = false;
+        const targetVol = link.audible
+          ? Math.max(0, Math.min(1, link.gain * mult * this.masterVolume))
+          : 0;
+        rec.keepAliveAudio.volume = targetVol;
+      } else {
+        if (!rec.keepAliveAudio.muted) {
+          rec.keepAliveAudio.muted = true;
+        }
+        rec.handle.updateSpatial(x, y, link);
+      }
+    }
+    const relay = this.relayAudios.get(peerId);
+    if (relay) {
+      relay.handle.updateSpatial(x, y, link);
+      // Clean up idle relay handles after 12s of silence
+      if (performance.now() - relay.lastChunkAt > 12_000) {
+        this.detachPeerRelay(peerId);
+      }
+    }
   }
 
   public getPeerAudioLevel(peerId: string): number {
-    return this.peerAudios.get(peerId)?.handle.getLevel() ?? 0;
+    const webrtcLvl = this.peerAudios.get(peerId)?.handle.getLevel() ?? 0;
+    const relay = this.relayAudios.get(peerId);
+    const relayLvl =
+      relay && performance.now() - relay.lastChunkAt < 350 ? relay.lastLevel : 0;
+    return Math.max(webrtcLvl, relayLvl);
   }
 
   /** Connects local mic solely to an AnalyserNode for speaking indicator & level bar */
@@ -408,6 +562,9 @@ export class SpatialAudioEngine {
   public dispose() {
     for (const id of Array.from(this.peerAudios.keys())) {
       this.detachPeerStream(id);
+    }
+    for (const id of Array.from(this.relayAudios.keys())) {
+      this.detachPeerRelay(id);
     }
     this.attachLocalMic(null);
     if (this.ctx) {

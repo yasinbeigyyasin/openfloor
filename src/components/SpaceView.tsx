@@ -88,6 +88,7 @@ import {
 import { SpatialAudioEngine } from '../engine/spatialAudio';
 import { DemoAudioController } from '../engine/demoAudio';
 import { WebRTCMesh, type RemoteMediaBundle } from '../engine/webrtc';
+import { base64ToBytes, decodeMuLaw, VoiceRelayCapture } from '../engine/voiceRelay';
 import {
   FloorRenderer,
   type RenderDemoSource,
@@ -373,6 +374,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   const demoCtrlRef = useRef<DemoAudioController | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const meshRef = useRef<WebRTCMesh | null>(null);
+  const voiceRelayRef = useRef<VoiceRelayCapture | null>(null);
 
   const mapRef = useRef<MapDefinition>(map);
   mapRef.current = map;
@@ -1600,6 +1602,9 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         aTrack.enabled = config.micOn;
         localAudioTrackRef.current = aTrack;
         audioEngine.attachLocalMic(new MediaStream([aTrack]));
+        if (voiceRelayRef.current) {
+          voiceRelayRef.current.attach(audioEngine.ensureContext(), aTrack);
+        }
       }
       if (vTrack) {
         localCamTrackRef.current = vTrack;
@@ -1608,7 +1613,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     }
 
     return () => {
-      localAudioTrackRef.current?.stop();
+      if (localAudioTrackRef.current) {
+        localAudioTrackRef.current.stop();
+      }
+      voiceRelayRef.current?.detach();
       localCamTrackRef.current?.stop();
       localScreenTrackRef.current?.stop();
       localAudioTrackRef.current = null;
@@ -1675,6 +1683,23 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
     meshRef.current = mesh;
 
+    // Automatic lightweight WebSocket µ-law voice relay ONLY for nearby peers whose P2P WebRTC is not connected yet
+    const relay = new VoiceRelayCapture({
+      isMicActive: () => micOnRef.current || pttRef.current,
+      getRelayTargets: () => mesh.getRelayNeededPeerIds(activeDesiredPeersRef.current, 1800),
+      onChunk: (targets, sr, data) => {
+        const sock = wsRef.current;
+        if (!sock || sock.readyState !== WebSocket.OPEN) return;
+        // Skip frame if socket send buffer is backed up so movement/game traffic never lags
+        if (sock.bufferedAmount > 48_000) return;
+        sock.send(JSON.stringify({ type: 'voice_chunk', targets, sr, data }));
+      },
+    });
+    voiceRelayRef.current = relay;
+    if (localAudioTrackRef.current) {
+      relay.attach(audioEngine.ensureContext(), localAudioTrackRef.current);
+    }
+
     void mesh.setLocalTracks({
       audio: localAudioTrackRef.current,
       cam: localCamTrackRef.current,
@@ -1693,7 +1718,22 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         .catch(() => {});
     }
 
+    // Keep AudioContext & any deferred <audio> unlocked on every user gesture (crucial on iOS Safari & Android Chrome)
+    const unlockAudio = () => {
+      if (audioEngine.getState() !== 'running') {
+        void audioEngine.resume();
+      }
+    };
+    window.addEventListener('pointerdown', unlockAudio, { passive: true });
+    window.addEventListener('touchend', unlockAudio, { passive: true });
+    window.addEventListener('keydown', unlockAudio, { passive: true });
+
     return () => {
+      window.removeEventListener('pointerdown', unlockAudio);
+      window.removeEventListener('touchend', unlockAudio);
+      window.removeEventListener('keydown', unlockAudio);
+      relay.detach();
+      voiceRelayRef.current = null;
       mesh.closeAll();
       meshRef.current = null;
     };
@@ -1976,6 +2016,18 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             break;
           }
 
+          case 'voice_chunk': {
+            // Skip fallback relay packet if direct WebRTC P2P is already connected for this peer (prevents double audio!)
+            if (meshRef.current?.isPeerConnected(msg.fromId)) break;
+            try {
+              const samples = decodeMuLaw(base64ToBytes(msg.data));
+              audioEngine.pushRelayAudio(msg.fromId, samples, msg.sr);
+            } catch {
+              // ignore malformed audio frame
+            }
+            break;
+          }
+
           case 'error': {
             if (msg.code === 'ROOM_FULL') {
               pushToast(tRef.current.toasts.roomFull);
@@ -2014,30 +2066,80 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     async (deviceId?: string): Promise<MediaStreamTrack | null> => {
       const existing = localAudioTrackRef.current;
       if (existing && existing.readyState === 'live' && deviceId === undefined) {
+        voiceRelayRef.current?.attach(audioEngine.ensureContext(), existing);
         return existing;
       }
-      if (!navigator.mediaDevices?.getUserMedia) {
-        pushToast(tRef.current.toasts.micDenied);
+      const fa = localeRef.current === 'fa';
+      if (typeof window !== 'undefined' && window.isSecureContext === false) {
+        pushToast(
+          fa
+            ? '🔒 برای کار کردن میکروفون، سایت باید با HTTPS باز شود'
+            : '🔒 Microphone requires an HTTPS connection',
+        );
         return null;
       }
+      if (!navigator.mediaDevices?.getUserMedia) {
+        pushToast(
+          fa
+            ? '🎤 این مرورگر دسترسی میکروفون را مسدود یا پشتیبانی نمی‌کند (با HTTPS و Chrome/Safari باز کن)'
+            : '🎤 Microphone API unavailable in this browser (use HTTPS with Chrome/Safari)',
+        );
+        return null;
+      }
+      const requestStream = async (): Promise<MediaStream> => {
+        try {
+          return await navigator.mediaDevices.getUserMedia({
+            audio: {
+              ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+            video: false,
+          });
+        } catch (err) {
+          const name = err instanceof DOMException ? err.name : '';
+          // Retry with plain `{ audio: true }` on devices/browsers that reject specific constraints
+          if (name === 'OverconstrainedError' || name === 'TypeError' || (deviceId && name === 'NotFoundError')) {
+            return await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          }
+          throw err;
+        }
+      };
       try {
-        const s = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
-        });
+        const s = await requestStream();
         const newTrack = s.getAudioTracks()[0];
-        if (!newTrack) return null;
+        if (!newTrack) {
+          pushToast(fa ? '🎤 میکروفونی پیدا نشد' : '🎤 No microphone found');
+          return null;
+        }
         if (existing && existing !== newTrack) existing.stop();
         localAudioTrackRef.current = newTrack;
+        const ctx = audioEngine.ensureContext();
+        void audioEngine.resume();
         audioEngine.attachLocalMic(new MediaStream([newTrack]));
+        voiceRelayRef.current?.attach(ctx, newTrack);
         await meshRef.current?.setLocalTracks({ audio: newTrack });
         return newTrack;
-      } catch {
-        pushToast(tRef.current.toasts.micDenied);
+      } catch (err) {
+        const name = err instanceof DOMException ? err.name : '';
+        if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+          pushToast(fa ? '🎤 هیچ میکروفونی به دستگاه وصل نیست' : '🎤 No microphone detected on this device');
+        } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+          pushToast(
+            fa
+              ? '🎤 میکروفون توسط برنامه یا تب دیگری در حال استفاده است'
+              : '🎤 Microphone is busy in another app or tab',
+          );
+        } else if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+          pushToast(
+            fa
+              ? '🎤 اجازه میکروفون داده نشد — روی آیکون قفل کنار آدرس سایت بزن و Microphone را Allow کن'
+              : '🎤 Mic blocked — allow Microphone in your browser site settings',
+          );
+        } else {
+          pushToast(tRef.current.toasts.micDenied);
+        }
         return null;
       }
     },
@@ -2945,7 +3047,9 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
       const curPpm = getMapPxPerMeter(curMap);
       const scaleFactor = curPpm / PX_PER_METER;
-      const effectiveHearingPx = Math.round(curSettings.hearingRadius * scaleFactor);
+      // Use a comfortable courtyard hearing range on large custom/play-only school worlds (~22m)
+      const baseHearing = isPlayOnly ? Math.max(curSettings.hearingRadius, 960) : curSettings.hearingRadius;
+      const effectiveHearingPx = Math.round(baseHearing * scaleFactor);
       audioEngine.setPxPerMeter(curPpm);
 
       audioEngine.updateListener(
@@ -7580,7 +7684,11 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
       {/* Toast stack */}
       {toasts.length > 0 && (
-        <div className="pointer-events-none fixed top-28 inset-x-4 z-40 flex flex-col items-center gap-2">
+        <div
+          className={`pointer-events-none fixed inset-x-4 z-50 flex flex-col items-center gap-2 ${
+            isPlayOnly ? 'top-16' : 'top-28'
+          }`}
+        >
           {toasts.map((toast) => (
             <div
               key={toast.id}

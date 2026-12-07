@@ -104,6 +104,7 @@ interface ClientRecord {
   lastReactionAt: number;
   lastWaveAt: number;
   lastMapUpdateAt: number;
+  lastVoiceAt: number;
 }
 
 interface RoomRecord {
@@ -421,6 +422,42 @@ export class RoomManager {
         });
         break;
       }
+
+      case 'voice_chunk': {
+        // Lightweight fallback audio relay strictly for nearby peers whose P2P WebRTC failed/blocked (no TURN)
+        const now = Date.now();
+        if (now - client.lastVoiceAt < 28) return;
+        if (
+          !Array.isArray(msg.targets) ||
+          msg.targets.length === 0 ||
+          typeof msg.data !== 'string' ||
+          msg.data.length === 0 ||
+          msg.data.length > 2400
+        ) {
+          return;
+        }
+        client.lastVoiceAt = now;
+        const sr = clampFinite(msg.sr, 6000, 16000, 8000);
+        const payload = JSON.stringify({
+          type: 'voice_chunk',
+          fromId: client.peer.id,
+          sr,
+          data: msg.data,
+        } satisfies ServerMessage);
+
+        const maxTargets = Math.min(24, msg.targets.length);
+        const seen = new Set<string>();
+        for (let i = 0; i < maxTargets; i++) {
+          const tid = msg.targets[i];
+          if (typeof tid !== 'string' || tid === client.peer.id || seen.has(tid)) continue;
+          seen.add(tid);
+          const target = room.clients.get(tid);
+          if (target && target.ws.readyState === 1) {
+            target.ws.send(payload);
+          }
+        }
+        break;
+      }
     }
   }
 
@@ -505,6 +542,7 @@ export class RoomManager {
       lastReactionAt: 0,
       lastWaveAt: 0,
       lastMapUpdateAt: 0,
+      lastVoiceAt: 0,
     };
 
     room.clients.set(peerId, record);

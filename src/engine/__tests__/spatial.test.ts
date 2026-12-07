@@ -4705,4 +4705,71 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(updateMsg?.customMap?.furniture.find((f) => f.id === 'car_131')?.x).toBe(610);
     expect(updateMsg?.customMap?.furniture.find((f) => f.id === 'car_131')?.rotation).toBeCloseTo(0.45, 3);
   });
+
+  it('51. encodes/decodes G.711 mu-law voice frames accurately and relays voice_chunk strictly to targeted peers', async () => {
+    const { encodeMuLaw, decodeMuLaw, bytesToBase64, base64ToBytes, downsampleToRate } = await import(
+      '../voiceRelay'
+    );
+
+    // Sine wave round-trip through downsample + G.711 mu-law + base64
+    const input = new Float32Array(512);
+    for (let i = 0; i < input.length; i++) {
+      input[i] = Math.sin((i / 8000) * Math.PI * 2 * 440) * 0.6;
+    }
+    const encoded = encodeMuLaw(input);
+    expect(encoded.length).toBe(512);
+    const b64 = bytesToBase64(encoded);
+    const decoded = decodeMuLaw(base64ToBytes(b64));
+    expect(decoded.length).toBe(512);
+    let maxErr = 0;
+    for (let i = 0; i < input.length; i++) {
+      maxErr = Math.max(maxErr, Math.abs(input[i] - decoded[i]));
+    }
+    expect(maxErr).toBeLessThan(0.05);
+
+    const ds = downsampleToRate(new Float32Array(480), 48000, 8000);
+    expect(ds.length).toBe(80);
+
+    // RoomManager forwards voice_chunk ONLY to targeted peers in the same room (never self, never untargeted)
+    const rm = new RoomManager();
+    const makeMockWs = () => {
+      const sent: Array<Record<string, unknown>> = [];
+      const ws = {
+        readyState: 1,
+        send: (data: string) => sent.push(JSON.parse(data) as Record<string, unknown>),
+      } as unknown as import('ws').WebSocket;
+      return { ws, sent };
+    };
+    const a = makeMockWs();
+    const b = makeMockWs();
+    const c = makeMockWs();
+    rm.handleMessage(a.ws, JSON.stringify({ type: 'join', roomId: 'school', mapId: 'studio', name: 'A', color: '#d97757', emoji: '', x: 500, y: 500, micOn: true, camOn: false }));
+    rm.handleMessage(b.ws, JSON.stringify({ type: 'join', roomId: 'school', mapId: 'studio', name: 'B', color: '#4a7c59', emoji: '', x: 520, y: 500, micOn: false, camOn: false }));
+    rm.handleMessage(c.ws, JSON.stringify({ type: 'join', roomId: 'school', mapId: 'studio', name: 'C', color: '#4a7c59', emoji: '', x: 900, y: 900, micOn: false, camOn: false }));
+
+    const idA = (a.sent.find((m) => m.type === 'welcome') as { selfId: string }).selfId;
+    const idB = (b.sent.find((m) => m.type === 'welcome') as { selfId: string }).selfId;
+    a.sent.length = 0;
+    b.sent.length = 0;
+    c.sent.length = 0;
+
+    rm.handleMessage(
+      a.ws,
+      JSON.stringify({ type: 'voice_chunk', targets: [idA, idB, idB], sr: 8000, data: b64 }),
+    );
+    expect(a.sent.filter((m) => m.type === 'voice_chunk').length).toBe(0);
+    expect(c.sent.filter((m) => m.type === 'voice_chunk').length).toBe(0);
+    const gotB = b.sent.filter((m) => m.type === 'voice_chunk');
+    expect(gotB.length).toBe(1);
+    expect(gotB[0].fromId).toBe(idA);
+    expect(gotB[0].data).toBe(b64);
+
+    // Oversized packet rejected
+    b.sent.length = 0;
+    rm.handleMessage(
+      a.ws,
+      JSON.stringify({ type: 'voice_chunk', targets: [idB], sr: 8000, data: 'A'.repeat(3000) }),
+    );
+    expect(b.sent.length).toBe(0);
+  });
 });

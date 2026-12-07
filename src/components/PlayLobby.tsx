@@ -129,22 +129,34 @@ export const PlayLobby: React.FC<PlayLobbyProps> = ({
       // ignore
     }
 
-    // Request fullscreen + landscape lock inside the user tap gesture on mobile!
-    if (detectTouchMobile()) {
-      tryLockLandscape();
-    }
-
     setSubmitting(true);
     let previewStream: MediaStream | null = null;
-    if (micOn && navigator.mediaDevices?.getUserMedia) {
-      try {
-        previewStream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-          video: false,
-        });
-      } catch {
-        previewStream = null;
+    if (micOn) {
+      if (typeof window !== 'undefined' && window.isSecureContext === false) {
+        setMapError(
+          fa
+            ? '🔒 برای میکروفون باید با لینک HTTPS وارد شوی — بدون میکروفون وارد می‌شوی.'
+            : '🔒 HTTPS is required for microphone access.',
+        );
+      } else if (navigator.mediaDevices?.getUserMedia) {
+        try {
+          previewStream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            video: false,
+          });
+        } catch {
+          try {
+            previewStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          } catch {
+            previewStream = null;
+          }
+        }
       }
+    }
+
+    // Request fullscreen + landscape lock AFTER any mic permission prompt so browsers don't auto-dismiss it!
+    if (detectTouchMobile()) {
+      tryLockLandscape();
     }
 
     onJoin({

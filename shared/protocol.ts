@@ -207,6 +207,12 @@ export type ClientMessage =
       payload: SignalPayload;
     }
   | {
+      type: 'voice_chunk';
+      targets: string[];
+      sr: number;
+      data: string;
+    }
+  | {
       type: 'ping';
     };
 
@@ -285,6 +291,12 @@ export type ServerMessage =
       type: 'signal';
       fromId: string;
       payload: SignalPayload;
+    }
+  | {
+      type: 'voice_chunk';
+      fromId: string;
+      sr: number;
+      data: string;
     }
   | {
       type: 'error';
