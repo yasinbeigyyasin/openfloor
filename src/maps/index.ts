@@ -239,7 +239,7 @@ const VALID_FURNITURE = new Set<FurnitureKind>([
   'basketball_hoop', 'soccer_goal', 'volleyball_net',
   'kitchen_counter', 'kitchen_sink', 'fridge', 'stove', 'samovar',
   'microwave', 'upper_cabinet', 'coffee_machine', 'dining_table',
-  'pride_car',
+  'pride_car', 'flag_pole', 'wall_flag',
 ]);
 const VALID_MOODS = new Set<LightingMood>(['day', 'sunset', 'night']);
 

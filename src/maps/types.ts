@@ -125,6 +125,8 @@ export type FurnitureKind =
   | 'fountain'
   | 'firepit'
   | 'pride_car'
+  | 'flag_pole'
+  | 'wall_flag'
   | 'rug'
   | 'screen'
   | 'podium'

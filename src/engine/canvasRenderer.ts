@@ -2059,6 +2059,75 @@ function drawFurniture(ctx: CanvasRenderingContext2D, item: FurnitureItem) {
       break;
     }
 
+    case 'wall_flag': {
+      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+      ctx.rotate(item.rotation ?? 0);
+      const fw = item.w;
+      const fh = Math.max(8, item.h);
+      // Gold horizontal wall mounting rod with finials
+      ctx.fillStyle = item.color ?? '#D4A017';
+      ctx.fillRect(-fw / 2 - 4, -fh / 2, fw + 8, 3);
+      ctx.beginPath();
+      ctx.arc(-fw / 2 - 4, -fh / 2 + 1.5, 2.6, 0, Math.PI * 2);
+      ctx.arc(fw / 2 + 4, -fh / 2 + 1.5, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+      // Tricolor green-white-red banner strip with central gold emblem dot
+      ctx.fillStyle = '#1E963B';
+      ctx.fillRect(-fw / 2, -fh / 2 + 3, fw, (fh - 3) / 3);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(-fw / 2, -fh / 2 + 3 + (fh - 3) / 3, fw, (fh - 3) / 3);
+      ctx.fillStyle = '#D11920';
+      ctx.fillRect(-fw / 2, -fh / 2 + 3 + ((fh - 3) * 2) / 3, fw, (fh - 3) / 3);
+      ctx.fillStyle = '#D4A017';
+      ctx.beginPath();
+      ctx.arc(0, 1.5, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+
+    case 'flag_pole': {
+      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+      ctx.rotate(item.rotation ?? 0);
+      const sz = Math.max(24, Math.min(item.w, item.h));
+      // Stepped stone courtyard pedestal
+      ctx.fillStyle = '#BEB6A9';
+      ctx.strokeStyle = '#6E675E';
+      ctx.lineWidth = 1.4;
+      roundRectPath(ctx, -sz / 2, -sz / 2, sz, sz, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#D8D1C5';
+      roundRectPath(ctx, -sz * 0.34, -sz * 0.34, sz * 0.68, sz * 0.68, 3);
+      ctx.fill();
+      // Top-down waving tricolor Lion & Sun flag fluttering toward +X
+      ctx.fillStyle = '#1E963B';
+      ctx.fillRect(0, -10, 44, 6.5);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, -3.5, 44, 7);
+      ctx.fillStyle = '#D11920';
+      ctx.fillRect(0, 3.5, 44, 6.5);
+      ctx.strokeStyle = 'rgba(0,0,0,0.22)';
+      ctx.lineWidth = 0.8;
+      ctx.strokeRect(0, -10, 44, 20);
+      ctx.fillStyle = '#D4A017';
+      ctx.beginPath();
+      ctx.arc(22, 0, 3.4, 0, Math.PI * 2);
+      ctx.fill();
+      // Center mast pole & gold finial dot
+      ctx.fillStyle = item.color ?? '#E8ECEF';
+      ctx.strokeStyle = '#2B3036';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(0, 0, 5.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = item.accent ?? '#D4A017';
+      ctx.beginPath();
+      ctx.arc(0, 0, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+
     case 'chalkboard':
     case 'noticeboard': {
       ctx.translate(item.x + item.w / 2, item.y + item.h / 2);

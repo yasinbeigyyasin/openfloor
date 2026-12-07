@@ -4510,4 +4510,71 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     // Front bumper stays on the west side of x = 2300
     expect(wst.x + wst.w * 0.42).toBeLessThan(2305);
   });
+
+  it('49. provides courtyard flag_pole & wall-mounted wall_flag (Lion & Sun) with wall support & patch round-trip', async () => {
+    const { isUpperLevelItemSupported } = await import('../builderCatalog');
+    const polePreset = FURNITURE_CATALOG.find((c) => c.kind === 'flag_pole');
+    const wallPreset = FURNITURE_CATALOG.find((c) => c.kind === 'wall_flag');
+    expect(polePreset).toBeDefined();
+    expect(polePreset!.category).toBe('school');
+    expect(polePreset!.solid).toBe(true);
+    expect(wallPreset).toBeDefined();
+    expect(wallPreset!.category).toBe('school');
+    expect(wallPreset!.solid).toBe(false);
+
+    const m = cloneMap(getMap('blank'));
+    m.floors.push({
+      x: 400,
+      y: 400,
+      w: 400,
+      h: 400,
+      surface: 'ceramic',
+      color: '#DCD6CB',
+      level: 1,
+    });
+    m.walls.push({
+      id: 'w_f2_flag',
+      x1: 420,
+      y1: 420,
+      x2: 760,
+      y2: 420,
+      thickness: 14,
+      material: 'solid',
+      occlusionHz: 500,
+      attenuation: 0.2,
+      level: 1,
+    });
+
+    const pole = {
+      id: 'fp_yard_1',
+      kind: 'flag_pole' as const,
+      x: 200,
+      y: 200,
+      w: 34,
+      h: 34,
+      solid: true,
+      color: '#E8ECEF',
+      accent: '#D4A017',
+    };
+    const wFlagOnWall = {
+      id: 'wf_wall_1',
+      kind: 'wall_flag' as const,
+      x: 520,
+      y: 418,
+      w: 96,
+      h: 10,
+      solid: false,
+      level: 1 as const,
+      color: '#D4A017',
+    };
+    const wFlagFloating = { ...wFlagOnWall, id: 'wf_float', x: 520, y: 650 };
+
+    expect(isUpperLevelItemSupported(m, wFlagOnWall, 1)).toBe(true);
+    expect(isUpperLevelItemSupported(m, wFlagFloating, 1)).toBe(false);
+
+    m.furniture.push(pole, wFlagOnWall);
+    const restored = applyCustomMapPatch(toCustomMapPatch(m));
+    expect(restored.furniture.some((f) => f.id === 'fp_yard_1' && f.kind === 'flag_pole')).toBe(true);
+    expect(restored.furniture.some((f) => f.id === 'wf_wall_1' && f.kind === 'wall_flag')).toBe(true);
+  });
 });
