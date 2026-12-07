@@ -6,6 +6,8 @@ import type { LightingMood, PeerState, ReactionEvent } from '../../shared/protoc
 import type { CarDriveState } from './carPhysics';
 import { isDrivableCarKind } from './carPhysics';
 import { buildPride131Model } from './pride131Model';
+import { SkyCubeBaker } from './skyCubeBaker';
+import { CameraTimewarpFG } from './timewarpFG';
 import {
   buildIndoorLightingIndex,
   computeLightingRigTargets,
@@ -101,6 +103,7 @@ import {
   buildHighResBoardTexture,
   buildPitchOverlayTexture,
   buildPlasterPBR,
+  buildNormalMapFromBumpTexture,
   buildRealisticSkyShaderMaterial,
   buildSportsNetTexture,
   buildRuledPaperTexture,
@@ -389,6 +392,17 @@ export class World3DEngine {
   private readonly envRT: THREE.WebGLRenderTarget | null = null;
   private readonly skyDomeMesh: THREE.Mesh;
   private readonly skyShaderMat: THREE.ShaderMaterial;
+  private skyBaker: SkyCubeBaker | null = null;
+  private readonly indoorBgColor = new THREE.Color('#232220');
+  private readonly moodBgColor = new THREE.Color('#DCE9F2');
+  private readonly timewarpFg: CameraTimewarpFG;
+  private frameGenEnabled = false;
+  private readonly texImageIds = new WeakMap<object, number>();
+  private nextTexImageId = 1;
+  private readonly canonicalTexCache = new Map<string, THREE.Texture>();
+  private readonly pathLineMaxVerts = 256;
+  private pathLinePosAttr: THREE.BufferAttribute | null = null;
+  private readonly tmpCamFwd = new THREE.Vector3();
   private readonly cloudGroup = new THREE.Group();
   private readonly cloudSprites: Array<{
     sprite: THREE.Sprite;
@@ -573,7 +587,10 @@ export class World3DEngine {
       antialias: devCap.preferAntialias,
       powerPreference: 'high-performance',
       alpha: false,
+      stencil: false,
+      preserveDrawingBuffer: false,
     });
+    this.timewarpFg = new CameraTimewarpFG(this.renderer);
     const initialDpr = Math.min(window.devicePixelRatio || 1, devCap.quality === 'eco' ? 1 : 1.5);
     this.renderer.setPixelRatio(initialDpr);
     this.lastDpr = initialDpr;
@@ -607,12 +624,18 @@ export class World3DEngine {
       this.envRT = null;
     }
 
-    // Photorealistic procedural Rayleigh/Mie atmospheric sky dome (20x12 keeps smooth gradient with 82% fewer tris!)
+    // Photorealistic procedural Rayleigh/Mie atmospheric sky dome (fallback when cube baking unavailable)
     const skyGeo = new THREE.SphereGeometry(520, 20, 12);
     this.skyShaderMat = buildRealisticSkyShaderMaterial();
     this.skyDomeMesh = new THREE.Mesh(skyGeo, this.skyShaderMat);
     this.skyDomeMesh.position.set(20, 0, 14);
     this.scene.add(this.skyDomeMesh);
+    // Amortized Sky CubeMap Baker: replaces per-pixel 3×FBM (12×noise2) sky shader with 1 hardware cubemap lookup!
+    try {
+      this.skyBaker = new SkyCubeBaker(this.skyShaderMat, devCap.quality === 'eco' ? 256 : 512);
+    } catch {
+      this.skyBaker = null;
+    }
 
     // Multi-layered drifting 3D fluffy cumulus clouds high overhead for rich parallax & depth
     const cloudTexVariants = [
@@ -1265,7 +1288,17 @@ export class World3DEngine {
     return this.smoothedIndoor;
   }
 
-  /** Adjusts runtime GPU quality preset, lighting mode & adaptive DPR cleanly without rebuilding meshes. */
+  /** Returns whether experimental WebGL2 Camera Timewarp 2× Frame Generation is available. */
+  public isFrameGenSupported(): boolean {
+    return this.timewarpFg.getStats().supported;
+  }
+
+  /** Returns live Frame Generation counters (full vs reprojected frames). */
+  public getFrameGenStats() {
+    return this.timewarpFg.getStats();
+  }
+
+  /** Adjusts runtime GPU quality preset, lighting mode, adaptive DPR & optional Timewarp FG cleanly without rebuilding meshes. */
   public setGraphicsQuality(
     quality: 'eco' | 'balanced' | 'high',
     opts?: {
@@ -1273,6 +1306,7 @@ export class World3DEngine {
       resolutionScale?: number;
       adaptiveDpr?: boolean;
       indoorLightingMode?: IndoorLightingMode;
+      frameGeneration?: boolean;
     },
   ) {
     if (this.disposed) return;
@@ -1281,12 +1315,15 @@ export class World3DEngine {
     const nextAdaptive = opts?.adaptiveDpr !== undefined ? opts.adaptiveDpr : this.adaptiveDprEnabled;
     const nextIndoorMode =
       opts?.indoorLightingMode !== undefined ? opts.indoorLightingMode : this.indoorLightingMode;
+    const nextFrameGen =
+      opts?.frameGeneration !== undefined ? opts.frameGeneration : this.frameGenEnabled;
     if (
       this.graphicsQuality === quality &&
       this.shadowsEnabled === wantShadows &&
       this.resolutionScale === nextRes &&
       this.adaptiveDprEnabled === nextAdaptive &&
-      this.indoorLightingMode === nextIndoorMode
+      this.indoorLightingMode === nextIndoorMode &&
+      this.frameGenEnabled === nextFrameGen
     ) {
       return;
     }
@@ -1295,6 +1332,9 @@ export class World3DEngine {
     this.resolutionScale = nextRes;
     this.adaptiveDprEnabled = nextAdaptive;
     this.indoorLightingMode = nextIndoorMode;
+    this.frameGenEnabled = nextFrameGen;
+    this.timewarpFg.setEnabled(nextFrameGen);
+    this.skyBaker?.ensureSize(quality === 'eco' ? 256 : 512);
 
     const rawDpr = window.devicePixelRatio || 1;
     const nextDpr = this.resolveTargetDpr(rawDpr);
@@ -1640,24 +1680,51 @@ export class World3DEngine {
     // Hide sky dome, 28 drifting clouds & distant horizon hills when fully enclosed in a closed 1st-person room (saves 100% FBM sky shader cost!)
     const hideSkyIndoors =
       isFirstPerson && !buildMode && indoorSample.inClosedRoom && indoorSample.isCovered;
-    this.skyDomeMesh.visible = !hideSkyIndoors;
     this.cloudGroup.visible = !hideSkyIndoors;
 
-    // Animate procedural realistic sky clouds/twinkling stars (throttled in eco mode when visible)
-    const skyInterval = this.graphicsQuality === 'eco' ? 0.085 : 0;
-    if (!hideSkyIndoors && timeSec - this.lastSkyUpdateSec >= skyInterval) {
-      this.lastSkyUpdateSec = timeSec;
-      this.skyShaderMat.uniforms.uTime.value = timeSec;
-      const isEcoClouds = this.graphicsQuality === 'eco';
-      for (let i = 0; i < this.cloudSprites.length; i++) {
-        if (isEcoClouds && i % 2 !== 0) continue;
-        const c = this.cloudSprites[i];
-        const a = c.angle + timeSec * c.speed;
-        c.sprite.position.set(
-          Math.cos(a) * c.radius,
-          c.baseY + Math.sin(timeSec * 0.14 + i) * 0.7,
-          Math.sin(a) * c.radius,
-        );
+    // Animate procedural realistic sky clouds/twinkling stars:
+    // Use amortized SkyCubeBaker (1 hardware cubemap lookup/pixel instead of 12× noise2() FBM per pixel!),
+    // with automatic transparent fallback to skyDomeMesh if cube render targets are unavailable.
+    if (hideSkyIndoors) {
+      this.skyDomeMesh.visible = false;
+      if (this.scene.background !== this.indoorBgColor) {
+        this.scene.background = this.indoorBgColor;
+      }
+    } else {
+      const cubeInterval = this.graphicsQuality === 'eco' ? 0.72 : 0.42;
+      if (this.skyBaker?.isSupported()) {
+        this.skyBaker.update(this.renderer, timeSec, cubeInterval);
+      }
+      const bakedCube = this.skyBaker?.isSupported() ? this.skyBaker.texture : null;
+      if (bakedCube) {
+        this.skyDomeMesh.visible = false;
+        if (this.scene.background !== bakedCube) {
+          this.scene.background = bakedCube;
+        }
+      } else {
+        this.skyDomeMesh.visible = true;
+        if (this.scene.background !== this.moodBgColor) {
+          this.scene.background = this.moodBgColor;
+        }
+        const skyInterval = this.graphicsQuality === 'eco' ? 0.085 : 0;
+        if (timeSec - this.lastSkyUpdateSec >= skyInterval) {
+          this.skyShaderMat.uniforms.uTime.value = timeSec;
+        }
+      }
+      const cloudInterval = this.graphicsQuality === 'eco' ? 0.085 : 0;
+      if (timeSec - this.lastSkyUpdateSec >= cloudInterval) {
+        this.lastSkyUpdateSec = timeSec;
+        const isEcoClouds = this.graphicsQuality === 'eco';
+        for (let i = 0; i < this.cloudSprites.length; i++) {
+          if (isEcoClouds && i % 2 !== 0) continue;
+          const c = this.cloudSprites[i];
+          const a = c.angle + timeSec * c.speed;
+          c.sprite.position.set(
+            Math.cos(a) * c.radius,
+            c.baseY + Math.sin(timeSec * 0.14 + i) * 0.7,
+            Math.sin(a) * c.radius,
+          );
+        }
       }
     }
 
@@ -1694,13 +1761,25 @@ export class World3DEngine {
           }
         }
         const playerInside = selfRoom !== null && selfRoom.id === lr.room.id;
-        // Portal distance check: even an open room on the opposite wing (>46m in eco / >65m in balanced) can hide
+        // Portal distance & behind-camera angle culling: skip open rooms far away or fully behind the player in 1st-person!
         const rCx = (lr.room.minX + lr.room.maxX) * 0.5 * this.s;
         const rCz = (lr.room.minY + lr.room.maxY) * 0.5 * this.s;
-        const distRoom = Math.hypot(rCx - self.renderX * this.s, rCz - self.renderY * this.s);
+        const rDx = rCx - self.renderX * this.s;
+        const rDz = rCz - self.renderY * this.s;
+        const distRoom = Math.hypot(rDx, rDz);
+        const rHalfSpan =
+          Math.hypot(lr.room.maxX - lr.room.minX, lr.room.maxY - lr.room.minY) * 0.5 * this.s;
+        let behindCamera = false;
+        if (isFirstPerson && !playerInside && distRoom > rHalfSpan + 7.0) {
+          this.camera.getWorldDirection(this.tmpCamFwd);
+          const fLen = Math.hypot(this.tmpCamFwd.x, this.tmpCamFwd.z) || 1;
+          const dot = (rDx * this.tmpCamFwd.x + rDz * this.tmpCamFwd.z) / (distRoom * fLen);
+          if (dot < -0.26) behindCamera = true;
+        }
         const maxRoomDist =
           this.graphicsQuality === 'eco' ? 40 : this.graphicsQuality === 'high' ? 88 : 58;
-        const shouldShow = playerInside || (anyDoorOpen && distRoom <= maxRoomDist);
+        const shouldShow =
+          playerInside || (anyDoorOpen && !behindCamera && distRoom <= maxRoomDist);
         if (shouldShow) {
           lr.closeAfterSec = Number.POSITIVE_INFINITY;
           if (!lr.built) {
@@ -2346,10 +2425,15 @@ export class World3DEngine {
       }
     }
 
-    this.renderer.render(this.scene, this.camera);
+    if (this.frameGenEnabled) {
+      this.timewarpFg.render(this.renderer, this.scene, this.camera, buildMode);
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
   }
 
   private applyLighting(map: MapDefinition) {
+    this.skyBaker?.markDirty();
     const mood: LightingMood = map.lighting ?? 'day';
     this.currentMood = mood;
     const isGarden = map.id === 'garden';
@@ -2430,7 +2514,8 @@ export class World3DEngine {
 
     if (mood === 'day') {
       const fogCol = isOpen ? '#D9E5EA' : isGarden ? '#D8E6DF' : '#E7E4DC';
-      this.scene.background = new THREE.Color('#CBE0F0');
+      this.moodBgColor.set('#CBE0F0');
+      this.scene.background = this.moodBgColor;
       this.scene.fog = new THREE.Fog(fogCol, isOpen ? 130 : 52, isOpen ? 390 : 138);
       (this.surroundMesh.material as THREE.MeshStandardMaterial).color.set(
         isOpen ? baseFloorCol : isGarden || isClassroom ? '#C5D3B4' : '#DDD5C8',
@@ -2450,7 +2535,8 @@ export class World3DEngine {
       this.renderer.toneMappingExposure = 1.07;
     } else if (mood === 'sunset') {
       const fogCol = '#E5BE9E';
-      this.scene.background = new THREE.Color('#E3A87E');
+      this.moodBgColor.set('#E3A87E');
+      this.scene.background = this.moodBgColor;
       this.scene.fog = new THREE.Fog(fogCol, isOpen ? 115 : 46, isOpen ? 360 : 128);
       (this.surroundMesh.material as THREE.MeshStandardMaterial).color.set(
         isOpen ? baseFloorCol : isGarden || isClassroom ? '#9AA67E' : '#BFA892',
@@ -2470,7 +2556,8 @@ export class World3DEngine {
     } else {
       // Cozy evening / starry night
       const fogCol = '#192233';
-      this.scene.background = new THREE.Color('#11192A');
+      this.moodBgColor.set('#11192A');
+      this.scene.background = this.moodBgColor;
       this.scene.fog = new THREE.Fog(fogCol, isOpen ? 105 : 42, isOpen ? 330 : 122);
       this.sunOffset.set(16, 30, 22);
       (this.surroundMesh.material as THREE.MeshStandardMaterial).color.set('#1E2634');
@@ -2582,8 +2669,13 @@ export class World3DEngine {
     };
     map.floors.forEach((region, idx) => {
       const mesh = this.buildFloorMesh(region, idx);
+      // Early-Z front-to-back ordering: opaque floors draw before furniture/foliage (after walls at -2)
+      mesh.renderOrder = -1;
       if (idx >= 1) {
         this.tagPickable(mesh, { kind: 'floor', index: idx }, 0.45);
+        if (batchStaticForWalk) {
+          mesh.userData.archBatch = true;
+        }
       }
       const flLvl: StoryLevel = region.level === 2 ? 2 : region.level === 1 ? 1 : 0;
       if (flLvl >= 1 && idx >= 1) {
@@ -2671,11 +2763,33 @@ export class World3DEngine {
           levelY: wallWorldY,
         });
       }
+      // In walk/play mode, tag opaque walls & corner posts for lossless UV-baked static chunk merging,
+      // hidden -Y bottom face removal (-16.7% wall tris), and Early-Z renderOrder = -2!
+      if (batchStaticForWalk && wall.material !== 'glass') {
+        obj.userData.archBatch = true;
+        obj.userData.stripBottomFace = true;
+        obj.traverse((n) => {
+          if (n instanceof THREE.Mesh) {
+            const m = n.material;
+            const isOpaque = Array.isArray(m)
+              ? m.every((sm) => !sm.transparent)
+              : !m.transparent;
+            if (isOpaque) n.renderOrder = -2;
+          }
+        });
+      }
       addToLevelGroup(wallLvl, obj);
     }
     for (const post of angledPosts) {
       const postBaseElevM = getWallMountBaseElevation(map, post.x, post.y, post.level, 14);
       const postObj = this.buildAngledCornerPost(post, postBaseElevM);
+      if (batchStaticForWalk) {
+        postObj.userData.archBatch = true;
+        postObj.userData.stripBottomFace = true;
+        postObj.traverse((n) => {
+          if (n instanceof THREE.Mesh) n.renderOrder = -2;
+        });
+      }
       addToLevelGroup(post.level, postObj);
     }
 
@@ -2941,7 +3055,7 @@ export class World3DEngine {
             if (!suppressLintelCap) {
               // Matching cast-stone coping cap bridging across the doorway top (suppressed when an upper wall stacks on top!)
               const lCoping = new THREE.Mesh(
-                new RoundedBoxGeometry(lLen + 0.014, 0.094, lThick + 0.074, 2, 0.014),
+                new RoundedBoxGeometry(lLen + 0.014, 0.094, lThick + 0.074, 1, 0.014),
                 new THREE.MeshStandardMaterial({ color: '#CFC7BA', roughness: 0.78 }),
               );
               lCoping.position.set(lCx, lintel.topYRelM + 0.0432, lCz);
@@ -2966,7 +3080,7 @@ export class World3DEngine {
             obj.add(lBody);
             if (!suppressLintelCap) {
               const lCoping = new THREE.Mesh(
-                new RoundedBoxGeometry(lLen + 0.012, 0.075, lThick + 0.056, 2, 0.012),
+                new RoundedBoxGeometry(lLen + 0.012, 0.075, lThick + 0.056, 1, 0.012),
                 new THREE.MeshStandardMaterial({ color: '#70767B', roughness: 0.85 }),
               );
               lCoping.position.set(lCx, lintel.topYRelM + 0.035, lCz);
@@ -3241,13 +3355,18 @@ export class World3DEngine {
     this.pruneSmallShadowCasters(this.upperFloorGroup);
     this.pruneSmallShadowCasters(this.rooftopGroup);
 
-    // Cross-item static batching in walk/play mode merges all repeated chairs, desks,
-    // shelves & static props per story into 16m×16m frustum & distance-culled chunks!
+    // Cross-item static batching in walk/play mode merges:
+    // 1) Architecture (walls, corner posts, non-base floors) into 24m×24m UV-baked chunks (frustum-culled, NEVER distance-culled!)
+    // 2) Repeated chairs, desks, shelves & static props per story into 16m×16m frustum & distance-culled chunks!
     if (batchStaticForWalk) {
+      this.bakeArchitectureLayerBatch(this.mapGroup);
+      this.bakeArchitectureLayerBatch(this.upperFloorGroup);
+      this.bakeArchitectureLayerBatch(this.rooftopGroup);
       this.bakeStaticLayerBatch(this.mapGroup, 0);
       this.bakeStaticLayerBatch(this.upperFloorGroup, 1);
       this.bakeStaticLayerBatch(this.rooftopGroup, 2);
     }
+    this.timewarpFg.invalidate();
 
     // Build ultra-light InstancedMesh indoor atmosphere: fluorescent troffers, glow halos,
     // daylight window floor pools, soft wall-floor AO strips & contact shadows (~5 draw calls total!)
@@ -3560,7 +3679,7 @@ export class World3DEngine {
       const riserMat = this.makeWoodMaterial('#7A5838', false, 0.52);
       const nosingH = 0.048;
       const nosingT = 0.085;
-      const westNosing = new THREE.Mesh(new RoundedBoxGeometry(nosingT, nosingH, h + 0.02, 2, 0.012), riserMat);
+      const westNosing = new THREE.Mesh(new RoundedBoxGeometry(nosingT, nosingH, h + 0.02, 1, 0.012), riserMat);
       westNosing.position.set(cx - w / 2 + nosingT / 2 - 0.014, stepH - nosingH / 2 + 0.004, cz);
       const eastNosing = new THREE.Mesh(new THREE.BoxGeometry(nosingT, nosingH, h + 0.02), riserMat);
       eastNosing.position.set(cx + w / 2 - nosingT / 2 + 0.01, stepH - nosingH / 2 + 0.004, cz);
@@ -3902,7 +4021,7 @@ export class World3DEngine {
           // Chamfered cast-stone / concrete top coping cap — suppressed when an upper-story wall stacks seamlessly atop!
           const copT = trimSpan(0.0375, 0.022);
           const coping = new THREE.Mesh(
-            new RoundedBoxGeometry(copT.tLen, 0.095, thick + 0.075, 2, 0.014),
+            new RoundedBoxGeometry(copT.tLen, 0.095, thick + 0.075, 1, 0.014),
             new THREE.MeshStandardMaterial({ color: '#CFC7BA', roughness: 0.78 }),
           );
           coping.position.set(copT.tX, h + (isButted ? 0.0428 : 0.044), 0);
@@ -3977,7 +4096,7 @@ export class World3DEngine {
           // Subtle beveled cast-concrete top coping (suppressed when an upper-story wall stacks on top)
           const copT = trimSpan(0.028, 0.018);
           const coping = new THREE.Mesh(
-            new RoundedBoxGeometry(copT.tLen, 0.075, thick + 0.056, 2, 0.012),
+            new RoundedBoxGeometry(copT.tLen, 0.075, thick + 0.056, 1, 0.012),
             new THREE.MeshStandardMaterial({ color: '#70767B', roughness: 0.85 }),
           );
           coping.position.set(copT.tX, h + (isButted ? 0.034 : 0.035), 0);
@@ -4119,7 +4238,7 @@ export class World3DEngine {
             : this.makeWoodMaterial('#D8BE9B', false, 0.46);
         const sillThick = 0.072;
         const sill = new THREE.Mesh(
-          new RoundedBoxGeometry(len + 0.12, sillThick, thick + (isUserWindow ? 0.14 : 0.28), 2, 0.014),
+          new RoundedBoxGeometry(len + 0.12, sillThick, thick + (isUserWindow ? 0.14 : 0.28), 1, 0.014),
           sillMat,
         );
         sill.position.y = sillY + sillThick * 0.35;
@@ -4599,7 +4718,7 @@ export class World3DEngine {
       group.add(base);
     } else {
       // Sculpted ergonomic office / bent-plywood school chair (facing +X, backrest at -X)
-      const cushion = new THREE.Mesh(new RoundedBoxGeometry(0.46, 0.075, 0.48, 3, 0.022), mat);
+      const cushion = new THREE.Mesh(new RoundedBoxGeometry(0.46, 0.075, 0.48, 1, 0.022), mat);
       cushion.position.y = 0.44;
       cushion.castShadow = !ghost;
       cushion.receiveShadow = !ghost;
@@ -4607,7 +4726,7 @@ export class World3DEngine {
 
       // Slightly tilted contoured backrest + dual tubular back uprights
       const back = new THREE.Mesh(
-        new RoundedBoxGeometry(0.068, isWood ? 0.36 : 0.52, 0.45, 3, 0.02),
+        new RoundedBoxGeometry(0.068, isWood ? 0.36 : 0.52, 0.45, 1, 0.02),
         mat,
       );
       back.position.set(-0.225, isWood ? 0.75 : 0.74, 0);
@@ -4645,7 +4764,7 @@ export class World3DEngine {
         }
       } else {
         // Ergonomic teacher/office swivel chair with armrests & 5-star caster base
-        const spine = new THREE.Mesh(new RoundedBoxGeometry(0.045, 0.34, 0.1, 2, 0.01), metal);
+        const spine = new THREE.Mesh(new RoundedBoxGeometry(0.045, 0.34, 0.1, 1, 0.01), metal);
         spine.position.set(-0.21, 0.56, 0);
         spine.rotation.z = 0.12;
         group.add(spine);
@@ -4654,7 +4773,7 @@ export class World3DEngine {
         for (const sz of [-0.25, 0.25]) {
           const riser = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.2, 0.035), metal);
           riser.position.set(-0.02, 0.54, sz);
-          const pad = new THREE.Mesh(new RoundedBoxGeometry(0.28, 0.032, 0.065, 2, 0.01), armPadMat);
+          const pad = new THREE.Mesh(new RoundedBoxGeometry(0.28, 0.032, 0.065, 1, 0.01), armPadMat);
           pad.position.set(0.01, 0.65, sz);
           group.add(riser, pad);
         }
@@ -4912,7 +5031,7 @@ export class World3DEngine {
           leg.position.set(lx, 0.06, lz);
           group.add(leg);
         }
-        const base = new THREE.Mesh(new RoundedBoxGeometry(w - 0.08, 0.2, h - 0.06, 3, 0.03), darkFabric);
+        const base = new THREE.Mesh(new RoundedBoxGeometry(w - 0.08, 0.2, h - 0.06, 1, 0.03), darkFabric);
         base.position.set(0, 0.2, 0);
         base.castShadow = !ghost;
         base.receiveShadow = !ghost;
@@ -4923,24 +5042,24 @@ export class World3DEngine {
         const cw = (w - 0.48) / nCush;
         for (let i = 0; i < nCush; i++) {
           const cx = -(w - 0.48) / 2 + cw * (i + 0.5);
-          const cush = new THREE.Mesh(new RoundedBoxGeometry(cw - 0.03, 0.16, h - 0.28, 3, 0.045), fabric);
+          const cush = new THREE.Mesh(new RoundedBoxGeometry(cw - 0.03, 0.16, h - 0.28, 1, 0.045), fabric);
           cush.position.set(cx, 0.36, 0.08);
           cush.castShadow = !ghost;
           cush.receiveShadow = !ghost;
           group.add(cush);
         }
-        const back = new THREE.Mesh(new RoundedBoxGeometry(w, 0.64, 0.26, 3, 0.06), darkFabric);
+        const back = new THREE.Mesh(new RoundedBoxGeometry(w, 0.64, 0.26, 1, 0.06), darkFabric);
         back.position.set(0, 0.48, -h / 2 + 0.14);
         back.castShadow = !ghost;
         group.add(back);
         for (const ax of [-w / 2 + 0.11, w / 2 - 0.11]) {
-          const arm = new THREE.Mesh(new RoundedBoxGeometry(0.22, 0.46, h, 3, 0.055), darkFabric);
+          const arm = new THREE.Mesh(new RoundedBoxGeometry(0.22, 0.46, h, 1, 0.055), darkFabric);
           arm.position.set(ax, 0.38, 0);
           arm.castShadow = !ghost;
           group.add(arm);
         }
         if (!ghost) {
-          const pillow = new THREE.Mesh(new RoundedBoxGeometry(0.32, 0.28, 0.12, 3, 0.045), std('#F5ECE0', 0.9));
+          const pillow = new THREE.Mesh(new RoundedBoxGeometry(0.32, 0.28, 0.12, 1, 0.045), std('#F5ECE0', 0.9));
           pillow.position.set(-w / 2 + 0.42, 0.54, -h / 2 + 0.34);
           pillow.rotation.set(-0.22, 0.35, 0.15);
           group.add(pillow);
@@ -5144,7 +5263,7 @@ export class World3DEngine {
         if (ghost) {
           // Crisp lightweight semi-transparent preview silhouette (shows front indicator on wall shelf!)
           const body = new THREE.Mesh(
-            new RoundedBoxGeometry(sw, totalH, sd, 2, 0.015),
+            new RoundedBoxGeometry(sw, totalH, sd, 1, 0.015),
             wood,
           );
           body.position.y = totalH / 2;
@@ -5187,7 +5306,7 @@ export class World3DEngine {
           group.add(cabBox);
           // Slightly overhanging waist counter lip
           const lip = new THREE.Mesh(
-            new RoundedBoxGeometry(sw + 0.03, 0.032, sd + 0.035, 2, 0.008),
+            new RoundedBoxGeometry(sw + 0.03, 0.032, sd + 0.035, 1, 0.008),
             wood,
           );
           lip.position.set(0, shelfStartY, 0.012);
@@ -5201,7 +5320,7 @@ export class World3DEngine {
           for (let di = 0; di < doorCount; di++) {
             const dx = -sw / 2 + 0.04 + dw * (di + 0.5);
             const door = new THREE.Mesh(
-              new RoundedBoxGeometry(dw - 0.024, baseCabinetH - 0.055, 0.018, 2, 0.004),
+              new RoundedBoxGeometry(dw - 0.024, baseCabinetH - 0.055, 0.018, 1, 0.004),
               wood,
             );
             door.position.set(dx, bodyBotY + baseCabinetH / 2 - 0.005, sd / 2 + 0.008);
@@ -5297,7 +5416,7 @@ export class World3DEngine {
         crownBase.castShadow = true;
         crownBase.receiveShadow = true;
         const crownCap = new THREE.Mesh(
-          new RoundedBoxGeometry(sw + 0.075, crownH * 0.45, sd + 0.07, 2, 0.008),
+          new RoundedBoxGeometry(sw + 0.075, crownH * 0.45, sd + 0.07, 1, 0.008),
           wood,
         );
         crownCap.position.y = totalH - crownH * 0.22;
@@ -5702,7 +5821,7 @@ export class World3DEngine {
         const legMat = std('#323539', 0.34, 0.7);
         for (const sign of [-1, 1]) {
           const leg = new THREE.Mesh(
-            new RoundedBoxGeometry(isWide ? 0.08 : w * 0.84, 0.42, isWide ? h * 0.84 : 0.08, 2, 0.01),
+            new RoundedBoxGeometry(isWide ? 0.08 : w * 0.84, 0.42, isWide ? h * 0.84 : 0.08, 1, 0.01),
             legMat,
           );
           leg.position.set(isWide ? sign * (w / 2 - 0.24) : 0, 0.21, isWide ? 0 : sign * (h / 2 - 0.24));
@@ -5763,7 +5882,7 @@ export class World3DEngine {
         const topThick = 0.056;
 
         // Beveled rounded wood desk tabletop catching satin sunlight sheen
-        const top = new THREE.Mesh(new RoundedBoxGeometry(w, topThick, h, 3, 0.016), wood);
+        const top = new THREE.Mesh(new RoundedBoxGeometry(w, topThick, h, 1, 0.016), wood);
         top.position.y = deskY;
         top.castShadow = !ghost;
         top.receiveShadow = !ghost;
@@ -5771,7 +5890,7 @@ export class World3DEngine {
 
         // Under-desk book storage shelf + modesty panel facing front (-Z)
         const shelf = new THREE.Mesh(
-          new RoundedBoxGeometry(Math.max(0.1, w * 0.84), 0.024, Math.max(0.08, h * 0.74), 2, 0.006),
+          new RoundedBoxGeometry(Math.max(0.1, w * 0.84), 0.024, Math.max(0.08, h * 0.74), 1, 0.006),
           shelfWood,
         );
         shelf.position.y = deskY - 0.14;
@@ -5779,7 +5898,7 @@ export class World3DEngine {
         group.add(shelf);
 
         const frontPanel = new THREE.Mesh(
-          new RoundedBoxGeometry(Math.max(0.1, w * 0.88), deskY * 0.42, 0.026, 2, 0.006),
+          new RoundedBoxGeometry(Math.max(0.1, w * 0.88), deskY * 0.42, 0.026, 1, 0.006),
           wood,
         );
         frontPanel.position.set(0, deskY - 0.19, -h / 2 + 0.055);
@@ -5847,7 +5966,7 @@ export class World3DEngine {
 
             const bookCol = coverPalette[(seed + idx) % coverPalette.length];
             const bx = sx + (idx === 0 ? -slotW * 0.28 : slotW * 0.28);
-            const cover = new THREE.Mesh(new RoundedBoxGeometry(bkW, 0.028, bkD, 2, 0.005), std(bookCol, 0.72));
+            const cover = new THREE.Mesh(new RoundedBoxGeometry(bkW, 0.028, bkD, 1, 0.005), std(bookCol, 0.72));
             cover.position.set(bx, surfaceY + 0.015, -h * 0.14);
             cover.rotation.y = ((seed % 5) - 2) * 0.04;
             cover.castShadow = true;
@@ -5908,10 +6027,10 @@ export class World3DEngine {
               bumpScale: 0.01,
               roughness: 0.85,
             });
-            const bag = new THREE.Mesh(new RoundedBoxGeometry(0.11, 0.32, 0.24, 3, 0.03), bagMat);
+            const bag = new THREE.Mesh(new RoundedBoxGeometry(0.11, 0.32, 0.24, 1, 0.03), bagMat);
             bag.position.set(w / 2 + 0.055, deskY - 0.26, 0.02);
             bag.castShadow = true;
-            const pocket = new THREE.Mesh(new RoundedBoxGeometry(0.04, 0.14, 0.18, 2, 0.015), bagMat);
+            const pocket = new THREE.Mesh(new RoundedBoxGeometry(0.04, 0.14, 0.18, 1, 0.015), bagMat);
             pocket.position.set(w / 2 + 0.11, deskY - 0.32, 0.02);
             group.add(bag, pocket);
           }
@@ -5926,7 +6045,7 @@ export class World3DEngine {
         const steel = std(item.accent ?? '#3E464E', 0.36, 0.68);
         const chrome = std('#CBD2D9', 0.22, 0.85);
         const deskY = 0.75;
-        const top = new THREE.Mesh(new RoundedBoxGeometry(w, 0.056, h, 2, 0.012), wood);
+        const top = new THREE.Mesh(new RoundedBoxGeometry(w, 0.056, h, 1, 0.012), wood);
         top.position.set(0, deskY, 0);
         top.castShadow = !ghost;
         top.receiveShadow = !ghost;
@@ -5953,7 +6072,7 @@ export class World3DEngine {
         // Right single-pedestal 3-drawer unit
         const pedW = Math.min(0.48, w * 0.3);
         const pedH = deskY - 0.03;
-        const ped = new THREE.Mesh(new RoundedBoxGeometry(pedW, pedH, h * 0.86, 2, 0.01), wood);
+        const ped = new THREE.Mesh(new RoundedBoxGeometry(pedW, pedH, h * 0.86, 1, 0.01), wood);
         ped.position.set(w / 2 - pedW / 2 - 0.03, pedH / 2, 0);
         ped.castShadow = !ghost;
         ped.receiveShadow = !ghost;
@@ -5993,7 +6112,7 @@ export class World3DEngine {
         const deskY = 0.77;
         const topThick = 0.075;
 
-        const top = new THREE.Mesh(new RoundedBoxGeometry(w, topThick, h, 3, 0.018), wood);
+        const top = new THREE.Mesh(new RoundedBoxGeometry(w, topThick, h, 1, 0.018), wood);
         top.position.set(0, deskY, 0);
         top.castShadow = !ghost;
         top.receiveShadow = !ghost;
@@ -6023,7 +6142,7 @@ export class World3DEngine {
         const pedH = deskY - topThick * 0.45;
         for (const side of [-1, 1] as const) {
           const px = side * (w / 2 - pedW / 2 - 0.04);
-          const ped = new THREE.Mesh(new RoundedBoxGeometry(pedW, pedH, h * 0.86, 2, 0.012), wood);
+          const ped = new THREE.Mesh(new RoundedBoxGeometry(pedW, pedH, h * 0.86, 1, 0.012), wood);
           ped.position.set(px, pedH / 2, -0.02);
           ped.castShadow = !ghost;
           ped.receiveShadow = !ghost;
@@ -6032,7 +6151,7 @@ export class World3DEngine {
             for (let dr = 0; dr < 3; dr++) {
               const dy = 0.16 + dr * 0.2;
               const df = new THREE.Mesh(
-                new RoundedBoxGeometry(pedW * 0.86, 0.16, 0.02, 2, 0.005),
+                new RoundedBoxGeometry(pedW * 0.86, 0.16, 0.02, 1, 0.005),
                 darkWood,
               );
               df.position.set(px, dy, -h * 0.45);
@@ -6047,7 +6166,7 @@ export class World3DEngine {
           const sy = deskY + topThick / 2;
           // Leather blotter pad
           const blotter = new THREE.Mesh(
-            new RoundedBoxGeometry(Math.min(1.0, w * 0.34), 0.008, h * 0.52, 2, 0.003),
+            new RoundedBoxGeometry(Math.min(1.0, w * 0.34), 0.008, h * 0.52, 1, 0.003),
             std('#27292D', 0.62),
           );
           blotter.position.set(0, sy + 0.004, -h * 0.08);
@@ -6055,9 +6174,9 @@ export class World3DEngine {
 
           // Silver laptop
           const alu = std('#C8CDD2', 0.24, 0.8);
-          const lapBase = new THREE.Mesh(new RoundedBoxGeometry(0.42, 0.016, 0.29, 2, 0.004), alu);
+          const lapBase = new THREE.Mesh(new RoundedBoxGeometry(0.42, 0.016, 0.29, 1, 0.004), alu);
           lapBase.position.set(-0.06, sy + 0.014, -h * 0.06);
-          const lapLid = new THREE.Mesh(new RoundedBoxGeometry(0.42, 0.27, 0.014, 2, 0.004), alu);
+          const lapLid = new THREE.Mesh(new RoundedBoxGeometry(0.42, 0.27, 0.014, 1, 0.004), alu);
           lapLid.position.set(-0.06, sy + 0.145, -h * 0.06 + 0.155);
           lapLid.rotation.x = -0.24;
           const scr = new THREE.Mesh(
@@ -6132,7 +6251,7 @@ export class World3DEngine {
         const mainZ = h / 2 - mainD / 2;
 
         // Primary front desktop span
-        const mainTop = new THREE.Mesh(new RoundedBoxGeometry(w, 0.068, mainD, 2, 0.015), wood);
+        const mainTop = new THREE.Mesh(new RoundedBoxGeometry(w, 0.068, mainD, 1, 0.015), wood);
         mainTop.position.set(0, deskY, mainZ);
         mainTop.castShadow = !ghost;
         mainTop.receiveShadow = !ghost;
@@ -6145,7 +6264,7 @@ export class World3DEngine {
         group.add(frontApron);
 
         // Left structural leg frame
-        const leftPanel = new THREE.Mesh(new RoundedBoxGeometry(0.09, deskY - 0.03, mainD - 0.08, 2, 0.01), wood);
+        const leftPanel = new THREE.Mesh(new RoundedBoxGeometry(0.09, deskY - 0.03, mainD - 0.08, 1, 0.01), wood);
         leftPanel.position.set(-w / 2 + 0.08, (deskY - 0.03) / 2, mainZ);
         leftPanel.castShadow = !ghost;
         group.add(leftPanel);
@@ -6154,12 +6273,12 @@ export class World3DEngine {
         const retD = Math.max(0.4, h - mainD + 0.04);
         const retX = w / 2 - retW / 2;
         const retZ = -h / 2 + retD / 2;
-        const retTop = new THREE.Mesh(new RoundedBoxGeometry(retW, 0.062, retD, 2, 0.014), wood);
+        const retTop = new THREE.Mesh(new RoundedBoxGeometry(retW, 0.062, retD, 1, 0.014), wood);
         retTop.position.set(retX, deskY - 0.004, retZ);
         retTop.castShadow = !ghost;
         retTop.receiveShadow = !ghost;
         const cred = new THREE.Mesh(
-          new RoundedBoxGeometry(retW - 0.06, deskY - 0.05, retD - 0.08, 2, 0.012),
+          new RoundedBoxGeometry(retW - 0.06, deskY - 0.05, retD - 0.08, 1, 0.012),
           steel,
         );
         cred.position.set(retX, (deskY - 0.05) / 2, retZ);
@@ -6183,7 +6302,7 @@ export class World3DEngine {
           mStand.position.set(mx, sy + 0.009, mz);
           const mNeck = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.24, 0.035), steel);
           mNeck.position.set(mx, sy + 0.13, mz + 0.04);
-          const mBody = new THREE.Mesh(new RoundedBoxGeometry(0.76, 0.4, 0.026, 2, 0.006), std('#1F2328', 0.45));
+          const mBody = new THREE.Mesh(new RoundedBoxGeometry(0.76, 0.4, 0.026, 1, 0.006), std('#1F2328', 0.45));
           mBody.position.set(mx, sy + 0.34, mz + 0.02);
           const mScr = new THREE.Mesh(
             new THREE.PlaneGeometry(0.71, 0.35),
@@ -6224,7 +6343,7 @@ export class World3DEngine {
         const steel = std(item.accent ?? '#48525C', 0.38, 0.66);
         const deskY = 0.84;
 
-        const top = new THREE.Mesh(new RoundedBoxGeometry(w, 0.058, h, 2, 0.012), wood);
+        const top = new THREE.Mesh(new RoundedBoxGeometry(w, 0.058, h, 1, 0.012), wood);
         top.position.set(0, deskY, 0);
         top.castShadow = !ghost;
         top.receiveShadow = !ghost;
@@ -6236,7 +6355,7 @@ export class World3DEngine {
         group.add(top, frontPanel, shelf);
 
         for (const side of [-1, 1] as const) {
-          const sideLeg = new THREE.Mesh(new RoundedBoxGeometry(0.06, deskY - 0.02, h - 0.08, 2, 0.01), steel);
+          const sideLeg = new THREE.Mesh(new RoundedBoxGeometry(0.06, deskY - 0.02, h - 0.08, 1, 0.01), steel);
           sideLeg.position.set(side * (w / 2 - 0.06), (deskY - 0.02) / 2, 0);
           sideLeg.castShadow = !ghost;
           group.add(sideLeg);
@@ -6247,7 +6366,7 @@ export class World3DEngine {
         const lecD = Math.min(0.46, h * 0.62);
         const lecBase = new THREE.Mesh(new THREE.BoxGeometry(lecW * 0.82, 0.22, 0.05), wood);
         lecBase.position.set(0, deskY + 0.12, h * 0.12);
-        const lecSlope = new THREE.Mesh(new RoundedBoxGeometry(lecW, 0.03, lecD, 2, 0.006), wood);
+        const lecSlope = new THREE.Mesh(new RoundedBoxGeometry(lecW, 0.03, lecD, 1, 0.006), wood);
         lecSlope.position.set(0, deskY + 0.24, 0.02);
         lecSlope.rotation.x = 0.36;
         lecSlope.castShadow = !ghost;
@@ -6292,7 +6411,7 @@ export class World3DEngine {
         const cw = Math.max(0.38, Math.min(0.45, w * 0.56));
         const cd = Math.max(0.37, Math.min(0.44, h * 0.56));
 
-        const seatPan = new THREE.Mesh(new RoundedBoxGeometry(cw, 0.038, cd, 2, 0.014), seatMat);
+        const seatPan = new THREE.Mesh(new RoundedBoxGeometry(cw, 0.038, cd, 1, 0.014), seatMat);
         seatPan.position.set(0, seatY, 0);
         seatPan.castShadow = !ghost;
         seatPan.receiveShadow = !ghost;
@@ -6322,7 +6441,7 @@ export class World3DEngine {
         group.add(brace);
 
         // Curved ergonomic backrest
-        const back = new THREE.Mesh(new RoundedBoxGeometry(cw * 0.96, 0.24, 0.032, 2, 0.012), seatMat);
+        const back = new THREE.Mesh(new RoundedBoxGeometry(cw * 0.96, 0.24, 0.032, 1, 0.012), seatMat);
         back.position.set(0, seatY + 0.32, -cd * 0.48);
         back.rotation.x = -0.14;
         back.castShadow = !ghost;
@@ -6358,17 +6477,17 @@ export class World3DEngine {
         }
 
         // Thick cushioned seat + tall contoured bolster backrest
-        const seat = new THREE.Mesh(new RoundedBoxGeometry(cw, 0.085, cd, 3, 0.028), uph);
+        const seat = new THREE.Mesh(new RoundedBoxGeometry(cw, 0.085, cd, 1, 0.028), uph);
         seat.position.set(0, seatY, 0);
         seat.castShadow = !ghost;
         seat.receiveShadow = !ghost;
-        const back = new THREE.Mesh(new RoundedBoxGeometry(cw * 0.92, 0.56, 0.078, 3, 0.026), uph);
+        const back = new THREE.Mesh(new RoundedBoxGeometry(cw * 0.92, 0.56, 0.078, 1, 0.026), uph);
         back.position.set(0, seatY + 0.34, -cd * 0.43);
         back.rotation.x = -0.14;
         back.castShadow = !ghost;
         back.receiveShadow = !ghost;
         const headPad = new THREE.Mesh(
-          new RoundedBoxGeometry(cw * 0.62, 0.13, 0.055, 2, 0.02),
+          new RoundedBoxGeometry(cw * 0.62, 0.13, 0.055, 1, 0.02),
           std(rimCol, 0.65),
         );
         headPad.position.set(0, seatY + 0.62, -cd * 0.48);
@@ -6380,7 +6499,7 @@ export class World3DEngine {
           const ax = sx * (cw / 2 + 0.02);
           const armPost = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.2, 0.045), darkMetal);
           armPost.position.set(ax, seatY + 0.1, -0.04);
-          const armPad = new THREE.Mesh(new RoundedBoxGeometry(0.058, 0.032, cd * 0.68, 2, 0.012), darkMetal);
+          const armPad = new THREE.Mesh(new RoundedBoxGeometry(0.058, 0.032, cd * 0.68, 1, 0.012), darkMetal);
           armPad.position.set(ax, seatY + 0.21, -0.02);
           armPad.castShadow = !ghost;
           group.add(armPost, armPad);
@@ -6423,7 +6542,7 @@ export class World3DEngine {
         group.add(seatPan);
 
         const seatCush = new THREE.Mesh(
-          new RoundedBoxGeometry(seatW, seatT, seatD, 2, 0.028),
+          new RoundedBoxGeometry(seatW, seatT, seatD, 1, 0.028),
           leatherMat,
         );
         seatCush.position.set(0, seatH, 0.025);
@@ -6473,7 +6592,7 @@ export class World3DEngine {
         const backH = 0.56;
         const backT = 0.072;
         const backCore = new THREE.Mesh(
-          new RoundedBoxGeometry(backW, backH, backT, 2, 0.026),
+          new RoundedBoxGeometry(backW, backH, backT, 1, 0.026),
           leatherMat,
         );
         backCore.position.set(0, backH * 0.5, 0);
@@ -6872,7 +6991,7 @@ export class World3DEngine {
           wall.castShadow = !ghost;
           wall.receiveShadow = !ghost;
           const cap = new THREE.Mesh(
-            new RoundedBoxGeometry(pw + 0.07, 0.07, pd + 0.07, 2, 0.012),
+            new RoundedBoxGeometry(pw + 0.07, 0.07, pd + 0.07, 1, 0.012),
             copingMat,
           );
           cap.position.set(px, pH + 0.032, pz);
@@ -6964,13 +7083,13 @@ export class World3DEngine {
           group.add(rail);
         }
         // Main sheet-metal cube + recessed lid + bottom water basin lip
-        const pan = new THREE.Mesh(new RoundedBoxGeometry(bw + 0.04, 0.14, bd + 0.04, 2, 0.012), trimMat);
+        const pan = new THREE.Mesh(new RoundedBoxGeometry(bw + 0.04, 0.14, bd + 0.04, 1, 0.012), trimMat);
         pan.position.y = 0.16;
-        const box = new THREE.Mesh(new RoundedBoxGeometry(bw, bh - 0.12, bd, 2, 0.016), bodyMat);
+        const box = new THREE.Mesh(new RoundedBoxGeometry(bw, bh - 0.12, bd, 1, 0.016), bodyMat);
         box.position.y = 0.16 + (bh - 0.12) / 2;
         box.castShadow = !ghost;
         box.receiveShadow = !ghost;
-        const lid = new THREE.Mesh(new RoundedBoxGeometry(bw + 0.05, 0.075, bd + 0.05, 2, 0.014), bodyMat);
+        const lid = new THREE.Mesh(new RoundedBoxGeometry(bw + 0.05, 0.075, bd + 0.05, 1, 0.014), bodyMat);
         lid.position.y = 0.16 + bh - 0.12 + 0.025;
         const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.04, 12), trimMat);
         cap.position.set(0, 0.16 + bh - 0.04, 0);
@@ -7026,7 +7145,7 @@ export class World3DEngine {
         body.position.set(0, 0.1 + (ch - 0.15) / 2, 0);
         body.castShadow = !ghost;
         body.receiveShadow = !ghost;
-        const counter = new THREE.Mesh(new RoundedBoxGeometry(cw + 0.04, 0.055, cd + 0.04, 2, 0.012), topMat);
+        const counter = new THREE.Mesh(new RoundedBoxGeometry(cw + 0.04, 0.055, cd + 0.04, 1, 0.012), topMat);
         counter.position.set(0, ch - 0.025, 0.01);
         counter.castShadow = !ghost;
         counter.receiveShadow = !ghost;
@@ -7039,12 +7158,12 @@ export class World3DEngine {
         for (let i = 0; i < doors; i++) {
           const dx = -((cw - 0.06) / 2) + (i + 0.5) * dw;
           // Top utility drawer
-          const drawer = new THREE.Mesh(new RoundedBoxGeometry(dw - 0.02, 0.16, 0.022, 2, 0.005), cabMat);
+          const drawer = new THREE.Mesh(new RoundedBoxGeometry(dw - 0.02, 0.16, 0.022, 1, 0.005), cabMat);
           drawer.position.set(dx, ch - 0.145, cd / 2 - 0.005);
           const dPull = new THREE.Mesh(new THREE.BoxGeometry(Math.min(0.16, dw * 0.38), 0.014, 0.026), chrome);
           dPull.position.set(dx, ch - 0.145, cd / 2 + 0.014);
           // Lower door leaf
-          const door = new THREE.Mesh(new RoundedBoxGeometry(dw - 0.02, ch - 0.36, 0.022, 2, 0.005), cabMat);
+          const door = new THREE.Mesh(new RoundedBoxGeometry(dw - 0.02, ch - 0.36, 0.022, 1, 0.005), cabMat);
           door.position.set(dx, 0.1 + (ch - 0.36) / 2 + 0.01, cd / 2 - 0.005);
           const pull = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.15, 0.026), chrome);
           pull.position.set(dx + (i % 2 === 0 ? dw * 0.32 : -dw * 0.32), ch - 0.34, cd / 2 + 0.014);
@@ -7052,7 +7171,7 @@ export class World3DEngine {
         }
         if (!ghost) {
           // Wooden cutting board + stacked porcelain plates
-          const board = new THREE.Mesh(new RoundedBoxGeometry(0.36, 0.022, 0.26, 2, 0.006), wood);
+          const board = new THREE.Mesh(new RoundedBoxGeometry(0.36, 0.022, 0.26, 1, 0.006), wood);
           board.position.set(-cw * 0.24, ch + 0.014, 0.04);
           group.add(board);
           const plateMat = std('#FAF9F5', 0.18, 0.04);
@@ -7083,7 +7202,7 @@ export class World3DEngine {
         body.position.set(0, 0.1 + (ch - 0.15) / 2, 0);
         body.castShadow = !ghost;
         body.receiveShadow = !ghost;
-        const counter = new THREE.Mesh(new RoundedBoxGeometry(cw + 0.04, 0.055, cd + 0.04, 2, 0.012), topMat);
+        const counter = new THREE.Mesh(new RoundedBoxGeometry(cw + 0.04, 0.055, cd + 0.04, 1, 0.012), topMat);
         counter.position.set(0, ch - 0.025, 0.01);
         const splash = new THREE.Mesh(new THREE.BoxGeometry(cw + 0.04, 0.12, 0.03), topMat);
         splash.position.set(0, ch + 0.055, -cd / 2 + 0.015);
@@ -7092,7 +7211,7 @@ export class World3DEngine {
         // Two under-sink doors
         const dw = (cw - 0.06) / 2;
         for (const side of [-1, 1] as const) {
-          const door = new THREE.Mesh(new RoundedBoxGeometry(dw - 0.02, ch - 0.2, 0.022, 2, 0.005), cabMat);
+          const door = new THREE.Mesh(new RoundedBoxGeometry(dw - 0.02, ch - 0.2, 0.022, 1, 0.005), cabMat);
           door.position.set(side * (dw / 2), 0.1 + (ch - 0.2) / 2 + 0.01, cd / 2 - 0.005);
           const pull = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.16, 0.026), chrome);
           pull.position.set(side * 0.08, ch - 0.24, cd / 2 + 0.014);
@@ -7101,7 +7220,7 @@ export class World3DEngine {
 
         // Stainless sink rim, twin recessed bowls & ribbed drying wing
         const sinkW = Math.min(cw - 0.18, 1.05);
-        const sinkRim = new THREE.Mesh(new RoundedBoxGeometry(sinkW, 0.018, cd * 0.74, 2, 0.006), steel);
+        const sinkRim = new THREE.Mesh(new RoundedBoxGeometry(sinkW, 0.018, cd * 0.74, 1, 0.006), steel);
         sinkRim.position.set(0, ch + 0.008, 0.02);
         const bowl = new THREE.Mesh(new THREE.BoxGeometry(sinkW * 0.46, 0.014, cd * 0.56), basinDark);
         bowl.position.set(-sinkW * 0.21, ch + 0.012, 0.02);
@@ -7156,15 +7275,15 @@ export class World3DEngine {
         const darkMat = std(item.accent ?? '#262B31', 0.3, 0.25);
         const chrome = std('#E8EEF4', 0.12, 0.94);
 
-        const chassis = new THREE.Mesh(new RoundedBoxGeometry(fw, fh, fd - 0.06, 2, 0.018), sideMat);
+        const chassis = new THREE.Mesh(new RoundedBoxGeometry(fw, fh, fd - 0.06, 1, 0.018), sideMat);
         chassis.position.set(0, fh / 2 + 0.02, -0.02);
         chassis.castShadow = !ghost;
         chassis.receiveShadow = !ghost;
         // Upper fresh-food door + lower freezer door
-        const topDoor = new THREE.Mesh(new RoundedBoxGeometry(fw - 0.01, fh * 0.63, 0.065, 3, 0.018), bodyMat);
+        const topDoor = new THREE.Mesh(new RoundedBoxGeometry(fw - 0.01, fh * 0.63, 0.065, 1, 0.018), bodyMat);
         topDoor.position.set(0, fh * 0.685 + 0.02, fd / 2 - 0.025);
         topDoor.castShadow = !ghost;
-        const botDoor = new THREE.Mesh(new RoundedBoxGeometry(fw - 0.01, fh * 0.34, 0.065, 3, 0.018), bodyMat);
+        const botDoor = new THREE.Mesh(new RoundedBoxGeometry(fw - 0.01, fh * 0.34, 0.065, 1, 0.018), bodyMat);
         botDoor.position.set(0, fh * 0.175 + 0.02, fd / 2 - 0.025);
         botDoor.castShadow = !ghost;
         // Long sleek chrome bar handles
@@ -7173,7 +7292,7 @@ export class World3DEngine {
         const hBot = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, fh * 0.22, 10), chrome);
         hBot.position.set(-fw * 0.39, fh * 0.21, fd / 2 + 0.036);
         // Water & ice dispenser alcove with subtle digital temperature strip
-        const disp = new THREE.Mesh(new RoundedBoxGeometry(fw * 0.3, 0.3, 0.022, 2, 0.008), darkMat);
+        const disp = new THREE.Mesh(new RoundedBoxGeometry(fw * 0.3, 0.3, 0.022, 1, 0.008), darkMat);
         disp.position.set(fw * 0.08, fh * 0.66, fd / 2 + 0.008);
         const led = new THREE.Mesh(
           new THREE.BoxGeometry(fw * 0.2, 0.032, 0.006),
@@ -7200,7 +7319,7 @@ export class World3DEngine {
           opacity: ghost ? 0.35 : 0.88,
         });
 
-        const body = new THREE.Mesh(new RoundedBoxGeometry(sw, sh - 0.04, sd, 2, 0.014), bodyMat);
+        const body = new THREE.Mesh(new RoundedBoxGeometry(sw, sh - 0.04, sd, 1, 0.014), bodyMat);
         body.position.set(0, (sh - 0.04) / 2 + 0.04, 0);
         body.castShadow = !ghost;
         body.receiveShadow = !ghost;
@@ -7236,7 +7355,7 @@ export class World3DEngine {
           group.add(knob);
         }
         // Large oven door with tinted viewing window & brushed bar handle
-        const ovenWin = new THREE.Mesh(new RoundedBoxGeometry(sw * 0.78, 0.42, 0.025, 2, 0.008), glassMat);
+        const ovenWin = new THREE.Mesh(new RoundedBoxGeometry(sw * 0.78, 0.42, 0.025, 1, 0.008), glassMat);
         ovenWin.position.set(0, 0.42, sd / 2 + 0.008);
         const ovenHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, sw * 0.68, 10), steelMat);
         ovenHandle.rotation.z = Math.PI / 2;
@@ -7257,7 +7376,7 @@ export class World3DEngine {
         const legMat = std('#2F353B', 0.44, 0.68);
 
         // Sturdy pantry tea table with lower shelf
-        const top = new THREE.Mesh(new RoundedBoxGeometry(tw, 0.045, td, 2, 0.01), wood);
+        const top = new THREE.Mesh(new RoundedBoxGeometry(tw, 0.045, td, 1, 0.01), wood);
         top.position.y = th;
         top.castShadow = !ghost;
         top.receiveShadow = !ghost;
@@ -7322,7 +7441,7 @@ export class World3DEngine {
         // Serving tray with 4 amber Persian tea glasses (استکان چای) + sugar bowl (قندان)
         if (!ghost) {
           const tx = tw * 0.2;
-          const tray = new THREE.Mesh(new RoundedBoxGeometry(0.38, 0.014, 0.28, 2, 0.005), trayMat);
+          const tray = new THREE.Mesh(new RoundedBoxGeometry(0.38, 0.014, 0.28, 1, 0.005), trayMat);
           tray.position.set(tx, th + 0.029, 0.02);
           group.add(tray);
           const teaMat = std('#8E2B14', 0.1, 0.05);
@@ -7351,7 +7470,7 @@ export class World3DEngine {
         const darkMat = std(item.accent ?? '#2B3036', 0.3, 0.48);
         const steelMat = std('#D4DBE2', 0.18, 0.88);
 
-        const body = new THREE.Mesh(new RoundedBoxGeometry(cw, ch, cd, 2, 0.012), cabMat);
+        const body = new THREE.Mesh(new RoundedBoxGeometry(cw, ch, cd, 1, 0.012), cabMat);
         body.position.y = ch / 2;
         body.castShadow = !ghost;
         body.receiveShadow = !ghost;
@@ -7361,7 +7480,7 @@ export class World3DEngine {
 
         // Microwave box on left side
         const mwW = cw * 0.58;
-        const mw = new THREE.Mesh(new RoundedBoxGeometry(mwW, 0.31, cd * 0.72, 2, 0.01), darkMat);
+        const mw = new THREE.Mesh(new RoundedBoxGeometry(mwW, 0.31, cd * 0.72, 1, 0.01), darkMat);
         mw.position.set(-cw * 0.16, ch + 0.185, -0.02);
         mw.castShadow = !ghost;
         const mwWin = new THREE.Mesh(
@@ -7402,7 +7521,7 @@ export class World3DEngine {
         const chrome = std('#E4EAF0', 0.12, 0.94);
         const mugMat = std('#FAF8F2', 0.2, 0.04);
 
-        const cab = new THREE.Mesh(new RoundedBoxGeometry(cw, ch, cd, 2, 0.012), wood);
+        const cab = new THREE.Mesh(new RoundedBoxGeometry(cw, ch, cd, 1, 0.012), wood);
         cab.position.y = ch / 2;
         cab.castShadow = !ghost;
         cab.receiveShadow = !ghost;
@@ -7412,7 +7531,7 @@ export class World3DEngine {
 
         // Espresso machine housing
         const mx = -cw * 0.12;
-        const mach = new THREE.Mesh(new RoundedBoxGeometry(0.46, 0.38, 0.34, 2, 0.016), bodyMat);
+        const mach = new THREE.Mesh(new RoundedBoxGeometry(0.46, 0.38, 0.34, 1, 0.016), bodyMat);
         mach.position.set(mx, ch + 0.22, -0.04);
         mach.castShadow = !ghost;
         const head = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.12, 0.14), chrome);
@@ -7473,7 +7592,7 @@ export class World3DEngine {
         const dw = (cw - 0.04) / doors;
         for (let i = 0; i < doors; i++) {
           const dx = -((cw - 0.04) / 2) + (i + 0.5) * dw;
-          const leaf = new THREE.Mesh(new RoundedBoxGeometry(dw - 0.018, ch - 0.04, 0.022, 2, 0.005), cabMat);
+          const leaf = new THREE.Mesh(new RoundedBoxGeometry(dw - 0.018, ch - 0.04, 0.022, 1, 0.005), cabMat);
           leaf.position.set(dx, baseY + ch / 2, cd / 2 + 0.008);
           const pull = new THREE.Mesh(new THREE.BoxGeometry(0.013, 0.15, 0.024), chrome);
           pull.position.set(dx + (i % 2 === 0 ? dw * 0.34 : -dw * 0.34), baseY + 0.14, cd / 2 + 0.026);
@@ -7498,7 +7617,7 @@ export class World3DEngine {
         const th = 0.75;
         const wood = this.makeWoodMaterial(item.color ?? '#C9A47A', ghost, 0.42);
         const legMat = std(item.accent ?? '#3B424A', 0.4, 0.68);
-        const top = new THREE.Mesh(new RoundedBoxGeometry(tw, 0.048, td, 3, 0.014), wood);
+        const top = new THREE.Mesh(new RoundedBoxGeometry(tw, 0.048, td, 1, 0.014), wood);
         top.position.y = th;
         top.castShadow = !ghost;
         top.receiveShadow = !ghost;
@@ -7563,7 +7682,7 @@ export class World3DEngine {
 
         // 1. Honed beveled stone slab top (rectangular back + graceful compact semi-round bow toward +Z)
         const topRect = new THREE.Mesh(
-          new RoundedBoxGeometry(dw, topThick, rectD, 3, 0.014),
+          new RoundedBoxGeometry(dw, topThick, rectD, 1, 0.014),
           topStone,
         );
         topRect.position.set(0, deskY, -dd * 0.5 + rectD * 0.5);
@@ -7678,7 +7797,7 @@ export class World3DEngine {
           );
           pedPlinth.position.set(sx, plinthH / 2, sz);
           const ped = new THREE.Mesh(
-            new RoundedBoxGeometry(pedW, pedH, pedD, 2, 0.008),
+            new RoundedBoxGeometry(pedW, pedH, pedD, 1, 0.008),
             bodyStone,
           );
           ped.position.set(sx, plinthH + pedH / 2, sz);
@@ -7689,7 +7808,7 @@ export class World3DEngine {
             for (let dr = 0; dr < 3; dr++) {
               const dy = plinthH + 0.12 + dr * (pedH * 0.31);
               const front = new THREE.Mesh(
-                new RoundedBoxGeometry(pedW * 0.84, pedH * 0.24, 0.018, 2, 0.004),
+                new RoundedBoxGeometry(pedW * 0.84, pedH * 0.24, 0.018, 1, 0.004),
                 darkGranite,
               );
               front.position.set(sx, dy, sz - pedD * 0.5 - 0.006);
@@ -7709,7 +7828,7 @@ export class World3DEngine {
 
           // Slim dark-slate leather desk blotter pad in center
           const matPad = new THREE.Mesh(
-            new RoundedBoxGeometry(dw * 0.36, 0.006, dd * 0.42, 2, 0.003),
+            new RoundedBoxGeometry(dw * 0.36, 0.006, dd * 0.42, 1, 0.003),
             std('#2B2E33', 0.62, 0.05),
           );
           matPad.position.set(-dw * 0.02, surfY + 0.003, -dd * 0.08);
@@ -7753,7 +7872,7 @@ export class World3DEngine {
           const lapW = 0.36 * ps;
           const lapD = 0.25 * ps;
           const alu = std('#C8CDD2', 0.25, 0.78);
-          const laptopBase = new THREE.Mesh(new RoundedBoxGeometry(lapW, 0.013 * ps, lapD, 2, 0.004), alu);
+          const laptopBase = new THREE.Mesh(new RoundedBoxGeometry(lapW, 0.013 * ps, lapD, 1, 0.004), alu);
           laptopBase.position.set(-dw * 0.02, surfY + 0.012 * ps, -dd * 0.08);
           const kb = new THREE.Mesh(
             new THREE.BoxGeometry(lapW * 0.84, 0.003, lapD * 0.48),
@@ -7761,7 +7880,7 @@ export class World3DEngine {
           );
           kb.position.set(-dw * 0.02, surfY + 0.019 * ps, -dd * 0.06);
           const lidH = 0.23 * ps;
-          const laptopLid = new THREE.Mesh(new RoundedBoxGeometry(lapW, lidH, 0.011 * ps, 2, 0.003), alu);
+          const laptopLid = new THREE.Mesh(new RoundedBoxGeometry(lapW, lidH, 0.011 * ps, 1, 0.003), alu);
           laptopLid.position.set(
             -dw * 0.02,
             surfY + 0.015 * ps + lidH * 0.47,
@@ -7792,9 +7911,9 @@ export class World3DEngine {
 
           const bW = 0.24 * ps;
           const bD = 0.18 * ps;
-          const bk1 = new THREE.Mesh(new RoundedBoxGeometry(bW, 0.026 * ps, bD, 2, 0.005), std('#3B6E8C', 0.72));
+          const bk1 = new THREE.Mesh(new RoundedBoxGeometry(bW, 0.026 * ps, bD, 1, 0.005), std('#3B6E8C', 0.72));
           bk1.position.set(-dw * 0.32, surfY + 0.013 * ps, -dd * 0.06);
-          const bk2 = new THREE.Mesh(new RoundedBoxGeometry(bW * 0.92, 0.022 * ps, bD * 0.92, 2, 0.004), std('#D97757', 0.72));
+          const bk2 = new THREE.Mesh(new RoundedBoxGeometry(bW * 0.92, 0.022 * ps, bD * 0.92, 1, 0.004), std('#D97757', 0.72));
           bk2.position.set(-dw * 0.31, surfY + 0.037 * ps, -dd * 0.07);
           bk2.rotation.y = 0.14;
           group.add(bk1, bk2);
@@ -7838,7 +7957,7 @@ export class World3DEngine {
 
         // Beveled solid oak outer frame
         const frameMat = this.makeWoodMaterial(frameColor, ghost, 0.48);
-        const frame = new THREE.Mesh(new RoundedBoxGeometry(bw + 0.2, bh + 0.2, thick, 2, 0.02), frameMat);
+        const frame = new THREE.Mesh(new RoundedBoxGeometry(bw + 0.2, bh + 0.2, thick, 1, 0.02), frameMat);
         frame.position.y = centerY;
         frame.castShadow = !ghost;
         frame.receiveShadow = !ghost;
@@ -7867,7 +7986,7 @@ export class World3DEngine {
 
         // Full-width oak/aluminum chalk tray ledge
         const tray = new THREE.Mesh(
-          new RoundedBoxGeometry(bw + 0.14, 0.055, 0.18, 2, 0.012),
+          new RoundedBoxGeometry(bw + 0.14, 0.055, 0.18, 1, 0.012),
           frameMat,
         );
         tray.position.set(0, centerY - bh / 2 - 0.078, thick / 2 + 0.085);
@@ -7876,7 +7995,7 @@ export class World3DEngine {
 
         if (!ghost) {
           // Felt & wood board eraser + colored chalk sticks
-          const eraserWood = new THREE.Mesh(new RoundedBoxGeometry(0.24, 0.042, 0.08, 2, 0.008), this.makeWoodMaterial('#6B4A31', false, 0.6));
+          const eraserWood = new THREE.Mesh(new RoundedBoxGeometry(0.24, 0.042, 0.08, 1, 0.008), this.makeWoodMaterial('#6B4A31', false, 0.6));
           eraserWood.position.set(-bw * 0.18, centerY - bh / 2 - 0.02, thick / 2 + 0.105);
           const eraserFelt = new THREE.Mesh(new THREE.BoxGeometry(0.23, 0.024, 0.078), std('#2C2A28', 0.95));
           eraserFelt.position.set(-bw * 0.18, centerY - bh / 2 - 0.045, thick / 2 + 0.105);
@@ -7893,7 +8012,7 @@ export class World3DEngine {
           // Sleek over-board architectural gallery lamp bar
           const lampBarMat = std('#2E3034', 0.3, 0.75);
           const barW = Math.min(bw * 0.65, 2.8);
-          const bar = new THREE.Mesh(new RoundedBoxGeometry(barW, 0.04, 0.075, 2, 0.01), lampBarMat);
+          const bar = new THREE.Mesh(new RoundedBoxGeometry(barW, 0.04, 0.075, 1, 0.01), lampBarMat);
           bar.position.set(0, centerY + bh / 2 + 0.18, thick / 2 + 0.24);
           const glow = new THREE.Mesh(
             new THREE.PlaneGeometry(barW * 0.92, 0.05),
@@ -7979,7 +8098,7 @@ export class World3DEngine {
         for (const sx of [-1, 1] as const) {
           for (const sy of [-1, 1] as const) {
             const cap = new THREE.Mesh(
-              new RoundedBoxGeometry(railW * 1.28, railW * 1.28, panelD + 0.018, 2, railW * 0.24),
+              new RoundedBoxGeometry(railW * 1.28, railW * 1.28, panelD + 0.018, 1, railW * 0.24),
               cornerCapMat,
             );
             cap.position.set(
@@ -8019,7 +8138,7 @@ export class World3DEngine {
         const trayW = Math.min(bw - railW * 2, Math.max(0.28, bw * 0.62));
         const trayD = 0.068;
         const tray = new THREE.Mesh(
-          new RoundedBoxGeometry(trayW, 0.016, trayD, 2, 0.004),
+          new RoundedBoxGeometry(trayW, 0.016, trayD, 1, 0.004),
           aluMat,
         );
         tray.position.set(0, bottomY + 0.01, zBase + panelD / 2 + trayD / 2);
@@ -8030,7 +8149,7 @@ export class World3DEngine {
         if (!ghost && trayW >= 0.34) {
           // Magnetic blue & black felt whiteboard eraser
           const erTop = new THREE.Mesh(
-            new RoundedBoxGeometry(0.115, 0.022, 0.044, 2, 0.006),
+            new RoundedBoxGeometry(0.115, 0.022, 0.044, 1, 0.006),
             std('#1D5CA8', 0.38),
           );
           erTop.position.set(-trayW * 0.28, bottomY + 0.034, zBase + panelD / 2 + trayD * 0.5);
@@ -8074,7 +8193,7 @@ export class World3DEngine {
         plinth.position.y = 0.04;
         group.add(plinth);
         const body = new THREE.Mesh(
-          new RoundedBoxGeometry(w, lh - 0.08, h, 2, 0.016),
+          new RoundedBoxGeometry(w, lh - 0.08, h, 1, 0.016),
           std(bodyColor, 0.34, 0.56),
         );
         body.position.y = 0.08 + (lh - 0.08) / 2;
@@ -8093,7 +8212,7 @@ export class World3DEngine {
               const zPos = side * (h / 2 + 0.008);
               // Raised stamped steel door face
               const doorFace = new THREE.Mesh(
-                new RoundedBoxGeometry(dw - 0.04, lh - 0.18, 0.014, 2, 0.004),
+                new RoundedBoxGeometry(dw - 0.04, lh - 0.18, 0.014, 1, 0.004),
                 std(bodyColor, 0.3, 0.6),
               );
               doorFace.position.set(dx, 0.08 + (lh - 0.08) / 2, zPos - side * 0.004);
@@ -8112,7 +8231,7 @@ export class World3DEngine {
               // Recessed latch handle & numbered brass/chrome plate
               const recess = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.14, 0.014), seamMat);
               recess.position.set(dx + dw * 0.31 * side, lh * 0.52, zPos + side * 0.004);
-              const handle = new THREE.Mesh(new RoundedBoxGeometry(0.028, 0.1, 0.026, 2, 0.006), chromeMat);
+              const handle = new THREE.Mesh(new RoundedBoxGeometry(0.028, 0.1, 0.026, 1, 0.006), chromeMat);
               handle.position.set(dx + dw * 0.31 * side, lh * 0.52, zPos + side * 0.01);
               const tag = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.052, 0.01), chromeMat);
               tag.position.set(dx, lh * 0.93, zPos + side * 0.005);
@@ -8343,7 +8462,7 @@ export class World3DEngine {
         const bh = 1.06;
         const cyBoard = 1.62;
         const frame = new THREE.Mesh(
-          new RoundedBoxGeometry(bw + 0.14, bh + 0.14, 0.075, 2, 0.014),
+          new RoundedBoxGeometry(bw + 0.14, bh + 0.14, 0.075, 1, 0.014),
           this.makeWoodMaterial(item.accent ?? '#6B4E34', ghost, 0.56),
         );
         frame.position.y = cyBoard;
@@ -8433,7 +8552,7 @@ export class World3DEngine {
 
       case 'water_cooler': {
         const body = new THREE.Mesh(
-          new RoundedBoxGeometry(0.56, 1.02, 0.56, 3, 0.028),
+          new RoundedBoxGeometry(0.56, 1.02, 0.56, 1, 0.028),
           std(item.color ?? '#F4F6F8', 0.28, 0.12),
         );
         body.position.y = 0.51;
@@ -8441,15 +8560,15 @@ export class World3DEngine {
         body.receiveShadow = !ghost;
         group.add(body);
 
-        const recess = new THREE.Mesh(new RoundedBoxGeometry(0.38, 0.3, 0.06, 2, 0.01), std('#252B32', 0.42));
+        const recess = new THREE.Mesh(new RoundedBoxGeometry(0.38, 0.3, 0.06, 1, 0.01), std('#252B32', 0.42));
         recess.position.set(0, 0.72, 0.268);
         const dripTray = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.025, 0.09), std('#BCC4CC', 0.24, 0.78));
         dripTray.position.set(0, 0.57, 0.29);
         group.add(recess, dripTray);
 
-        const tapCold = new THREE.Mesh(new RoundedBoxGeometry(0.05, 0.075, 0.065, 2, 0.008), std('#2E86C1', 0.25));
+        const tapCold = new THREE.Mesh(new RoundedBoxGeometry(0.05, 0.075, 0.065, 1, 0.008), std('#2E86C1', 0.25));
         tapCold.position.set(-0.085, 0.8, 0.3);
-        const tapHot = new THREE.Mesh(new RoundedBoxGeometry(0.05, 0.075, 0.065, 2, 0.008), std('#D94B43', 0.25));
+        const tapHot = new THREE.Mesh(new RoundedBoxGeometry(0.05, 0.075, 0.065, 1, 0.008), std('#D94B43', 0.25));
         tapHot.position.set(0.085, 0.8, 0.3);
         group.add(tapCold, tapHot);
 
@@ -8513,7 +8632,7 @@ export class World3DEngine {
         const postT = 0.11;
         const postD = Math.max(0.52, h + 0.08);
         // Left & right jambs + top transom header (open walkthrough!)
-        const postGeo = new RoundedBoxGeometry(postT, dh, postD, 2, 0.012);
+        const postGeo = new RoundedBoxGeometry(postT, dh, postD, 1, 0.012);
         const leftPost = new THREE.Mesh(postGeo, wood);
         leftPost.position.set(-dw / 2 + postT / 2, dh / 2, 0);
         const rightPost = new THREE.Mesh(postGeo, wood);
@@ -8568,7 +8687,7 @@ export class World3DEngine {
 
         const buildPanelLeaf = (dir: 1 | -1) => {
           const pivot = new THREE.Group();
-          const slab = new THREE.Mesh(new RoundedBoxGeometry(leafW, leafH, 0.052, 2, 0.008), leafMat);
+          const slab = new THREE.Mesh(new RoundedBoxGeometry(leafW, leafH, 0.052, 1, 0.008), leafMat);
           slab.position.set(dir * (leafW / 2), leafH / 2, 0);
           slab.castShadow = !ghost;
           slab.receiveShadow = !ghost;
@@ -8597,7 +8716,7 @@ export class World3DEngine {
               const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.05, 8), brassMat);
               neck.rotation.x = Math.PI / 2;
               neck.position.set(hx, dh * 0.45, side * 0.046);
-              const lever = new THREE.Mesh(new RoundedBoxGeometry(0.11, 0.018, 0.018, 2, 0.005), brassMat);
+              const lever = new THREE.Mesh(new RoundedBoxGeometry(0.11, 0.018, 0.018, 1, 0.005), brassMat);
               lever.position.set(hx - dir * 0.046, dh * 0.45, side * 0.068);
               pivot.add(neck, lever);
             }
@@ -8635,11 +8754,11 @@ export class World3DEngine {
         const postT = 0.092;
         const postD = Math.max(0.52, h + 0.08);
 
-        const lp = new THREE.Mesh(new RoundedBoxGeometry(postT, dh, postD, 2, 0.01), frameMat);
+        const lp = new THREE.Mesh(new RoundedBoxGeometry(postT, dh, postD, 1, 0.01), frameMat);
         lp.position.set(-dw / 2 + postT / 2, dh / 2, 0);
-        const rp = new THREE.Mesh(new RoundedBoxGeometry(postT, dh, postD, 2, 0.01), frameMat);
+        const rp = new THREE.Mesh(new RoundedBoxGeometry(postT, dh, postD, 1, 0.01), frameMat);
         rp.position.set(dw / 2 - postT / 2, dh / 2, 0);
-        const header = new THREE.Mesh(new RoundedBoxGeometry(dw + 0.1, 0.13, postD + 0.04, 2, 0.01), frameMat);
+        const header = new THREE.Mesh(new RoundedBoxGeometry(dw + 0.1, 0.13, postD + 0.04, 1, 0.01), frameMat);
         header.position.set(0, dh + 0.03, 0);
         const sill = new THREE.Mesh(new THREE.BoxGeometry(dw - postT, 0.018, postD * 0.72), chrome);
         sill.position.set(0, 0.009, 0);
@@ -8654,7 +8773,7 @@ export class World3DEngine {
         pivot.position.set(-dw / 2 + postT * 0.92, 0, 0);
         registerDoorPivot(pivot, 1.12);
 
-        const slab = new THREE.Mesh(new RoundedBoxGeometry(leafW, leafH, 0.052, 2, 0.008), leafMat);
+        const slab = new THREE.Mesh(new RoundedBoxGeometry(leafW, leafH, 0.052, 1, 0.008), leafMat);
         slab.position.set(leafW / 2, leafH / 2 + 0.01, 0);
         slab.castShadow = !ghost;
         slab.receiveShadow = !ghost;
@@ -8683,7 +8802,7 @@ export class World3DEngine {
           esc.position.set(hx, 1.0, 0);
           pivot.add(esc);
           for (const s of [-1, 1]) {
-            const lever = new THREE.Mesh(new RoundedBoxGeometry(0.115, 0.02, 0.02, 2, 0.005), chrome);
+            const lever = new THREE.Mesh(new RoundedBoxGeometry(0.115, 0.02, 0.02, 1, 0.005), chrome);
             lever.position.set(hx - 0.046, 1.0, s * 0.058);
             const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.046, 8), chrome);
             neck.rotation.x = Math.PI / 2;
@@ -8740,7 +8859,7 @@ export class World3DEngine {
         registerDoorPivot(pivot, 1.12);
 
         const lowerH = leafH * 0.56;
-        const lowerSheet = new THREE.Mesh(new RoundedBoxGeometry(leafW, lowerH, 0.064, 2, 0.006), leafMat);
+        const lowerSheet = new THREE.Mesh(new RoundedBoxGeometry(leafW, lowerH, 0.064, 1, 0.006), leafMat);
         lowerSheet.position.set(leafW / 2, lowerH / 2, 0);
         lowerSheet.castShadow = !ghost;
         lowerSheet.receiveShadow = !ghost;
@@ -8800,7 +8919,7 @@ export class World3DEngine {
           lockBox.position.set(hx, 1.02, 0);
           pivot.add(lockBox);
           for (const s of [-1, 1]) {
-            const hdl = new THREE.Mesh(new RoundedBoxGeometry(0.13, 0.024, 0.024, 2, 0.006), chrome);
+            const hdl = new THREE.Mesh(new RoundedBoxGeometry(0.13, 0.024, 0.024, 1, 0.006), chrome);
             hdl.position.set(hx - 0.048, 1.0, s * 0.068);
             const cyl = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.02, 10), chrome);
             cyl.rotation.x = Math.PI / 2;
@@ -8838,12 +8957,12 @@ export class World3DEngine {
         const postD = Math.max(0.54, h + 0.08);
 
         // Crisp welded tubular steel jambs, top header & threshold bar
-        const lp = new THREE.Mesh(new RoundedBoxGeometry(postT, dh, postD, 2, 0.008), frameMat);
+        const lp = new THREE.Mesh(new RoundedBoxGeometry(postT, dh, postD, 1, 0.008), frameMat);
         lp.position.set(-dw / 2 + postT / 2, dh / 2, 0);
-        const rp = new THREE.Mesh(new RoundedBoxGeometry(postT, dh, postD, 2, 0.008), frameMat);
+        const rp = new THREE.Mesh(new RoundedBoxGeometry(postT, dh, postD, 1, 0.008), frameMat);
         rp.position.set(dw / 2 - postT / 2, dh / 2, 0);
         const header = new THREE.Mesh(
-          new RoundedBoxGeometry(dw + 0.11, 0.15, postD + 0.05, 2, 0.008),
+          new RoundedBoxGeometry(dw + 0.11, 0.15, postD + 0.05, 1, 0.008),
           frameMat,
         );
         header.position.set(0, dh + 0.045, 0);
@@ -8869,7 +8988,7 @@ export class World3DEngine {
 
         // Solid welded lower steel half
         const lowerSheet = new THREE.Mesh(
-          new RoundedBoxGeometry(leafW, lowerH, 0.06, 2, 0.006),
+          new RoundedBoxGeometry(leafW, lowerH, 0.06, 1, 0.006),
           leafMat,
         );
         lowerSheet.position.set(leafW / 2, lowerH / 2, 0);
@@ -8914,7 +9033,7 @@ export class World3DEngine {
 
           // Raised embossed rectangular steel panel on lower half + kickplate
           const relief = new THREE.Mesh(
-            new RoundedBoxGeometry(leafW * 0.74, lowerH * 0.58, 0.072, 2, 0.004),
+            new RoundedBoxGeometry(leafW * 0.74, lowerH * 0.58, 0.072, 1, 0.004),
             panelMat,
           );
           relief.position.set(leafW / 2, lowerH * 0.55, 0);
@@ -8939,7 +9058,7 @@ export class World3DEngine {
             neck.rotation.x = Math.PI / 2;
             neck.position.set(hx, hyLock + 0.01, s * 0.042);
             const hdl = new THREE.Mesh(
-              new RoundedBoxGeometry(0.125, 0.022, 0.022, 2, 0.005),
+              new RoundedBoxGeometry(0.125, 0.022, 0.022, 1, 0.005),
               chrome,
             );
             hdl.position.set(hx - 0.048, hyLock + 0.01, s * 0.064);
@@ -9076,20 +9195,20 @@ export class World3DEngine {
           : this.getSharedGlassMat(item.accent ?? '#B8D4DF', 0.42, 0.1);
         const postT = 0.16;
         const postD = Math.max(0.54, h + 0.08);
-        const postGeo = new RoundedBoxGeometry(postT, dh, postD, 2, 0.014);
+        const postGeo = new RoundedBoxGeometry(postT, dh, postD, 1, 0.014);
         const lp = new THREE.Mesh(postGeo, wood);
         lp.position.set(-dw / 2 + postT / 2, dh / 2, 0);
         const rp = new THREE.Mesh(postGeo, wood);
         rp.position.set(dw / 2 - postT / 2, dh / 2, 0);
         const header = new THREE.Mesh(
-          new RoundedBoxGeometry(dw + 0.16, 0.2, postD + 0.08, 2, 0.015),
+          new RoundedBoxGeometry(dw + 0.16, 0.2, postD + 0.08, 1, 0.015),
           wood,
         );
         header.position.set(0, dh + 0.06, 0);
         const transom = new THREE.Mesh(new THREE.BoxGeometry(dw - postT * 1.4, 0.34, 0.08), glassMat);
         transom.position.set(0, dh + 0.33, 0);
         const topCrown = new THREE.Mesh(
-          new RoundedBoxGeometry(dw + 0.22, 0.14, postD + 0.12, 2, 0.014),
+          new RoundedBoxGeometry(dw + 0.22, 0.14, postD + 0.12, 1, 0.014),
           wood,
         );
         topCrown.position.set(0, dh + 0.54, 0);
@@ -9105,9 +9224,9 @@ export class World3DEngine {
           const piv = new THREE.Group();
           const dir = -side;
           // Stile & rail frame with clear glazed upper lite
-          const botRail = new THREE.Mesh(new RoundedBoxGeometry(leafW, leafH * 0.42, 0.06, 2, 0.008), leafWood);
+          const botRail = new THREE.Mesh(new RoundedBoxGeometry(leafW, leafH * 0.42, 0.06, 1, 0.008), leafWood);
           botRail.position.set(dir * leafW / 2, leafH * 0.21, 0);
-          const topRail = new THREE.Mesh(new RoundedBoxGeometry(leafW, 0.18, 0.06, 2, 0.008), leafWood);
+          const topRail = new THREE.Mesh(new RoundedBoxGeometry(leafW, 0.18, 0.06, 1, 0.008), leafWood);
           topRail.position.set(dir * leafW / 2, leafH - 0.09, 0);
           const outerStile = new THREE.Mesh(new THREE.BoxGeometry(0.14, leafH, 0.06), leafWood);
           outerStile.position.set(dir * 0.07, leafH / 2, 0);
@@ -9145,7 +9264,7 @@ export class World3DEngine {
         const winH = 1.56;
         const knee = new THREE.Mesh(new THREE.BoxGeometry(ww, sillY, 0.26), kneeMat);
         knee.position.set(0, sillY / 2, 0);
-        const sill = new THREE.Mesh(new RoundedBoxGeometry(ww + 0.16, 0.08, 0.36, 2, 0.012), sillMat);
+        const sill = new THREE.Mesh(new RoundedBoxGeometry(ww + 0.16, 0.08, 0.36, 1, 0.012), sillMat);
         sill.position.set(0, sillY + 0.03, 0);
         const header = new THREE.Mesh(new THREE.BoxGeometry(ww + 0.08, 0.14, 0.28), frameMat);
         header.position.set(0, sillY + winH + 0.07, 0);
@@ -9422,7 +9541,7 @@ export class World3DEngine {
           }
           // Thick bullnose chiseled stone tread slab
           const tread = new THREE.Mesh(
-            new RoundedBoxGeometry(sw - 0.02, 0.068, treadD + 0.052, 2, 0.01),
+            new RoundedBoxGeometry(sw - 0.02, 0.068, treadD + 0.052, 1, 0.01),
             treadMat,
           );
           tread.position.set(0, topY - 0.032, zc - 0.016);
@@ -9444,7 +9563,7 @@ export class World3DEngine {
           const sx = side * (sw / 2 - 0.055);
           // Heavy carved stone / concrete side stringer cheek beam
           const stringer = new THREE.Mesh(
-            new RoundedBoxGeometry(isTall ? 0.13 : 0.11, isTall ? 0.34 : 0.25, slopeLen + 0.12, 2, 0.012),
+            new RoundedBoxGeometry(isTall ? 0.13 : 0.11, isTall ? 0.34 : 0.25, slopeLen + 0.12, 1, 0.012),
             stringerMat,
           );
           stringer.position.set(sx, totalH / 2 - 0.04, 0);
@@ -9481,7 +9600,7 @@ export class World3DEngine {
           }
 
           const handrail = new THREE.Mesh(
-            new RoundedBoxGeometry(0.068, 0.048, slopeLen + 0.18, 2, 0.016),
+            new RoundedBoxGeometry(0.068, 0.048, slopeLen + 0.18, 1, 0.016),
             ironMat,
           );
           handrail.position.set(sx, totalH / 2 + railH, 0);
@@ -9705,7 +9824,7 @@ export class World3DEngine {
           group.add(wall);
 
           const cap = new THREE.Mesh(
-            new RoundedBoxGeometry(pw + 0.055, 0.07, pd + 0.055, 2, 0.012),
+            new RoundedBoxGeometry(pw + 0.055, 0.07, pd + 0.055, 1, 0.012),
             copingMat,
           );
           cap.position.set(px, pH + 0.032, pz);
@@ -9726,7 +9845,7 @@ export class World3DEngine {
           pier.castShadow = !ghost;
           pier.receiveShadow = !ghost;
           const cap = new THREE.Mesh(
-            new RoundedBoxGeometry(pierW + 0.065, 0.075, pierW + 0.065, 2, 0.014),
+            new RoundedBoxGeometry(pierW + 0.065, 0.075, pierW + 0.065, 1, 0.014),
             copingMat,
           );
           cap.position.set(px, pierH + 0.035, pz);
@@ -9890,7 +10009,7 @@ export class World3DEngine {
         const iz = cd / 2 - 0.16;
         for (const sx of [-1, 1] as const) {
           for (const sz of [-1, 1] as const) {
-            const post = new THREE.Mesh(new RoundedBoxGeometry(0.11, colH, 0.11, 2, 0.012), steelMat);
+            const post = new THREE.Mesh(new RoundedBoxGeometry(0.11, colH, 0.11, 1, 0.012), steelMat);
             post.position.set(sx * ix, colH / 2, sz * iz);
             post.castShadow = !ghost;
             const foot = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.04, 0.24), steelMat);
@@ -10169,7 +10288,7 @@ export class World3DEngine {
 
         // 3. Thick overhanging chiseled bullnose stone or varnished hardwood stage top slab (flush at exact +dh!)
         const topSlab = new THREE.Mesh(
-          new RoundedBoxGeometry(dw + 0.03, capT, dd + 0.03, 3, 0.012),
+          new RoundedBoxGeometry(dw + 0.03, capT, dd + 0.03, 1, 0.012),
           topMat,
         );
         topSlab.position.set(0, dh - capT / 2, 0);
@@ -10261,14 +10380,14 @@ export class World3DEngine {
           const zc = -sd / 2 + (i + 0.5) * treadD;
           const bodyH = Math.max(0.02, topY - nosingH * 0.55);
           const slab = new THREE.Mesh(
-            new RoundedBoxGeometry(innerW, bodyH, treadD + 0.012, 2, 0.008),
+            new RoundedBoxGeometry(innerW, bodyH, treadD + 0.012, 1, 0.008),
             cheekMat,
           );
           slab.position.set(0, bodyH / 2, zc);
           slab.castShadow = !ghost;
           slab.receiveShadow = !ghost;
           const tread = new THREE.Mesh(
-            new RoundedBoxGeometry(innerW + 0.04, nosingH, treadD + 0.04, 2, 0.008),
+            new RoundedBoxGeometry(innerW + 0.04, nosingH, treadD + 0.04, 1, 0.008),
             stoneMat,
           );
           tread.position.set(0, topY - nosingH / 2, zc - 0.012);
@@ -10287,7 +10406,7 @@ export class World3DEngine {
         // Tapered stepped side stone cheeks flanking the yard stairs
         for (const side of [-1, 1] as const) {
           const cheek = new THREE.Mesh(
-            new RoundedBoxGeometry(cheekW, totalH + 0.05, sd + 0.05, 2, 0.012),
+            new RoundedBoxGeometry(cheekW, totalH + 0.05, sd + 0.05, 1, 0.012),
             cheekMat,
           );
           cheek.position.set(side * (sw / 2 - cheekW / 2), (totalH + 0.05) / 2, 0);
@@ -10328,7 +10447,7 @@ export class World3DEngine {
 
         // Flush walkable carved-stone landing deck sitting at exact top elevation `ph` (`baseElev + 1.0m` total)
         const deck = new THREE.Mesh(
-          new RoundedBoxGeometry(pw, 0.14, pd, 2, 0.014),
+          new RoundedBoxGeometry(pw, 0.14, pd, 1, 0.014),
           topMat,
         );
         deck.position.set(0, ph - 0.07, 0);
@@ -10417,7 +10536,7 @@ export class World3DEngine {
 
         // Grounded cement/stone plinth skirt (exact 0.22m match to brick school wall plinth)
         const base = new THREE.Mesh(
-          new RoundedBoxGeometry(cw + 0.055, plinthH, cd + 0.055, 2, 0.01),
+          new RoundedBoxGeometry(cw + 0.055, plinthH, cd + 0.055, 1, 0.01),
           plinthMat,
         );
         base.position.set(0, plinthH / 2, 0);
@@ -10448,7 +10567,7 @@ export class World3DEngine {
         neck.position.set(0, plinthH + shaftH + neckH / 2, 0);
 
         const capital = new THREE.Mesh(
-          new RoundedBoxGeometry(cw + 0.095, capH, cd + 0.095, 2, 0.014),
+          new RoundedBoxGeometry(cw + 0.095, capH, cd + 0.095, 1, 0.014),
           capMat,
         );
         capital.position.set(0, ch - capH / 2, 0);
@@ -10470,7 +10589,7 @@ export class World3DEngine {
         const steelMat = std(item.color ?? '#4E565F', 0.34, 0.75);
         const topWood = this.makeWoodMaterial(item.accent ?? '#B68A5C', ghost, 0.44);
 
-        const topRail = new THREE.Mesh(new RoundedBoxGeometry(rw + 0.06, 0.055, 0.09, 2, 0.014), topWood);
+        const topRail = new THREE.Mesh(new RoundedBoxGeometry(rw + 0.06, 0.055, 0.09, 1, 0.014), topWood);
         topRail.position.set(0, rh, 0);
         topRail.castShadow = !ghost;
         const subRail = new THREE.Mesh(new THREE.BoxGeometry(rw, 0.032, 0.045), steelMat);
@@ -10483,7 +10602,7 @@ export class World3DEngine {
         const postCount = Math.max(2, Math.round(rw / 1.45) + 1);
         for (let i = 0; i < postCount; i++) {
           const px = -rw / 2 + (i / (postCount - 1)) * rw;
-          const post = new THREE.Mesh(new RoundedBoxGeometry(0.06, rh, 0.06, 2, 0.008), steelMat);
+          const post = new THREE.Mesh(new RoundedBoxGeometry(0.06, rh, 0.06, 1, 0.008), steelMat);
           post.position.set(px, rh / 2, 0);
           post.castShadow = !ghost;
           const plate = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.025, 0.12), steelMat);
@@ -10772,9 +10891,7 @@ export class World3DEngine {
   private updatePathVisual(self: RenderPeer, path: Waypoint[], buildMode: boolean, timeSec: number) {
     if (buildMode || path.length === 0) {
       if (this.pathLine) {
-        this.overlayGroup.remove(this.pathLine);
-        this.pathLine.geometry.dispose();
-        this.pathLine = null;
+        this.pathLine.visible = false;
         this.lastPathHash = '';
       }
       this.pathGoalMesh.visible = false;
@@ -10783,26 +10900,32 @@ export class World3DEngine {
 
     const last = path[path.length - 1];
     const hash = `${path.length}:${Math.round(self.renderX * 0.5)},${Math.round(self.renderY * 0.5)}:${Math.round(path[0].x)},${Math.round(path[0].y)}:${Math.round(last.x)},${Math.round(last.y)}`;
-    if (hash !== this.lastPathHash || !this.pathLine) {
+    if (hash !== this.lastPathHash || !this.pathLine || !this.pathLinePosAttr) {
       this.lastPathHash = hash;
-      if (this.pathLine) {
-        this.overlayGroup.remove(this.pathLine);
-        this.pathLine.geometry.dispose();
+      const vertCount = Math.min(path.length + 1, this.pathLineMaxVerts);
+      if (!this.pathLine || !this.pathLinePosAttr) {
+        const buf = new Float32Array(this.pathLineMaxVerts * 3);
+        this.pathLinePosAttr = new THREE.BufferAttribute(buf, 3);
+        this.pathLinePosAttr.setUsage(THREE.DynamicDrawUsage);
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', this.pathLinePosAttr);
+        this.pathLine = new THREE.Line(geo, this.pathLineMat);
+        this.pathLine.frustumCulled = false;
+        this.overlayGroup.add(this.pathLine);
       }
-      const coords = new Float32Array((path.length + 1) * 3);
-      coords[0] = self.renderX * this.s;
-      coords[1] = 0.08;
-      coords[2] = self.renderY * this.s;
-      for (let i = 0; i < path.length; i++) {
+      const arr = this.pathLinePosAttr.array as Float32Array;
+      arr[0] = self.renderX * this.s;
+      arr[1] = 0.08;
+      arr[2] = self.renderY * this.s;
+      for (let i = 0; i < vertCount - 1; i++) {
         const wp = path[i];
-        coords[(i + 1) * 3] = wp.x * this.s;
-        coords[(i + 1) * 3 + 1] = 0.08;
-        coords[(i + 1) * 3 + 2] = wp.y * this.s;
+        arr[(i + 1) * 3] = wp.x * this.s;
+        arr[(i + 1) * 3 + 1] = 0.08;
+        arr[(i + 1) * 3 + 2] = wp.y * this.s;
       }
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(coords, 3));
-      this.pathLine = new THREE.Line(geo, this.pathLineMat);
-      this.overlayGroup.add(this.pathLine);
+      this.pathLinePosAttr.needsUpdate = true;
+      this.pathLine.geometry.setDrawRange(0, vertCount);
+      this.pathLine.visible = true;
     }
 
     const pulse = 1 + Math.sin(timeSec * 6) * 0.16;
@@ -13399,30 +13522,34 @@ export class World3DEngine {
       let pbr = this.pbrCache.get(key);
       if (!pbr) {
         pbr = buildBrickWallPBR(color, this.maxAniso);
+        if (pbr.bumpMap && !pbr.normalMap) {
+          pbr.normalMap = buildNormalMapFromBumpTexture(pbr.bumpMap, 2.8);
+        }
         this.pbrCache.set(key, pbr);
       }
       const map = pbr.map.clone();
       map.needsUpdate = true;
       map.repeat.set(qx, qy);
-      const bump = pbr.bumpMap?.clone();
-      if (bump) {
-        bump.needsUpdate = true;
-        bump.repeat.set(qx, qy);
+      const normal = pbr.normalMap?.clone();
+      if (normal) {
+        normal.needsUpdate = true;
+        normal.repeat.set(qx, qy);
       }
       const rough = pbr.roughnessMap?.clone();
       if (rough) {
         rough.needsUpdate = true;
         rough.repeat.set(qx, qy);
       }
-      scaled = { map, bumpMap: bump, roughnessMap: rough };
+      scaled = { map, normalMap: normal, roughnessMap: rough };
       if (this.scaledBrickPbrCache.size < 220) {
         this.scaledBrickPbrCache.set(scaledKey, scaled);
       }
     }
     return new THREE.MeshStandardMaterial({
       map: scaled.map,
-      bumpMap: scaled.bumpMap,
-      bumpScale: 0.042,
+      ...(scaled.normalMap
+        ? { normalMap: scaled.normalMap, normalScale: new THREE.Vector2(0.82, 0.82) }
+        : {}),
       roughnessMap: scaled.roughnessMap,
       roughness: 0.94,
       metalness: 0.02,
@@ -13444,30 +13571,34 @@ export class World3DEngine {
       let pbr = this.pbrCache.get(key);
       if (!pbr) {
         pbr = buildCementWallPBR(color, this.maxAniso);
+        if (pbr.bumpMap && !pbr.normalMap) {
+          pbr.normalMap = buildNormalMapFromBumpTexture(pbr.bumpMap, 2.1);
+        }
         this.pbrCache.set(key, pbr);
       }
       const map = pbr.map.clone();
       map.needsUpdate = true;
       map.repeat.set(qx, qy);
-      const bump = pbr.bumpMap?.clone();
-      if (bump) {
-        bump.needsUpdate = true;
-        bump.repeat.set(qx, qy);
+      const normal = pbr.normalMap?.clone();
+      if (normal) {
+        normal.needsUpdate = true;
+        normal.repeat.set(qx, qy);
       }
       const rough = pbr.roughnessMap?.clone();
       if (rough) {
         rough.needsUpdate = true;
         rough.repeat.set(qx, qy);
       }
-      scaled = { map, bumpMap: bump, roughnessMap: rough };
+      scaled = { map, normalMap: normal, roughnessMap: rough };
       if (this.scaledBrickPbrCache.size < 260) {
         this.scaledBrickPbrCache.set(scaledKey, scaled);
       }
     }
     return new THREE.MeshStandardMaterial({
       map: scaled.map,
-      bumpMap: scaled.bumpMap,
-      bumpScale: 0.032,
+      ...(scaled.normalMap
+        ? { normalMap: scaled.normalMap, normalScale: new THREE.Vector2(0.6, 0.6) }
+        : {}),
       roughnessMap: scaled.roughnessMap,
       roughness: 0.95,
       metalness: 0.01,
@@ -13992,12 +14123,282 @@ export class World3DEngine {
    * `(material, castShadow, receiveShadow)` tuple inside `root` into one BufferGeometry each.
    * Dramatically cuts WebGL draw calls (e.g. a 140-mesh bookcase -> ~7 meshes, a 30-mesh chair -> 3).
    */
-  private mergeStaticMeshesInRoot(root: THREE.Object3D, pruneTinyShadows: boolean) {
+  private getTextureImageId(tex: THREE.Texture | null | undefined): number {
+    if (!tex || !tex.image || typeof tex.image !== 'object') return 0;
+    const imgObj = tex.image as object;
+    let id = this.texImageIds.get(imgObj);
+    if (!id) {
+      id = this.nextTexImageId++;
+      this.texImageIds.set(imgObj, id);
+    }
+    return id;
+  }
+
+  private getUnitRepeatTexture(src: THREE.Texture): THREE.Texture {
+    if (
+      src.repeat.x === 1 &&
+      src.repeat.y === 1 &&
+      src.offset.x === 0 &&
+      src.offset.y === 0
+    ) {
+      src.userData = { ...(src.userData || {}), shared: true };
+      return src;
+    }
+    const imgId = this.getTextureImageId(src);
+    const key = `${imgId}:${src.colorSpace}:${src.wrapS}:${src.wrapT}:${src.anisotropy}`;
+    const cached = this.canonicalTexCache.get(key);
+    if (cached) return cached;
+    const clone = src.clone();
+    clone.repeat.set(1, 1);
+    clone.offset.set(0, 0);
+    clone.rotation = 0;
+    clone.center.set(0, 0);
+    clone.needsUpdate = true;
+    clone.userData = { shared: true };
+    this.canonicalTexCache.set(key, clone);
+    return clone;
+  }
+
+  /**
+   * Deduplicates opaque MeshStandardMaterials that share the same underlying canvas/image textures
+   * and PBR properties (differing only in texture repeat/offset), returning a shared unit-repeat
+   * canonical material plus the UV transform to bake straight into merged vertex UVs.
+   * Zero visual quality loss — mathematically identical to Three.js UV matrix transform!
+   */
+  private resolveCanonicalMergeMaterial(mat: THREE.Material): {
+    material: THREE.Material;
+    uvRepX: number;
+    uvRepY: number;
+    uvOffX: number;
+    uvOffY: number;
+  } {
+    if (
+      !(mat instanceof THREE.MeshStandardMaterial) ||
+      mat.transparent ||
+      mat.alphaMap ||
+      mat.aoMap ||
+      mat.metalnessMap ||
+      mat.emissiveMap ||
+      mat.displacementMap ||
+      mat.lightMap ||
+      mat.vertexColors
+    ) {
+      return { material: mat, uvRepX: 1, uvRepY: 1, uvOffX: 0, uvOffY: 0 };
+    }
+
+    const activeTex: THREE.Texture[] = [];
+    if (mat.map) activeTex.push(mat.map);
+    if (mat.normalMap) activeTex.push(mat.normalMap);
+    if (mat.bumpMap) activeTex.push(mat.bumpMap);
+    if (mat.roughnessMap) activeTex.push(mat.roughnessMap);
+
+    let uvRepX = 1;
+    let uvRepY = 1;
+    let uvOffX = 0;
+    let uvOffY = 0;
+
+    if (activeTex.length > 0) {
+      const first = activeTex[0];
+      uvRepX = first.repeat.x;
+      uvRepY = first.repeat.y;
+      uvOffX = first.offset.x;
+      uvOffY = first.offset.y;
+      for (let i = 0; i < activeTex.length; i++) {
+        const t = activeTex[i];
+        if (
+          t.wrapS !== THREE.RepeatWrapping ||
+          t.wrapT !== THREE.RepeatWrapping ||
+          t.rotation !== 0 ||
+          t.center.x !== 0 ||
+          t.center.y !== 0 ||
+          !t.flipY ||
+          Math.abs(t.repeat.x - uvRepX) > 1e-4 ||
+          Math.abs(t.repeat.y - uvRepY) > 1e-4 ||
+          Math.abs(t.offset.x - uvOffX) > 1e-4 ||
+          Math.abs(t.offset.y - uvOffY) > 1e-4
+        ) {
+          return { material: mat, uvRepX: 1, uvRepY: 1, uvOffX: 0, uvOffY: 0 };
+        }
+      }
+    }
+
+    const mapId = this.getTextureImageId(mat.map);
+    const normId = this.getTextureImageId(mat.normalMap);
+    const bumpId = this.getTextureImageId(mat.bumpMap);
+    const roughId = this.getTextureImageId(mat.roughnessMap);
+    const key = [
+      'canon',
+      mat.color.getHexString(),
+      mat.emissive.getHexString(),
+      mat.emissiveIntensity.toFixed(3),
+      mat.roughness.toFixed(3),
+      mat.metalness.toFixed(3),
+      mat.envMapIntensity.toFixed(3),
+      mat.side,
+      mat.alphaTest.toFixed(3),
+      mat.bumpScale.toFixed(4),
+      mat.normalScale.x.toFixed(3),
+      mat.normalScale.y.toFixed(3),
+      mat.polygonOffset ? `${mat.polygonOffsetFactor}:${mat.polygonOffsetUnits}` : '0',
+      mat.flatShading ? '1' : '0',
+      mapId,
+      normId,
+      bumpId,
+      roughId,
+    ].join('|');
+
+    let canon = this.sharedMaterialPool.get(key) as THREE.MeshStandardMaterial | undefined;
+    if (!canon) {
+      canon = new THREE.MeshStandardMaterial({
+        color: mat.color.clone(),
+        emissive: mat.emissive.clone(),
+        emissiveIntensity: mat.emissiveIntensity,
+        roughness: mat.roughness,
+        metalness: mat.metalness,
+        envMapIntensity: mat.envMapIntensity,
+        side: mat.side,
+        alphaTest: mat.alphaTest,
+        polygonOffset: mat.polygonOffset,
+        polygonOffsetFactor: mat.polygonOffsetFactor,
+        polygonOffsetUnits: mat.polygonOffsetUnits,
+        flatShading: mat.flatShading,
+        ...(mat.map ? { map: this.getUnitRepeatTexture(mat.map) } : {}),
+        ...(mat.normalMap
+          ? {
+              normalMap: this.getUnitRepeatTexture(mat.normalMap),
+              normalScale: mat.normalScale.clone(),
+            }
+          : {}),
+        ...(mat.bumpMap
+          ? { bumpMap: this.getUnitRepeatTexture(mat.bumpMap), bumpScale: mat.bumpScale }
+          : {}),
+        ...(mat.roughnessMap ? { roughnessMap: this.getUnitRepeatTexture(mat.roughnessMap) } : {}),
+      });
+      this.sharedMaterialPool.set(key, canon);
+      this.sharedMaterialSet.add(canon);
+    }
+    return { material: canon, uvRepX, uvRepY, uvOffX, uvOffY };
+  }
+
+  private hasStripBottomFlag(obj: THREE.Object3D, stopAt: THREE.Object3D): boolean {
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+      if (cur.userData?.stripBottomFace) return true;
+      if (cur === stopAt) break;
+      cur = cur.parent;
+    }
+    return false;
+  }
+
+  private stripHiddenBottomTriangles(g: THREE.BufferGeometry, meshMinY: number): THREE.BufferGeometry {
+    const pos = g.attributes.position as THREE.BufferAttribute;
+    const norm = g.attributes.normal as THREE.BufferAttribute | undefined;
+    const uv = g.attributes.uv as THREE.BufferAttribute | undefined;
+    if (!pos || !norm) return g;
+    const triCount = Math.floor(pos.count / 3);
+    if (triCount === 0) return g;
+    let keepTris = 0;
+    const keepMask = new Uint8Array(triCount);
+    const yTol = 0.025;
+    for (let t = 0; t < triCount; t++) {
+      const i0 = t * 3;
+      const i1 = i0 + 1;
+      const i2 = i0 + 2;
+      const ny = (norm.getY(i0) + norm.getY(i1) + norm.getY(i2)) * (1 / 3);
+      const y0 = pos.getY(i0);
+      const y1 = pos.getY(i1);
+      const y2 = pos.getY(i2);
+      const isGroundBottom =
+        ny < -0.96 &&
+        Math.abs(y0 - meshMinY) < yTol &&
+        Math.abs(y1 - meshMinY) < yTol &&
+        Math.abs(y2 - meshMinY) < yTol;
+      if (!isGroundBottom) {
+        keepMask[t] = 1;
+        keepTris++;
+      }
+    }
+    if (keepTris === triCount || keepTris === 0) return g;
+    const outPos = new Float32Array(keepTris * 9);
+    const outNorm = new Float32Array(keepTris * 9);
+    const outUv = uv ? new Float32Array(keepTris * 6) : null;
+    let wi = 0;
+    for (let t = 0; t < triCount; t++) {
+      if (!keepMask[t]) continue;
+      const srcBase = t * 3;
+      for (let k = 0; k < 3; k++) {
+        const si = srcBase + k;
+        const di = wi * 3;
+        outPos[di] = pos.getX(si);
+        outPos[di + 1] = pos.getY(si);
+        outPos[di + 2] = pos.getZ(si);
+        outNorm[di] = norm.getX(si);
+        outNorm[di + 1] = norm.getY(si);
+        outNorm[di + 2] = norm.getZ(si);
+        if (outUv && uv) {
+          const ui = wi * 2;
+          outUv[ui] = uv.getX(si);
+          outUv[ui + 1] = uv.getY(si);
+        }
+        wi++;
+      }
+    }
+    const next = new THREE.BufferGeometry();
+    next.setAttribute('position', new THREE.BufferAttribute(outPos, 3));
+    next.setAttribute('normal', new THREE.BufferAttribute(outNorm, 3));
+    if (outUv) next.setAttribute('uv', new THREE.BufferAttribute(outUv, 2));
+    g.dispose();
+    return next;
+  }
+
+  private sliceNonIndexedGroup(
+    nonIdx: THREE.BufferGeometry,
+    start: number,
+    count: number,
+  ): THREE.BufferGeometry {
+    const pos = nonIdx.attributes.position as THREE.BufferAttribute;
+    const safeStart = Math.max(0, start);
+    const safeEnd = Math.min(pos.count, safeStart + count);
+    const vCount = Math.max(0, safeEnd - safeStart);
+    const out = new THREE.BufferGeometry();
+    const copyAttr = (name: 'position' | 'normal' | 'uv', itemSize: number) => {
+      const a = nonIdx.attributes[name] as THREE.BufferAttribute | undefined;
+      if (!a) return;
+      const arr = new Float32Array(vCount * itemSize);
+      const srcArr = a.array as ArrayLike<number>;
+      const base = safeStart * itemSize;
+      for (let i = 0; i < arr.length; i++) arr[i] = srcArr[base + i];
+      out.setAttribute(name, new THREE.BufferAttribute(arr, itemSize));
+    };
+    copyAttr('position', 3);
+    copyAttr('normal', 3);
+    copyAttr('uv', 2);
+    return out;
+  }
+
+  private mergeStaticMeshesInRoot(
+    root: THREE.Object3D,
+    pruneTinyShadows: boolean,
+    dedupeRepeatMaterials = false,
+  ) {
     root.updateMatrixWorld(true);
     const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
     const relMat = new THREE.Matrix4();
     const tmpBox = new THREE.Box3();
     const tmpSize = new THREE.Vector3();
+
+    interface MergeItem {
+      mesh: THREE.Mesh;
+      relMatrix: THREE.Matrix4;
+      groupStart: number; // -1 means full geometry
+      groupCount: number;
+      uvRepX: number;
+      uvRepY: number;
+      uvOffX: number;
+      uvOffY: number;
+      stripBottom: boolean;
+      meshMinY: number;
+    }
 
     const buckets = new Map<
       string,
@@ -14005,19 +14406,57 @@ export class World3DEngine {
         material: THREE.Material;
         castShadow: boolean;
         receiveShadow: boolean;
-        meshes: THREE.Mesh[];
-        relMatrices: THREE.Matrix4[];
+        renderOrder: number;
+        items: MergeItem[];
       }
     >();
 
     const roofSet = this.roofMaterials.length > 0 ? new Set<THREE.Material>(this.roofMaterials) : null;
+    const multiMatMeshes = new Set<THREE.Mesh>();
+
+    const pushBucket = (
+      rawMat: THREE.Material,
+      obj: THREE.Mesh,
+      clonedMat4: THREE.Matrix4,
+      groupStart: number,
+      groupCount: number,
+      stripBottom: boolean,
+      meshMinY: number,
+    ) => {
+      const resolved = dedupeRepeatMaterials
+        ? this.resolveCanonicalMergeMaterial(rawMat)
+        : { material: rawMat, uvRepX: 1, uvRepY: 1, uvOffX: 0, uvOffY: 0 };
+      const key = `${resolved.material.id}:${obj.castShadow ? 1 : 0}:${obj.receiveShadow ? 1 : 0}:${obj.renderOrder}`;
+      let b = buckets.get(key);
+      if (!b) {
+        b = {
+          material: resolved.material,
+          castShadow: obj.castShadow,
+          receiveShadow: obj.receiveShadow,
+          renderOrder: obj.renderOrder,
+          items: [],
+        };
+        buckets.set(key, b);
+      }
+      b.items.push({
+        mesh: obj,
+        relMatrix: clonedMat4,
+        groupStart,
+        groupCount,
+        uvRepX: resolved.uvRepX,
+        uvRepY: resolved.uvRepY,
+        uvOffX: resolved.uvOffX,
+        uvOffY: resolved.uvOffY,
+        stripBottom: stripBottom && resolved.material.side !== THREE.DoubleSide,
+        meshMinY,
+      });
+    };
 
     root.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh) || !obj.visible) return;
       if (obj instanceof THREE.InstancedMesh) return;
       const mat = obj.material;
-      if (!mat || Array.isArray(mat)) return;
-      if (roofSet && roofSet.has(mat)) return;
+      if (!mat) return;
       const geom = obj.geometry;
       if (!geom || !geom.attributes.position) return;
       if ((geom.attributes.position as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute) {
@@ -14028,10 +14467,12 @@ export class World3DEngine {
       // Skip mirrored (negative-determinant) transforms to keep triangle winding intact
       if (relMat.determinant() <= 1e-8) return;
 
-      if (pruneTinyShadows && obj.castShadow) {
-        if (!geom.boundingBox) geom.computeBoundingBox();
-        if (geom.boundingBox) {
-          tmpBox.copy(geom.boundingBox).applyMatrix4(relMat);
+      if (!geom.boundingBox) geom.computeBoundingBox();
+      let meshMinY = 0;
+      if (geom.boundingBox) {
+        tmpBox.copy(geom.boundingBox).applyMatrix4(relMat);
+        meshMinY = tmpBox.min.y;
+        if (pruneTinyShadows && obj.castShadow) {
           tmpBox.getSize(tmpSize);
           if (Math.max(tmpSize.x, tmpSize.y, tmpSize.z) < 0.28) {
             obj.castShadow = false;
@@ -14039,42 +14480,107 @@ export class World3DEngine {
         }
       }
 
-      const key = `${mat.id}:${obj.castShadow ? 1 : 0}:${obj.receiveShadow ? 1 : 0}`;
-      let b = buckets.get(key);
-      if (!b) {
-        b = {
-          material: mat,
-          castShadow: obj.castShadow,
-          receiveShadow: obj.receiveShadow,
-          meshes: [],
-          relMatrices: [],
-        };
-        buckets.set(key, b);
+      const stripBottom = dedupeRepeatMaterials && this.hasStripBottomFlag(obj, root);
+
+      if (Array.isArray(mat)) {
+        if (!dedupeRepeatMaterials || geom.groups.length === 0) return;
+        for (let mi = 0; mi < mat.length; mi++) {
+          if (!mat[mi] || (roofSet && roofSet.has(mat[mi]))) return;
+        }
+        const clonedM = relMat.clone();
+        multiMatMeshes.add(obj);
+        for (let gi = 0; gi < geom.groups.length; gi++) {
+          const grp = geom.groups[gi];
+          const mIdx = grp.materialIndex ?? 0;
+          if (mIdx < 0 || mIdx >= mat.length || grp.count <= 0) continue;
+          pushBucket(mat[mIdx], obj, clonedM, grp.start, grp.count, stripBottom, meshMinY);
+        }
+        return;
       }
-      b.meshes.push(obj);
-      b.relMatrices.push(relMat.clone());
+
+      if (roofSet && roofSet.has(mat)) return;
+      pushBucket(mat, obj, relMat.clone(), -1, -1, stripBottom, meshMinY);
     });
 
+    // Only decompose a multi-material mesh if at least one of its sub-groups merges with another face
+    const activeMultiMeshes = new Set<THREE.Mesh>();
     for (const b of buckets.values()) {
-      if (b.meshes.length < 2) continue;
+      if (b.items.length < 2) continue;
+      for (let i = 0; i < b.items.length; i++) {
+        if (multiMatMeshes.has(b.items[i].mesh)) {
+          activeMultiMeshes.add(b.items[i].mesh);
+        }
+      }
+    }
+
+    const nonIdxCache = new Map<THREE.Mesh, THREE.BufferGeometry>();
+    const getNonIdx = (mesh: THREE.Mesh): THREE.BufferGeometry => {
+      let cached = nonIdxCache.get(mesh);
+      if (!cached) {
+        cached = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+        if (!cached.attributes.normal) cached.computeVertexNormals();
+        nonIdxCache.set(mesh, cached);
+      }
+      return cached;
+    };
+
+    const consumedMeshes = new Set<THREE.Mesh>();
+
+    for (const b of buckets.values()) {
+      const eligible = b.items.filter(
+        (it) => !multiMatMeshes.has(it.mesh) || activeMultiMeshes.has(it.mesh),
+      );
+      const hasActiveMulti = eligible.some((it) => activeMultiMeshes.has(it.mesh));
+      if (eligible.length < 2 && !hasActiveMulti) continue;
+
       const prepared: THREE.BufferGeometry[] = [];
       let anyHasUv = false;
-      for (let i = 0; i < b.meshes.length; i++) {
-        if (b.meshes[i].geometry.attributes.uv) {
+      for (let i = 0; i < eligible.length; i++) {
+        if (eligible[i].mesh.geometry.attributes.uv) {
           anyHasUv = true;
           break;
         }
       }
-      for (let i = 0; i < b.meshes.length; i++) {
-        const src = b.meshes[i].geometry;
-        const g = src.index ? src.toNonIndexed() : src.clone();
-        g.applyMatrix4(b.relMatrices[i]);
+
+      for (let i = 0; i < eligible.length; i++) {
+        const it = eligible[i];
+        let g: THREE.BufferGeometry;
+        if (it.groupStart >= 0) {
+          g = this.sliceNonIndexedGroup(getNonIdx(it.mesh), it.groupStart, it.groupCount);
+        } else {
+          const src = it.mesh.geometry;
+          g = src.index ? src.toNonIndexed() : src.clone();
+        }
+        if (g.attributes.position.count === 0) {
+          g.dispose();
+          continue;
+        }
+        g.applyMatrix4(it.relMatrix);
         if (!g.attributes.normal) g.computeVertexNormals();
+        if (it.stripBottom) {
+          g = this.stripHiddenBottomTriangles(g, it.meshMinY);
+        }
         const vCount = g.attributes.position.count;
         if (anyHasUv && !g.attributes.uv) {
           g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(vCount * 2), 2));
         }
-        // Keep only consistent core attributes so mergeGeometries never fails on mismatched extras
+        if (
+          g.attributes.uv &&
+          (Math.abs(it.uvRepX - 1) > 1e-4 ||
+            Math.abs(it.uvRepY - 1) > 1e-4 ||
+            Math.abs(it.uvOffX) > 1e-4 ||
+            Math.abs(it.uvOffY) > 1e-4)
+        ) {
+          const uv = g.attributes.uv as THREE.BufferAttribute;
+          for (let vi = 0; vi < uv.count; vi++) {
+            uv.setXY(
+              vi,
+              uv.getX(vi) * it.uvRepX + it.uvOffX,
+              uv.getY(vi) * it.uvRepY + it.uvOffY,
+            );
+          }
+          uv.needsUpdate = true;
+        }
         for (const attrName of Object.keys(g.attributes)) {
           if (attrName !== 'position' && attrName !== 'normal' && attrName !== 'uv') {
             g.deleteAttribute(attrName);
@@ -14083,18 +14589,87 @@ export class World3DEngine {
         g.clearGroups();
         prepared.push(g);
       }
-      const merged = mergeGeometries(prepared, false);
-      for (const pg of prepared) pg.dispose();
+
+      if (prepared.length === 0) continue;
+      const merged = prepared.length === 1 ? prepared[0] : mergeGeometries(prepared, false);
+      if (prepared.length > 1) {
+        for (const pg of prepared) pg.dispose();
+      }
       if (!merged) continue;
 
-      for (const m of b.meshes) {
-        m.parent?.remove(m);
-        m.geometry.dispose();
+      for (let i = 0; i < eligible.length; i++) {
+        consumedMeshes.add(eligible[i].mesh);
       }
       const out = new THREE.Mesh(merged, b.material);
       out.castShadow = b.castShadow;
       out.receiveShadow = b.receiveShadow;
+      out.renderOrder = b.renderOrder;
       root.add(out);
+    }
+
+    for (const g of nonIdxCache.values()) g.dispose();
+    nonIdxCache.clear();
+
+    for (const m of consumedMeshes) {
+      m.parent?.remove(m);
+      m.geometry.dispose();
+    }
+  }
+
+  /**
+   * Losslessly merges opaque static architecture (walls, corner posts & non-base floor slabs)
+   * into 24m × 24m spatial chunks with baked UV repeats, canonical shared PBR materials,
+   * hidden -Y bottom wall face removal, and Early-Z renderOrder (-2 walls / -1 floors).
+   * Unlike furniture `staticChunks`, architecture chunks are NEVER distance-culled so buildings
+   * never pop out on the horizon — they stay frustum-culled with ~70–85% fewer draw calls!
+   */
+  private bakeArchitectureLayerBatch(layerGroup: THREE.Group) {
+    const targets: THREE.Object3D[] = [];
+    for (let i = 0; i < layerGroup.children.length; i++) {
+      const ch = layerGroup.children[i];
+      if (ch.userData?.archBatch) targets.push(ch);
+    }
+    if (targets.length < 2) return;
+
+    const CHUNK_M = 24;
+    const chunks = new Map<string, THREE.Object3D[]>();
+    const tmpBox = new THREE.Box3();
+    const tmpCenter = new THREE.Vector3();
+
+    layerGroup.updateMatrixWorld(true);
+    for (const t of targets) {
+      tmpBox.setFromObject(t);
+      if (tmpBox.isEmpty()) {
+        tmpCenter.copy(t.position);
+      } else {
+        tmpBox.getCenter(tmpCenter);
+      }
+      const cx = Math.floor(tmpCenter.x / CHUNK_M);
+      const cz = Math.floor(tmpCenter.z / CHUNK_M);
+      const key = `${cx}:${cz}`;
+      let list = chunks.get(key);
+      if (!list) {
+        list = [];
+        chunks.set(key, list);
+      }
+      list.push(t);
+    }
+
+    for (const [key, items] of chunks.entries()) {
+      const container = new THREE.Group();
+      container.name = `static_arch_chunk_${key}`;
+      for (const t of items) {
+        layerGroup.remove(t);
+        container.add(t);
+      }
+      layerGroup.add(container);
+      this.mergeStaticMeshesInRoot(container, false, true);
+      for (let i = container.children.length - 1; i >= 0; i--) {
+        const ch = container.children[i];
+        if (ch instanceof THREE.Group && ch.children.length === 0) {
+          container.remove(ch);
+        }
+      }
     }
   }
 
@@ -14137,7 +14712,7 @@ export class World3DEngine {
       }
       layerGroup.add(batchContainer);
       if (items.length >= 2) {
-        this.mergeStaticMeshesInRoot(batchContainer, false);
+        this.mergeStaticMeshesInRoot(batchContainer, false, true);
       }
 
       // Prune now-empty item wrapper groups to minimize scene-graph traversal cost
@@ -14725,7 +15300,7 @@ export class World3DEngine {
 
     // Warm satin oak acoustic beams spanning North→South for architectural depth
     for (const bxPx of [680, 880, 1080, 1274]) {
-      const beam = new THREE.Mesh(new RoundedBoxGeometry(0.15, 0.095, rd, 2, 0.012), beamMat);
+      const beam = new THREE.Mesh(new RoundedBoxGeometry(0.15, 0.095, rd, 1, 0.012), beamMat);
       beam.position.set(bxPx * this.s, ceilY - 0.045, rcz);
       this.fpCeilingGroup.add(beam);
     }
@@ -14798,13 +15373,19 @@ export class World3DEngine {
   }
 
   private isCachedTexture(tex: THREE.Texture): boolean {
+    if (tex.userData?.shared) return true;
     for (const v of this.textureCache.values()) if (v === tex) return true;
     for (const v of this.labelTexCache.values()) if (v === tex) return true;
+    for (const v of this.canonicalTexCache.values()) if (v === tex) return true;
     for (const s of this.pbrCache.values()) {
-      if (s.map === tex || s.bumpMap === tex || s.roughnessMap === tex) return true;
+      if (s.map === tex || s.bumpMap === tex || s.normalMap === tex || s.roughnessMap === tex) {
+        return true;
+      }
     }
     for (const s of this.scaledBrickPbrCache.values()) {
-      if (s.map === tex || s.bumpMap === tex || s.roughnessMap === tex) return true;
+      if (s.map === tex || s.bumpMap === tex || s.normalMap === tex || s.roughnessMap === tex) {
+        return true;
+      }
     }
     return false;
   }
@@ -14837,15 +15418,19 @@ export class World3DEngine {
     for (const s of this.pbrCache.values()) {
       s.map.dispose();
       s.bumpMap?.dispose();
+      s.normalMap?.dispose();
       s.roughnessMap?.dispose();
     }
     this.pbrCache.clear();
     for (const s of this.scaledBrickPbrCache.values()) {
       s.map.dispose();
       s.bumpMap?.dispose();
+      s.normalMap?.dispose();
       s.roughnessMap?.dispose();
     }
     this.scaledBrickPbrCache.clear();
+    for (const ct of this.canonicalTexCache.values()) ct.dispose();
+    this.canonicalTexCache.clear();
     for (const t of this.labelTexCache.values()) t.dispose();
     this.labelTexCache.clear();
     for (const m of this.sharedMaterialPool.values()) m.dispose();
@@ -14853,12 +15438,20 @@ export class World3DEngine {
     for (const lm of this.ecoLambertCache.values()) lm.dispose();
     this.ecoLambertCache.clear();
     this.sharedMaterialSet.clear();
+    if (this.pathLine) {
+      this.pathLine.geometry.dispose();
+      this.pathLine = null;
+      this.pathLinePosAttr = null;
+    }
     this.pathLineMat.dispose();
     this.skidMesh.geometry.dispose();
     (this.skidMesh.material as THREE.Material).dispose();
     this.smokeMesh.geometry.dispose();
     (this.smokeMesh.material as THREE.Material).dispose();
     this.envRT?.dispose();
+    this.skyBaker?.dispose();
+    this.skyBaker = null;
+    this.timewarpFg.dispose();
     this.skyDomeMesh.geometry.dispose();
     (this.skyDomeMesh.material as THREE.Material).dispose();
     this.renderer.dispose();

@@ -379,6 +379,30 @@ const GraphicsPopoverCard: React.FC<{
 
         <button
           type="button"
+          onClick={() => onChange({ frameGeneration: !graphics.frameGeneration })}
+          className="flex items-center justify-between rounded-xl px-1.5 py-1 hover:bg-white/8 transition cursor-pointer"
+        >
+          <span className="flex items-center gap-1.5 text-[11px] font-medium text-white/90">
+            <span>{fa ? 'فریم جنریشن ۲×' : 'Frame Gen 2×'}</span>
+            <span className="rounded bg-white/12 px-1 py-0.5 text-[9px] font-semibold text-amber-200">
+              {fa ? 'آزمایشی' : 'BETA'}
+            </span>
+          </span>
+          <span
+            className={`relative h-5 w-9 rounded-full transition-colors ${
+              graphics.frameGeneration ? 'bg-[#d97757]' : 'bg-white/20'
+            }`}
+          >
+            <span
+              className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                graphics.frameGeneration ? 'translate-x-4' : 'translate-x-0'
+              }`}
+            />
+          </span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => onChange({ shadowsEnabled: !graphics.shadowsEnabled })}
           className="flex items-center justify-between rounded-xl px-1.5 py-1 hover:bg-white/8 transition cursor-pointer"
         >

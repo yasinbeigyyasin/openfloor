@@ -238,6 +238,7 @@ const DEFAULT_SETTINGS: SpaceSettings = {
   adaptiveDpr: true,
   fpsCap: 0,
   indoorLightingMode: 'dim',
+  frameGeneration: false,
 };
 
 export const SpaceView: React.FC<SpaceViewProps> = ({
@@ -372,7 +373,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         patch.showFps !== undefined ||
         patch.adaptiveDpr !== undefined ||
         patch.fpsCap !== undefined ||
-        patch.indoorLightingMode !== undefined
+        patch.indoorLightingMode !== undefined ||
+        patch.frameGeneration !== undefined
       ) {
         saveGraphicsOptions({
           graphicsQuality: next.graphicsQuality,
@@ -382,6 +384,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           adaptiveDpr: next.adaptiveDpr,
           fpsCap: next.fpsCap,
           indoorLightingMode: next.indoorLightingMode,
+          frameGeneration: next.frameGeneration,
         });
       }
       return next;
@@ -3571,6 +3574,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 resolutionScale: curSettings.resolutionScale,
                 adaptiveDpr: curSettings.adaptiveDpr,
                 indoorLightingMode: curSettings.indoorLightingMode,
+                frameGeneration: curSettings.frameGeneration,
               });
               world3dRef.current.resize(vw, vh);
               world3dRef.current.render({
@@ -8494,6 +8498,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             adaptiveDpr: settings.adaptiveDpr,
             fpsCap: settings.fpsCap,
             indoorLightingMode: settings.indoorLightingMode,
+            frameGeneration: settings.frameGeneration,
           }}
           fps={liveFps}
           onChangeGraphics={(patch) => updateSettings(patch)}

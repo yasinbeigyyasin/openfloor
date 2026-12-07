@@ -23,6 +23,7 @@ export interface GraphicsOptions {
   adaptiveDpr: boolean;
   fpsCap: FpsCapOption;
   indoorLightingMode: IndoorLightingMode;
+  frameGeneration: boolean;
 }
 
 const GRAPHICS_STORAGE_KEY = 'openfloor:graphics_v1';
@@ -48,6 +49,7 @@ export function loadSavedGraphics(): GraphicsOptions {
     adaptiveDpr: true,
     fpsCap: auto.recommendedFpsCap,
     indoorLightingMode: 'dim',
+    frameGeneration: false,
   };
   if (typeof window === 'undefined') return fallback;
   try {
@@ -78,6 +80,7 @@ export function loadSavedGraphics(): GraphicsOptions {
       adaptiveDpr: typeof p.adaptiveDpr === 'boolean' ? p.adaptiveDpr : true,
       fpsCap,
       indoorLightingMode,
+      frameGeneration: Boolean(p.frameGeneration),
     };
   } catch {
     return fallback;
@@ -403,6 +406,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 }
                 checked={settings.adaptiveDpr}
                 onChange={(v) => onChange({ adaptiveDpr: v })}
+              />
+              <ToggleRow
+                label={
+                  locale === 'fa'
+                    ? 'فریم جنریشن ۲× (Timewarp آزمایشی — بدون تأخیر)'
+                    : 'Frame Generation 2× (Beta Timewarp)'
+                }
+                checked={settings.frameGeneration}
+                onChange={(v) => onChange({ frameGeneration: v })}
               />
               <ToggleRow
                 label={locale === 'fa' ? 'سایه‌های زنده خورشید' : 'Live sun shadows'}

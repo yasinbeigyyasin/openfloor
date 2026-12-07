@@ -5280,4 +5280,150 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     const restored = stepAdaptiveDpr(st, 1 / 30, 1.25, 0.62, false);
     expect(restored).toBe(1.25);
   });
+
+  it('59. spatial hash grid matches brute-force collision/LOS/floors & auto-invalidates on door/car mutations', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const {
+      getMapSpatialHash,
+      queryWallsAABB,
+      queryFurnitureAABB,
+      queryDoorsAABB,
+      queryFloorsAtPoint,
+      invalidateSpatialHash,
+    } = await import('../spatialHash');
+
+    const raw = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'public/online-map.openfloor.json'), 'utf8'),
+    );
+    const p = raw.patch ?? raw;
+    const school = cloneMap(getMap('blank'));
+    school.walls = structuredClone(p.walls);
+    school.floors = structuredClone(p.floors);
+    school.furniture = structuredClone(p.furniture);
+    school.seats = structuredClone(p.seats);
+    school.zones = structuredClone(p.zones ?? []);
+
+    const h1 = getMapSpatialHash(school);
+    expect(getMapSpatialHash(school)).toBe(h1); // WeakMap cached hit with zero rebuild
+
+    // Every wall in query region is strictly included vs brute-force filter
+    const minX = 7650;
+    const minY = 7900;
+    const maxX = 8550;
+    const maxY = 8900;
+    const hashedWalls = queryWallsAABB(h1, 0, minX, minY, maxX, maxY);
+    const hashedIds = new Set(hashedWalls.map((w) => w.id));
+    for (const w of school.walls) {
+      if ((w.level ?? 0) !== 0) continue;
+      const wMinX = Math.min(w.x1, w.x2) - w.thickness * 0.5;
+      const wMaxX = Math.max(w.x1, w.x2) + w.thickness * 0.5;
+      const wMinY = Math.min(w.y1, w.y2) - w.thickness * 0.5;
+      const wMaxY = Math.max(w.y1, w.y2) + w.thickness * 0.5;
+      if (wMaxX >= minX && wMinX <= maxX && wMaxY >= minY && wMinY <= maxY) {
+        expect(hashedIds.has(w.id)).toBe(true);
+      }
+    }
+    expect(hashedWalls.length).toBeLessThan(school.walls.length);
+
+    // Sample points across indoor classrooms, hallways, walls & courtyard must resolve cleanly & consistently
+    const probePts = [
+      [8192, 8192],
+      [7800, 8200],
+      [8580, 8720],
+      [7600, 8000],
+      [8736, 9100],
+      [9200, 8500],
+      [6600, 8400],
+    ] as const;
+    for (const [px, py] of probePts) {
+      const r = resolveCollisions(school, px, py, 20, 0);
+      expect(Number.isFinite(r.x) && Number.isFinite(r.y)).toBe(true);
+      // Querying furniture around resolved point works without throwing
+      const furnNear = queryFurnitureAABB(h1, 0, r.x - 40, r.y - 40, r.x + 40, r.y + 40);
+      expect(Array.isArray(furnNear)).toBe(true);
+      const floorsHere = queryFloorsAtPoint(h1, px, py);
+      const bruteFloors = school.floors.filter(
+        (fl) => px >= fl.x && px <= fl.x + fl.w && py >= fl.y && py <= fl.y + fl.h,
+      );
+      expect(floorsHere.length).toBeGreaterThanOrEqual(bruteFloors.length);
+    }
+
+    const { isDoorClosed, hasWallOrClosedDoorBetween } = await import('../geometry');
+    // Mutating a closed door to open must auto-invalidate signature & unblock LOS across that door!
+    const door = school.furniture.find((f) => (f.level ?? 0) === 0 && isDoorClosed(f));
+    expect(door).toBeDefined();
+    if (door) {
+      const dCx = door.x + door.w * 0.5;
+      const dCy = door.y + door.h * 0.5;
+      const dRot = door.rotation ?? 0;
+      const nx = -Math.sin(dRot) * 28;
+      const ny = Math.cos(dRot) * 28;
+      const doorsBefore = queryDoorsAABB(h1, 0, dCx - 40, dCy - 40, dCx + 40, dCy + 40);
+      expect(doorsBefore.some((d) => d.id === door.id)).toBe(true);
+      expect(hasWallOrClosedDoorBetween(school, dCx - nx, dCy - ny, dCx + nx, dCy + ny, 0)).toBe(
+        true,
+      );
+
+      door.doorOpen = true;
+      const h2 = getMapSpatialHash(school);
+      expect(h2).not.toBe(h1); // auto-invalidated on doorOpen mutation
+      expect(hasWallOrClosedDoorBetween(school, dCx - nx, dCy - ny, dCx + nx, dCy + ny, 0)).toBe(
+        false,
+      );
+
+      invalidateSpatialHash(school);
+      const h3 = getMapSpatialHash(school);
+      expect(h3).not.toBe(h2);
+    }
+
+    // Moving a drivable car must also auto-invalidate hash signature
+    const car = school.furniture.find((f) => f.kind === 'pride_car');
+    if (car) {
+      const beforeCar = getMapSpatialHash(school);
+      car.x += 180;
+      const afterCar = getMapSpatialHash(school);
+      expect(afterCar).not.toBe(beforeCar);
+    }
+  });
+
+  it('60. Camera Timewarp 2x frame generation policy guards cadence, flick-turns, teleports & defaults off', async () => {
+    const { shouldReprojectFrame } = await import('../timewarpFG');
+    const { loadSavedGraphics, getPresetGraphics } = await import(
+      '../../components/SettingsModal'
+    );
+
+    const base = {
+      enabled: true,
+      hasValidHistory: true,
+      lastWasGenerated: false,
+      buildMode: false,
+      angleDeltaRad: 0.04,
+      posDeltaM: 0.08,
+      fovChanged: false,
+      sizeChanged: false,
+    };
+
+    // Valid odd frame after full frame -> reproject!
+    expect(shouldReprojectFrame(base)).toBe(true);
+    // Strict 2x cadence -> never two generated frames in a row
+    expect(shouldReprojectFrame({ ...base, lastWasGenerated: true })).toBe(false);
+    // Disabled / no history / build mode -> always full render
+    expect(shouldReprojectFrame({ ...base, enabled: false })).toBe(false);
+    expect(shouldReprojectFrame({ ...base, hasValidHistory: false })).toBe(false);
+    expect(shouldReprojectFrame({ ...base, buildMode: true })).toBe(false);
+    // Discontinuity guards: sudden flick (> 13° = 0.227 rad), teleport (> 0.45m), FOV/resize
+    expect(shouldReprojectFrame({ ...base, angleDeltaRad: 0.35 })).toBe(false);
+    expect(shouldReprojectFrame({ ...base, posDeltaM: 0.8 })).toBe(false);
+    expect(shouldReprojectFrame({ ...base, fovChanged: true })).toBe(false);
+    expect(shouldReprojectFrame({ ...base, sizeChanged: true })).toBe(false);
+
+    // Defaults off in saved graphics & getPresetGraphics keeps exact 3-key contract
+    expect(loadSavedGraphics().frameGeneration).toBe(false);
+    expect(Object.keys(getPresetGraphics('balanced')).sort()).toEqual([
+      'graphicsQuality',
+      'resolutionScale',
+      'shadowsEnabled',
+    ]);
+  });
 });

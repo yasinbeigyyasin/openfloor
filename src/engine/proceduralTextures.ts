@@ -6,7 +6,83 @@ import type { FloorSurfaceType } from '../maps/types';
 export interface PBRTextureSet {
   map: THREE.CanvasTexture;
   bumpMap?: THREE.CanvasTexture;
+  normalMap?: THREE.CanvasTexture;
   roughnessMap?: THREE.CanvasTexture;
+}
+
+const normalMapCache = new WeakMap<THREE.CanvasTexture, THREE.CanvasTexture>();
+
+/**
+ * Converts a grayscale height/bump CanvasTexture once into a seamless tangent-space NormalMap
+ * using a wrapping 3x3 Sobel filter. Eliminates per-pixel `dFdx/dFdy` bump derivative math in the
+ * GPU fragment shader while producing crisper, deeper masonry/wood/stone relief!
+ */
+export function buildNormalMapFromBumpTexture(
+  bumpTex: THREE.CanvasTexture,
+  strength = 2.4,
+): THREE.CanvasTexture {
+  const cached = normalMapCache.get(bumpTex);
+  if (cached) return cached;
+  if (typeof document === 'undefined') return bumpTex;
+  const img = bumpTex.image as HTMLCanvasElement | undefined;
+  if (!img || !img.width || !img.height || typeof img.getContext !== 'function') return bumpTex;
+  const srcCtx = img.getContext('2d');
+  if (!srcCtx) return bumpTex;
+
+  const w = img.width;
+  const h = img.height;
+  const src = srcCtx.getImageData(0, 0, w, h).data;
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = w;
+  outCanvas.height = h;
+  const outCtx = outCanvas.getContext('2d');
+  if (!outCtx) return bumpTex;
+  const outImg = outCtx.createImageData(w, h);
+  const dst = outImg.data;
+
+  const sample = (x: number, y: number): number => {
+    const wx = ((x % w) + w) % w;
+    const wy = ((y % h) + h) % h;
+    return src[(wy * w + wx) * 4] * (1 / 255);
+  };
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const tl = sample(x - 1, y - 1);
+      const t = sample(x, y - 1);
+      const tr = sample(x + 1, y - 1);
+      const l = sample(x - 1, y);
+      const r = sample(x + 1, y);
+      const bl = sample(x - 1, y + 1);
+      const b = sample(x, y + 1);
+      const br = sample(x + 1, y + 1);
+
+      const gx = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
+      const gy = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
+      const nx = -gx;
+      const ny = gy; // Three.js OpenGL tangent-space +Y green channel
+      const nz = 1.0;
+      const invLen = 1 / Math.hypot(nx, ny, nz);
+
+      const di = (y * w + x) * 4;
+      dst[di] = Math.round((nx * invLen * 0.5 + 0.5) * 255);
+      dst[di + 1] = Math.round((ny * invLen * 0.5 + 0.5) * 255);
+      dst[di + 2] = Math.round((nz * invLen * 0.5 + 0.5) * 255);
+      dst[di + 3] = 255;
+    }
+  }
+  outCtx.putImageData(outImg, 0, 0);
+
+  const nTex = new THREE.CanvasTexture(outCanvas);
+  nTex.wrapS = bumpTex.wrapS;
+  nTex.wrapT = bumpTex.wrapT;
+  nTex.repeat.copy(bumpTex.repeat);
+  nTex.offset.copy(bumpTex.offset);
+  nTex.anisotropy = bumpTex.anisotropy;
+  nTex.colorSpace = THREE.NoColorSpace;
+  nTex.needsUpdate = true;
+  normalMapCache.set(bumpTex, nTex);
+  return nTex;
 }
 
 function hash2(x: number, y: number, seed = 1): number {

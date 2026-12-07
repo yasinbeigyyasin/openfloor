@@ -7,6 +7,13 @@ import type {
   WallMaterial,
   WallSegment,
 } from '../maps/types';
+import {
+  getMapSpatialHash,
+  queryDoorsAABB,
+  queryFloorsAtPoint,
+  queryFurnitureAABB,
+  queryWallsAABB,
+} from './spatialHash';
 
 export const AVATAR_RADIUS = 20;
 export const PX_PER_METER = 44;
@@ -665,8 +672,10 @@ export function getFloorElevation(
 
   let onFloor2Deck = false;
   let onRoofDeck = false;
-  for (let i = 0; i < map.floors.length; i++) {
-    const fl = map.floors[i];
+  const floorList =
+    map.floors.length > 24 ? queryFloorsAtPoint(getMapSpatialHash(map), px, py) : map.floors;
+  for (let i = 0; i < floorList.length; i++) {
+    const fl = floorList[i];
     if (px < fl.x || px > fl.x + fl.w || py < fl.y || py > fl.y + fl.h) continue;
     const flLvl: StoryLevel = fl.level === 2 ? 2 : fl.level === 1 ? 1 : 0;
     const flElev =
@@ -960,15 +969,27 @@ export function hasWallOrClosedDoorBetween(
     return t > 0.02 && t < 0.98 && u >= -0.02 && u <= 1.02;
   };
 
-  for (let i = 0; i < map.walls.length; i++) {
-    const w = map.walls[i];
-    if ((w.level === 2 ? 2 : w.level === 1 ? 1 : 0) !== level) continue;
+  const useHash =
+    'floors' in map &&
+    Array.isArray((map as MapDefinition).floors) &&
+    map.walls.length + map.furniture.length > 24;
+  const minX = Math.min(x1, x2) - 8;
+  const maxX = Math.max(x1, x2) + 8;
+  const minY = Math.min(y1, y2) - 8;
+  const maxY = Math.max(y1, y2) + 8;
+  const hash = useHash ? getMapSpatialHash(map as MapDefinition) : null;
+  const wallList = hash ? queryWallsAABB(hash, level, minX, minY, maxX, maxY) : map.walls;
+  const doorList = hash ? queryDoorsAABB(hash, level, minX, minY, maxX, maxY) : map.furniture;
+
+  for (let i = 0; i < wallList.length; i++) {
+    const w = wallList[i];
+    if (!hash && (w.level === 2 ? 2 : w.level === 1 ? 1 : 0) !== level) continue;
     if (w.material === 'half' || w.material === 'hedge') continue;
     if (segsCross(x1, y1, x2, y2, w.x1, w.y1, w.x2, w.y2)) return true;
   }
-  for (let i = 0; i < map.furniture.length; i++) {
-    const f = map.furniture[i];
-    if ((f.level === 2 ? 2 : f.level === 1 ? 1 : 0) !== level) continue;
+  for (let i = 0; i < doorList.length; i++) {
+    const f = doorList[i];
+    if (!hash && (f.level === 2 ? 2 : f.level === 1 ? 1 : 0) !== level) continue;
     if (!isDoorClosed(f)) continue;
     const cx = f.x + f.w * 0.5;
     const cy = f.y + f.h * 0.5;
@@ -1536,14 +1557,24 @@ export function resolveCollisions(
   const minY = map.outerBounds.y + pad;
   const maxY = map.outerBounds.y + map.outerBounds.h - pad;
 
+  const hash = map.walls.length + map.furniture.length > 24 ? getMapSpatialHash(map) : null;
+  const queryPad = radius + 48;
+
   // Two passes resolve corners cleanly without jitter
   for (let pass = 0; pass < 2; pass++) {
     rx = Math.max(minX, Math.min(maxX, rx));
     ry = Math.max(minY, Math.min(maxY, ry));
 
+    const walls = hash
+      ? queryWallsAABB(hash, floorLevel, rx - queryPad, ry - queryPad, rx + queryPad, ry + queryPad)
+      : map.walls;
+    const furn = hash
+      ? queryFurnitureAABB(hash, floorLevel, rx - queryPad, ry - queryPad, rx + queryPad, ry + queryPad)
+      : map.furniture;
+
     // Walls (filtered to the avatar's current story level)
-    for (const w of map.walls) {
-      if ((w.level ?? 0) !== floorLevel) continue;
+    for (const w of walls) {
+      if (!hash && (w.level ?? 0) !== floorLevel) continue;
       const cp = closestPointOnSegment(rx, ry, w.x1, w.y1, w.x2, w.y2);
       const dx = rx - cp.x;
       const dy = ry - cp.y;
@@ -1566,8 +1597,8 @@ export function resolveCollisions(
     }
 
     // Solid furniture & closed doors (filtered to active story level)
-    for (const f of map.furniture) {
-      if ((!f.solid && !isDoorClosed(f)) || (f.level ?? 0) !== floorLevel) continue;
+    for (const f of furn) {
+      if ((!f.solid && !isDoorClosed(f)) || (!hash && (f.level ?? 0) !== floorLevel)) continue;
       if (isCircularFurniture(f)) {
         const fr = Math.max(f.w, f.h) * 0.44;
         const dx = rx - f.x;
