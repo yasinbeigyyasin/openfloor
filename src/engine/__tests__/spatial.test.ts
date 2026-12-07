@@ -4150,22 +4150,16 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
       getBalconyOpenSide(inferBalconyOpenRotation(m, 8736, 8545, 222, 192, 1, 0)),
     ).toBe('west');
 
-    // 3. Balcony deck sits flush with Floor 2 interior slab (4.45m) while slab underside meets
+    // 3. Committed entrance brick balcony rests flush on Floor 2 deck (4.45m) while slab underside meets
     //    the top of both 3.60m porch pillars on the 0.45m entry stage (4.05m -> slabT = 0.40m)!
-    const balcony = {
-      id: 'balc_front_test',
-      kind: 'brick_balcony' as const,
-      x: span!.x,
-      y: span!.y,
-      w: span!.w,
-      h: span!.h,
-      rotation: span!.rotation,
-      color: '#A84E3A',
-      accent: '#6E747A',
-      heightM: 1.05,
-      solid: false,
-      level: 1 as const,
-    };
+    const balcony = m.furniture.find((it) => it.id === 'balc_f2_east_entry')!;
+    expect(balcony).toBeDefined();
+    expect(balcony.kind).toBe('brick_balcony');
+    expect(balcony.x).toBe(span!.x);
+    expect(balcony.y).toBe(span!.y);
+    expect(balcony.w).toBe(span!.w);
+    expect(balcony.h).toBe(span!.h);
+    expect(getBalconyOpenSide(balcony.rotation)).toBe('west');
     expect(isUpperLevelItemSupported(m, balcony, 1)).toBe(true);
     expect(isUpperLevelFloorSupported(m, 8736, 8544, 224, 192, 1)).toBe(true);
 
@@ -4176,7 +4170,20 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(bInfo.slabT).toBeCloseTo(0.4, 2);
 
     // Avatar walks seamlessly from Floor 2 east wing (4.45m) out onto the balcony deck (4.45m)
-    m.furniture.unshift(balcony);
     expect(getFloorElevation(m, 8848, 8641, 4.45)).toBeCloseTo(4.45, 2);
+
+    // 4. User's new ground-floor east window has explicit baseElevM=0.45 and all 12 new Floor 2
+    //    interior partition walls are perfectly orthogonal and reach exact 8.05m ceiling height
+    const newEastWin = m.walls.find((w) => w.id === 'win_u_mxd7ropc_wokp')!;
+    expect(newEastWin).toBeDefined();
+    expect(newEastWin.baseElevM).toBeCloseTo(0.45, 2);
+    expect(hasStackedUpperWall(m, newEastWin)).toBe(true);
+    const f2Partitions = m.walls.filter((w) => w.level === 1 && w.id.startsWith('wall_mxd7'));
+    expect(f2Partitions.length).toBe(12);
+    for (const pw of f2Partitions) {
+      expect(pw.x1 === pw.x2 || pw.y1 === pw.y2).toBe(true);
+      expect(getWallWorldBaseY(m, pw)).toBeCloseTo(4.45, 2);
+      expect(getWallWorldBaseY(m, pw) + (pw.heightM ?? 0)).toBeCloseTo(8.05, 2);
+    }
   });
 });

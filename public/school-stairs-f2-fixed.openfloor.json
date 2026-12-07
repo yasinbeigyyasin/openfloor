@@ -2,7 +2,7 @@
   "format": "openfloor-map",
   "version": 2,
   "title": "مدرسه سفارشی من",
-  "exportedAt": "2026-12-07T11:23:28.212Z",
+  "exportedAt": "2026-12-07T13:34:21.552Z",
   "patch": {
     "baseMapId": "blank",
     "nameFa": "مدرسه سفارشی من",
@@ -243,11 +243,11 @@
         "occlusionHz": 1150,
         "attenuation": 0.52,
         "heightM": 3.6,
+        "baseElevM": 0.45,
         "winSillM": 0.9,
         "winHeightM": 1.5,
         "winBaseMaterial": "brick",
-        "winFrameColor": "#F3EFE7",
-        "baseElevM": 0.45
+        "winFrameColor": "#F3EFE7"
       },
       {
         "id": "wall_mxcfptts_0cq2",
@@ -273,11 +273,11 @@
         "occlusionHz": 1150,
         "attenuation": 0.52,
         "heightM": 3.6,
+        "baseElevM": 0.45,
         "winSillM": 0.9,
         "winHeightM": 1.5,
         "winBaseMaterial": "brick",
-        "winFrameColor": "#F3EFE7",
-        "baseElevM": 0.45
+        "winFrameColor": "#F3EFE7"
       },
       {
         "id": "wall_mxcfongk_0q7v",
@@ -462,9 +462,39 @@
         "baseElevM": 0.45
       },
       {
-        "id": "wall_mxccbyd2_iyzf",
+        "id": "wall_mxd7ropc_xilo",
         "x1": 8736,
         "y1": 8544,
+        "x2": 8736,
+        "y2": 8490,
+        "thickness": 20,
+        "material": "brick",
+        "occlusionHz": 280,
+        "attenuation": 0.1,
+        "heightM": 3.6,
+        "baseElevM": 0.45
+      },
+      {
+        "id": "win_u_mxd7ropc_wokp",
+        "x1": 8736,
+        "y1": 8490,
+        "x2": 8736,
+        "y2": 8408,
+        "thickness": 20,
+        "material": "glass",
+        "occlusionHz": 1150,
+        "attenuation": 0.52,
+        "winSillM": 0.86,
+        "winHeightM": 1.45,
+        "winBaseMaterial": "brick",
+        "winFrameColor": "#F3EFE7",
+        "heightM": 3.6,
+        "baseElevM": 0.45
+      },
+      {
+        "id": "wall_mxd7ropc_bbhd",
+        "x1": 8736,
+        "y1": 8408,
         "x2": 8736,
         "y2": 8259,
         "thickness": 20,
@@ -584,11 +614,11 @@
         "occlusionHz": 1150,
         "attenuation": 0.52,
         "heightM": 3.6,
+        "baseElevM": 0.45,
         "winSillM": 0.86,
         "winHeightM": 1.45,
         "winBaseMaterial": "brick",
-        "winFrameColor": "#F3EFE7",
-        "baseElevM": 0.45
+        "winFrameColor": "#F3EFE7"
       },
       {
         "id": "wall_mxcf6uzp_nfnc",
@@ -614,11 +644,11 @@
         "occlusionHz": 1150,
         "attenuation": 0.52,
         "heightM": 3.6,
+        "baseElevM": 0.45,
         "winSillM": 0.86,
         "winHeightM": 1.45,
         "winBaseMaterial": "brick",
-        "winFrameColor": "#F3EFE7",
-        "baseElevM": 0.45
+        "winFrameColor": "#F3EFE7"
       },
       {
         "id": "wall_mxcf6uzp_3gtu",
@@ -1158,9 +1188,179 @@
         "occlusionHz": 280,
         "attenuation": 0.1,
         "heightM": 3.6
+      },
+      {
+        "id": "wall_mxd7cdvw_j3x6",
+        "x1": 8076,
+        "y1": 7744,
+        "x2": 8076,
+        "y2": 7968,
+        "thickness": 20,
+        "material": "brick",
+        "occlusionHz": 280,
+        "attenuation": 0.1,
+        "heightM": 3.6,
+        "level": 1
+      },
+      {
+        "id": "wall_mxd7cppw_hxj3",
+        "x1": 8320,
+        "y1": 7744,
+        "x2": 8320,
+        "y2": 8096,
+        "thickness": 20,
+        "material": "brick",
+        "occlusionHz": 280,
+        "attenuation": 0.1,
+        "heightM": 3.6,
+        "level": 1
+      },
+      {
+        "id": "wall_mxd7dgrd_jba2",
+        "x1": 8076,
+        "y1": 7968,
+        "x2": 8076,
+        "y2": 9856,
+        "thickness": 20,
+        "material": "brick",
+        "occlusionHz": 280,
+        "attenuation": 0.1,
+        "heightM": 3.6,
+        "level": 1
+      },
+      {
+        "id": "wall_mxd7ewvg_bjfy",
+        "x1": 8076,
+        "y1": 8162,
+        "x2": 7584,
+        "y2": 8162,
+        "thickness": 20,
+        "material": "brick",
+        "occlusionHz": 280,
+        "attenuation": 0.1,
+        "heightM": 3.6,
+        "level": 1
+      },
+      {
+        "id": "wall_mxd7fxya_3voa",
+        "x1": 8320,
+        "y1": 8212,
+        "x2": 8736,
+        "y2": 8212,
+        "thickness": 20,
+        "material": "brick",
+        "occlusionHz": 280,
+        "attenuation": 0.1,
+        "heightM": 3.6,
+        "level": 1
+      },
+      {
+        "id": "wall_mxd7gvn7_oabl",
+        "x1": 8076,
+        "y1": 8762,
+        "x2": 7584,
+        "y2": 8762,
+        "thickness": 20,
+        "material": "brick",
+        "occlusionHz": 280,
+        "attenuation": 0.1,
+        "heightM": 3.6,
+        "level": 1
+      },
+      {
+        "id": "wall_mxd7h8pu_3nz1",
+        "x1": 8076,
+        "y1": 9228,
+        "x2": 7584,
+        "y2": 9228,
+        "thickness": 20,
+        "material": "brick",
+        "occlusionHz": 280,
+        "attenuation": 0.1,
+        "heightM": 3.6,
+        "level": 1
+      },
+      {
+        "id": "wall_mxd7i4vy_wvae",
+        "x1": 8320,
+        "y1": 9228,
+        "x2": 8736,
+        "y2": 9228,
+        "thickness": 20,
+        "material": "brick",
+        "occlusionHz": 280,
+        "attenuation": 0.1,
+        "heightM": 3.6,
+        "level": 1
+      },
+      {
+        "id": "wall_mxd7ip31_pfoh",
+        "x1": 8736,
+        "y1": 8552,
+        "x2": 8320,
+        "y2": 8552,
+        "thickness": 20,
+        "material": "brick",
+        "occlusionHz": 280,
+        "attenuation": 0.1,
+        "heightM": 3.6,
+        "level": 1
+      },
+      {
+        "id": "wall_mxd7j4ac_3vw4",
+        "x1": 8736,
+        "y1": 8726,
+        "x2": 8320,
+        "y2": 8726,
+        "thickness": 20,
+        "material": "brick",
+        "occlusionHz": 280,
+        "attenuation": 0.1,
+        "heightM": 3.6,
+        "level": 1
+      },
+      {
+        "id": "wall_mxd7jzmj_cto3",
+        "x1": 8320,
+        "y1": 8552,
+        "x2": 8320,
+        "y2": 8096,
+        "thickness": 20,
+        "material": "brick",
+        "occlusionHz": 280,
+        "attenuation": 0.1,
+        "heightM": 3.6,
+        "level": 1
+      },
+      {
+        "id": "wall_mxd7koua_8r3a",
+        "x1": 8320,
+        "y1": 8726,
+        "x2": 8320,
+        "y2": 9856,
+        "thickness": 20,
+        "material": "brick",
+        "occlusionHz": 280,
+        "attenuation": 0.1,
+        "heightM": 3.6,
+        "level": 1
       }
     ],
     "furniture": [
+      {
+        "id": "balc_f2_east_entry",
+        "kind": "brick_balcony",
+        "x": 8736,
+        "y": 8545,
+        "w": 222,
+        "h": 192,
+        "rotation": 4.71238898038469,
+        "color": "#A84E3A",
+        "accent": "#6E747A",
+        "solid": false,
+        "heightM": 1.05,
+        "level": 1
+      },
       {
         "id": "item_mxd5a1bg_mhjr",
         "kind": "platform",
@@ -1418,30 +1618,6 @@
         "solid": true
       },
       {
-        "id": "item_mxcb2hjk_0mwz",
-        "kind": "fridge",
-        "x": 7999,
-        "y": 7744,
-        "w": 66,
-        "h": 64,
-        "rotation": 4.71238898038469,
-        "color": "#D6DCE2",
-        "accent": "#4A525A",
-        "solid": true
-      },
-      {
-        "id": "item_mxcb2loe_au8a",
-        "kind": "kitchen_counter",
-        "x": 7968,
-        "y": 7845,
-        "w": 128,
-        "h": 54,
-        "rotation": 4.71238898038469,
-        "color": "#ECE7DE",
-        "accent": "#524B44",
-        "solid": true
-      },
-      {
         "id": "item_mxcb350g_r743",
         "kind": "upper_cabinet",
         "x": 7968,
@@ -1452,18 +1628,6 @@
         "color": "#F2EDE4",
         "accent": "#8C7A68",
         "solid": false
-      },
-      {
-        "id": "item_mxcb4d0g_cud6",
-        "kind": "locker",
-        "x": 8245,
-        "y": 7790,
-        "w": 118,
-        "h": 36,
-        "rotation": 4.71238898038469,
-        "color": "#48657C",
-        "accent": "#CBD4DC",
-        "solid": true
       },
       {
         "id": "item_mxcc1a9f_rcbj",
@@ -1803,42 +1967,6 @@
         "solid": true
       },
       {
-        "id": "item_mxccev8l_ftez",
-        "kind": "tablet_chair",
-        "x": 8238,
-        "y": 7821,
-        "w": 36,
-        "h": 38,
-        "rotation": 2.356194490192345,
-        "color": "#1648A0",
-        "accent": "#BE7F4C",
-        "solid": false
-      },
-      {
-        "id": "item_mxccf007_qiws",
-        "kind": "tablet_chair",
-        "x": 8238,
-        "y": 7789,
-        "w": 36,
-        "h": 38,
-        "rotation": 1.5707963267948966,
-        "color": "#1648A0",
-        "accent": "#BE7F4C",
-        "solid": false
-      },
-      {
-        "id": "item_mxccf7ba_joae",
-        "kind": "tablet_chair",
-        "x": 8191,
-        "y": 7804,
-        "w": 36,
-        "h": 38,
-        "rotation": 3.141592653589793,
-        "color": "#1648A0",
-        "accent": "#BE7F4C",
-        "solid": false
-      },
-      {
         "id": "item_mxccfvnf_fqw8",
         "kind": "teacher_desk_l",
         "x": 7770,
@@ -1902,8 +2030,8 @@
         "id": "item_mxcezhjf_nkzu",
         "kind": "step_stairs",
         "x": 8810,
-        "y": 8495,
-        "w": 150,
+        "y": 8498,
+        "w": 132,
         "h": 48,
         "rotation": 0,
         "color": "#C5BFB5",
@@ -1940,24 +2068,11 @@
       {
         "id": "item_mxcf2l03_z63q",
         "kind": "step_stairs",
-        "x": 8809,
-        "y": 8736,
-        "w": 150,
+        "x": 8805,
+        "y": 8735,
+        "w": 141,
         "h": 48,
         "rotation": 3.141592653589793,
-        "color": "#C5BFB5",
-        "accent": "#68635B",
-        "solid": false,
-        "heightM": 0.45
-      },
-      {
-        "id": "item_mxcf3mox_dvko",
-        "kind": "step_stairs",
-        "x": 8892,
-        "y": 8616,
-        "w": 194,
-        "h": 48,
-        "rotation": 1.5707963267948966,
         "color": "#C5BFB5",
         "accent": "#68635B",
         "solid": false,
@@ -2615,196 +2730,194 @@
         "w": 88,
         "h": 225,
         "rotation": 0,
-        "solid": false,
-        "baseElevM": 2.6,
-        "heightM": 0.88,
         "color": "#EAE5DC",
         "accent": "#EAE5DC",
-        "level": 0
+        "solid": false,
+        "baseElevM": 2.6,
+        "heightM": 0.88
       },
       {
         "id": "roof_f1_w1",
+        "kind": "roof_slab",
         "x": 7584,
         "y": 7744,
         "w": 416,
         "h": 543,
-        "kind": "roof_slab",
         "rotation": 0,
-        "solid": false,
         "color": "#F3EFE8",
         "accent": "#474F58",
-        "level": 0
+        "solid": false
       },
       {
         "id": "roof_f1_w2",
+        "kind": "roof_slab",
         "x": 7584,
         "y": 8287,
         "w": 416,
         "h": 541,
-        "kind": "roof_slab",
         "rotation": 0,
-        "solid": false,
         "color": "#F3EFE8",
         "accent": "#474F58",
-        "level": 0
+        "solid": false
       },
       {
         "id": "roof_f1_w3",
+        "kind": "roof_slab",
         "x": 7584,
         "y": 8828,
         "w": 416,
         "h": 515,
-        "kind": "roof_slab",
         "rotation": 0,
-        "solid": false,
         "color": "#F3EFE8",
         "accent": "#474F58",
-        "level": 0
+        "solid": false
       },
       {
         "id": "roof_f1_w4",
+        "kind": "roof_slab",
         "x": 7584,
         "y": 9343,
         "w": 416,
         "h": 513,
-        "kind": "roof_slab",
         "rotation": 0,
-        "solid": false,
         "color": "#F3EFE8",
         "accent": "#474F58",
-        "level": 0
+        "solid": false
       },
       {
         "id": "roof_f1_e1",
+        "kind": "roof_slab",
         "x": 8320,
         "y": 7744,
         "w": 416,
         "h": 576,
-        "kind": "roof_slab",
         "rotation": 0,
-        "solid": false,
         "color": "#F3EFE8",
         "accent": "#474F58",
-        "level": 0
+        "solid": false
       },
       {
         "id": "roof_f1_e2",
+        "kind": "roof_slab",
         "x": 8320,
         "y": 8320,
         "w": 416,
         "h": 224,
-        "kind": "roof_slab",
         "rotation": 0,
-        "solid": false,
         "color": "#F3EFE8",
         "accent": "#474F58",
-        "level": 0
+        "solid": false
       },
       {
         "id": "roof_f1_e_entry",
+        "kind": "roof_slab",
         "x": 8320,
         "y": 8544,
         "w": 416,
         "h": 192,
-        "kind": "roof_slab",
         "rotation": 0,
-        "solid": false,
         "color": "#F3EFE8",
         "accent": "#474F58",
-        "level": 0
+        "solid": false
       },
       {
         "id": "roof_f1_e3",
+        "kind": "roof_slab",
         "x": 8320,
         "y": 8736,
         "w": 416,
         "h": 502,
-        "kind": "roof_slab",
         "rotation": 0,
-        "solid": false,
         "color": "#F3EFE8",
         "accent": "#474F58",
-        "level": 0
+        "solid": false
       },
       {
         "id": "roof_f1_e4",
+        "kind": "roof_slab",
         "x": 8320,
         "y": 9238,
         "w": 416,
         "h": 525,
-        "kind": "roof_slab",
         "rotation": 0,
-        "solid": false,
         "color": "#F3EFE8",
         "accent": "#474F58",
-        "level": 0
+        "solid": false
       },
       {
         "id": "roof_f1_e_s",
+        "kind": "roof_slab",
         "x": 8320,
         "y": 9763,
         "w": 416,
         "h": 93,
-        "kind": "roof_slab",
         "rotation": 0,
-        "solid": false,
         "color": "#F3EFE8",
         "accent": "#474F58",
-        "level": 0
+        "solid": false
       },
       {
         "id": "roof_f1_hall_main",
+        "kind": "roof_slab",
         "x": 8000,
         "y": 8096,
         "w": 320,
         "h": 1441,
-        "kind": "roof_slab",
         "rotation": 0,
-        "solid": false,
         "color": "#F3EFE8",
         "accent": "#474F58",
-        "level": 0
+        "solid": false
       },
       {
         "id": "roof_f1_hall_s",
+        "kind": "roof_slab",
         "x": 8000,
         "y": 9537,
         "w": 320,
         "h": 319,
-        "kind": "roof_slab",
         "rotation": 0,
-        "solid": false,
         "color": "#F3EFE8",
         "accent": "#474F58",
-        "level": 0
+        "solid": false
       },
       {
         "id": "roof_kitchen_ceil_main",
+        "kind": "roof_slab",
         "x": 7998,
         "y": 7744,
         "w": 196,
         "h": 320,
-        "kind": "roof_slab",
         "rotation": 0,
-        "solid": false,
-        "heightM": 3.16,
         "color": "#F5F2EC",
         "accent": "#D6D1C7",
-        "level": 0
+        "solid": false,
+        "heightM": 3.16
       },
       {
         "id": "roof_kitchen_ceil_ne",
+        "kind": "roof_slab",
         "x": 8194,
         "y": 7744,
         "w": 126,
         "h": 130,
-        "kind": "roof_slab",
         "rotation": 0,
-        "solid": false,
-        "heightM": 3.16,
         "color": "#F5F2EC",
         "accent": "#D6D1C7",
-        "level": 0
+        "solid": false,
+        "heightM": 3.16
+      },
+      {
+        "id": "item_mxd7n23j_5xr2",
+        "kind": "step_stairs",
+        "x": 8905,
+        "y": 8618,
+        "w": 158,
+        "h": 48,
+        "rotation": 1.5707963267948966,
+        "color": "#C5BFB5",
+        "accent": "#68635B",
+        "solid": false,
+        "heightM": 0.45
       }
     ],
     "seats": [
@@ -3135,30 +3248,6 @@
         "facing": 1.5707963267948966,
         "color": "#3B3632",
         "style": "office"
-      },
-      {
-        "id": "seat_mxccev8l_wf80",
-        "x": 8256,
-        "y": 7840,
-        "facing": 3.9269908169872414,
-        "color": "#BE7F4C",
-        "style": "wood"
-      },
-      {
-        "id": "seat_mxccf007_9yst",
-        "x": 8256,
-        "y": 7808,
-        "facing": 3.141592653589793,
-        "color": "#BE7F4C",
-        "style": "wood"
-      },
-      {
-        "id": "seat_mxccf7ba_bctg",
-        "x": 8209,
-        "y": 7823,
-        "facing": 4.71238898038469,
-        "color": "#BE7F4C",
-        "style": "wood"
       },
       {
         "id": "seat_mxccfvnf_cjuk",
