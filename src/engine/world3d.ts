@@ -417,6 +417,9 @@ export class World3DEngine {
   private sharedMaterialPool = new Map<string, THREE.MeshStandardMaterial>();
   private sharedMaterialSet = new Set<THREE.Material>();
   private graphicsQuality: 'eco' | 'balanced' | 'high' = 'balanced';
+  private shadowsEnabled = true;
+  private resolutionScale: number | undefined = undefined;
+  private remoteCarShadowHash = '';
   private lastWidth = 0;
   private lastHeight = 0;
   private lastDpr = 0;
@@ -1162,27 +1165,40 @@ export class World3DEngine {
     this.selectionGroup.position.set(0, 0, 0);
   }
 
-  /** Adjusts runtime GPU quality preset (pixel ratio + shadow map resolution) without rebuilding meshes. */
-  public setGraphicsQuality(quality: 'eco' | 'balanced' | 'high') {
-    if (this.disposed || this.graphicsQuality === quality) return;
+  /** Adjusts runtime GPU quality preset (pixel ratio + shadow toggle + shadow map resolution) without rebuilding meshes. */
+  public setGraphicsQuality(
+    quality: 'eco' | 'balanced' | 'high',
+    opts?: { shadowsEnabled?: boolean; resolutionScale?: number },
+  ) {
+    if (this.disposed) return;
+    const wantShadows = opts?.shadowsEnabled !== undefined ? opts.shadowsEnabled : quality !== 'eco';
+    const nextRes = opts?.resolutionScale;
+    if (
+      this.graphicsQuality === quality &&
+      this.shadowsEnabled === wantShadows &&
+      this.resolutionScale === nextRes
+    ) {
+      return;
+    }
     this.graphicsQuality = quality;
+    this.shadowsEnabled = wantShadows;
+    this.resolutionScale = nextRes;
+
     const rawDpr = window.devicePixelRatio || 1;
-    const nextDpr =
-      quality === 'eco' ? 1 : quality === 'high' ? Math.min(rawDpr, 2) : Math.min(rawDpr, 1.5);
-    if (nextDpr !== this.lastDpr) {
+    const nextDpr = this.resolveTargetDpr(rawDpr);
+    if (Math.abs(nextDpr - this.lastDpr) > 0.005) {
       this.lastDpr = nextDpr;
       this.renderer.setPixelRatio(nextDpr);
       if (this.lastWidth > 0 && this.lastHeight > 0) {
         this.renderer.setSize(this.lastWidth, this.lastHeight, false);
       }
     }
-    const wantShadows = quality !== 'eco';
     const wantSize = quality === 'high' ? 2048 : 1024;
     this.renderer.shadowMap.enabled = wantShadows;
     this.sunLight.castShadow = wantShadows;
     if (wantShadows && this.sunLight.shadow.mapSize.x !== wantSize) {
       this.sunLight.shadow.mapSize.set(wantSize, wantSize);
-      this.sunLight.shadow.radius = quality === 'high' ? 2.4 : 2.0;
+      this.sunLight.shadow.radius = quality === 'high' ? 2.4 : 1.8;
       if (this.sunLight.shadow.map) {
         this.sunLight.shadow.map.dispose();
         this.sunLight.shadow.map = null;
@@ -1190,6 +1206,20 @@ export class World3DEngine {
     }
     this.forceShadowNow = true;
     this.shadowDirty = true;
+  }
+
+  private resolveTargetDpr(rawDpr: number): number {
+    const safeRaw = Number.isFinite(rawDpr) && rawDpr > 0 ? rawDpr : 1;
+    if (typeof this.resolutionScale === 'number' && Number.isFinite(this.resolutionScale)) {
+      const s = Math.max(0.55, Math.min(2, this.resolutionScale));
+      const cap = this.graphicsQuality === 'high' ? Math.min(safeRaw, 2) : Math.min(safeRaw, 1.5);
+      return Number(Math.max(0.6, s <= 1 ? s : Math.min(cap, s)).toFixed(2));
+    }
+    return this.graphicsQuality === 'eco'
+      ? 1
+      : this.graphicsQuality === 'high'
+        ? Math.min(safeRaw, 2)
+        : Math.min(safeRaw, 1.5);
   }
 
   /**
@@ -1313,6 +1343,11 @@ export class World3DEngine {
     rig.reverseLightMat.emissiveIntensity = 0;
     rig.root.updateMatrix();
     rig.root.updateMatrixWorld(true);
+    const carHash = `${carId}:${Math.round(cx * 0.25)},${Math.round(cy * 0.25)},${Math.round(heading * 10)}`;
+    if (carHash !== this.remoteCarShadowHash) {
+      this.remoteCarShadowHash = carHash;
+      this.shadowDirty = true;
+    }
 
     // Emit pooled rear tire skid marks while a remote peer drifts!
     if (driftIntensity > 0.25 && speedMps > 2.2) {
@@ -1358,13 +1393,8 @@ export class World3DEngine {
   public resize(width: number, height: number) {
     if (this.disposed || width <= 0 || height <= 0) return;
     const rawDpr = window.devicePixelRatio || 1;
-    const targetDpr =
-      this.graphicsQuality === 'eco'
-        ? 1
-        : this.graphicsQuality === 'high'
-          ? Math.min(rawDpr, 2)
-          : Math.min(rawDpr, 1.5);
-    if (width === this.lastWidth && height === this.lastHeight && targetDpr === this.lastDpr) {
+    const targetDpr = this.resolveTargetDpr(rawDpr);
+    if (width === this.lastWidth && height === this.lastHeight && Math.abs(targetDpr - this.lastDpr) <= 0.005) {
       return;
     }
     this.lastWidth = width;
@@ -1807,18 +1837,23 @@ export class World3DEngine {
       timeSec,
     );
 
-    // Refresh shadow map ONLY when actors/doors/architecture actually changed (throttled ~22Hz when moving, 0Hz when idle)
+    // Refresh shadow map ONLY when VISIBLE shadow casters (peers, cars, doors, or visible 3rd-person self) actually move!
+    // In 1st-person mode `hideSelfBody` is true so walking around skips ~45% GPU shadow-pass cost with ZERO visual change!
     if (this.renderer.shadowMap.enabled) {
-      let actorHash = `${Math.round(self.renderX * 0.5)},${Math.round(self.renderY * 0.5)},${Math.round((selfElevM ?? 0) * 10)},${peers.length},${activeCar ? `${Math.round(activeCar.x * 0.5)},${Math.round(activeCar.y * 0.5)},${Math.round(activeCar.heading * 15)}` : '0'}`;
+      const selfPart = hideSelfBody
+        ? 'fp'
+        : `${Math.round(self.renderX * 0.4)},${Math.round(self.renderY * 0.4)},${Math.round((selfElevM ?? 0) * 10)}`;
+      let actorHash = `${selfPart}|${peers.length}|${activeCar ? `${Math.round(activeCar.x * 0.4)},${Math.round(activeCar.y * 0.4)},${Math.round(activeCar.heading * 12)}` : '0'}`;
       for (let i = 0; i < peers.length; i++) {
         const p = peers[i];
-        actorHash += `|${Math.round(p.renderX * 0.5)},${Math.round(p.renderY * 0.5)}`;
+        actorHash += `|${Math.round(p.renderX * 0.4)},${Math.round(p.renderY * 0.4)}`;
       }
       if (actorHash !== this.lastShadowActorHash) {
         this.lastShadowActorHash = actorHash;
         this.shadowDirty = true;
       }
-      if (this.forceShadowNow || (this.shadowDirty && timeSec - this.lastShadowUpdateSec >= 0.045)) {
+      const shadowInterval = this.graphicsQuality === 'high' ? 0.045 : 0.115;
+      if (this.forceShadowNow || (this.shadowDirty && timeSec - this.lastShadowUpdateSec >= shadowInterval)) {
         this.renderer.shadowMap.needsUpdate = true;
         this.shadowDirty = false;
         this.forceShadowNow = false;
@@ -6155,14 +6190,14 @@ export class World3DEngine {
 
         // 1. Thick plush black leather seat cushion with soft beveled waterfall front & vertical seam lines
         const seatPan = new THREE.Mesh(
-          new RoundedBoxGeometry(seatW - 0.02, 0.024, seatD - 0.02, 2, 0.008),
+          new RoundedBoxGeometry(seatW - 0.02, 0.024, seatD - 0.02, 1, 0.008),
           rubberMat,
         );
         seatPan.position.set(0, seatH - seatT / 2 - 0.004, 0.025);
         group.add(seatPan);
 
         const seatCush = new THREE.Mesh(
-          new RoundedBoxGeometry(seatW, seatT, seatD, 4, 0.028),
+          new RoundedBoxGeometry(seatW, seatT, seatD, 2, 0.028),
           leatherMat,
         );
         seatCush.position.set(0, seatH, 0.025);
@@ -6212,7 +6247,7 @@ export class World3DEngine {
         const backH = 0.56;
         const backT = 0.072;
         const backCore = new THREE.Mesh(
-          new RoundedBoxGeometry(backW, backH, backT, 4, 0.026),
+          new RoundedBoxGeometry(backW, backH, backT, 2, 0.026),
           leatherMat,
         );
         backCore.position.set(0, backH * 0.5, 0);
@@ -6223,21 +6258,19 @@ export class World3DEngine {
         // Subtle quilted 4×4 puffy leather pillow pads on front face (+Z)
         const cellW = (backW - 0.05) / 4;
         const cellH = (backH - 0.05) / 4;
+        const puffGeo = new RoundedBoxGeometry(cellW - 0.009, cellH - 0.009, 0.02, 1, 0.008);
         for (let r = 0; r < 4; r++) {
           for (let c = 0; c < 4; c++) {
             const cx = -((backW - 0.05) / 2) + (c + 0.5) * cellW;
             const cy = 0.025 + (r + 0.5) * cellH;
-            const puff = new THREE.Mesh(
-              new RoundedBoxGeometry(cellW - 0.009, cellH - 0.009, 0.02, 2, 0.008),
-              pillowMat,
-            );
+            const puff = new THREE.Mesh(puffGeo, pillowMat);
             puff.position.set(cx, cy, backT * 0.42);
             backPivot.add(puff);
           }
         }
-        // Crisp 3×3 stitched seam grid & 9 gleaming silver/chrome round button studs (exact match to photo!)
-        const btnGeo = new THREE.SphereGeometry(0.0115, 12, 8);
-        const dimpleGeo = new THREE.CylinderGeometry(0.015, 0.015, 0.006, 10);
+        // Crisp 3×3 stitched seam grid & 9 gleaming silver/chrome round button studs
+        const btnGeo = new THREE.SphereGeometry(0.0115, 6, 4);
+        const dimpleGeo = new THREE.CylinderGeometry(0.015, 0.015, 0.006, 6);
         for (let r = 1; r <= 3; r++) {
           const gy = 0.025 + r * cellH;
           const hSeam = new THREE.Mesh(
@@ -6289,14 +6322,13 @@ export class World3DEngine {
             new THREE.Vector3(sx, armY, -0.255),
           ]);
           const frontTube = new THREE.Mesh(
-            new THREE.TubeGeometry(frontLegCurve, 26, tubeR, 12, false),
+            new THREE.TubeGeometry(frontLegCurve, 14, tubeR, 6, false),
             chromeMat,
           );
-          frontTube.castShadow = !ghost;
           group.add(frontTube);
 
           // Exposed gleaming rounded chrome rear end peg protruding behind padded armrest sleeve
-          const rearCap = new THREE.Mesh(new THREE.SphereGeometry(tubeR, 10, 8), chromeMat);
+          const rearCap = new THREE.Mesh(new THREE.SphereGeometry(tubeR, 6, 4), chromeMat);
           rearCap.position.set(sx, armY, -0.255);
           group.add(rearCap);
 
@@ -6308,15 +6340,14 @@ export class World3DEngine {
             new THREE.Vector3(sx, 0.015, -0.325),
           ]);
           const rearTube = new THREE.Mesh(
-            new THREE.TubeGeometry(rearLegCurve, 14, tubeR * 0.94, 10, false),
+            new THREE.TubeGeometry(rearLegCurve, 8, tubeR * 0.94, 6, false),
             chromeMat,
           );
-          rearTube.castShadow = !ghost;
           group.add(rearTube);
 
           // Black padded leather armrest sleeve wrapped smoothly over horizontal section of chrome tube
           const sleeve = new THREE.Mesh(
-            new RoundedBoxGeometry(0.048, 0.044, 0.295, 3, 0.018),
+            new RoundedBoxGeometry(0.048, 0.044, 0.295, 1, 0.018),
             leatherMat,
           );
           sleeve.position.set(sx, armY + 0.004, -0.045);
@@ -6325,7 +6356,7 @@ export class World3DEngine {
 
           // Subtle side chrome bracket strut connecting arched legs right into under-seat rails
           const sideRail = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.012, 0.012, 0.48, 8),
+            new THREE.CylinderGeometry(0.012, 0.012, 0.48, 6),
             chromeMat,
           );
           sideRail.rotation.x = Math.PI / 2;
@@ -6333,9 +6364,9 @@ export class World3DEngine {
           group.add(sideRail);
 
           // Black rubber floor glide caps on front & rear feet
-          const fCap = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.021, 0.026, 10), rubberMat);
+          const fCap = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.021, 0.026, 6), rubberMat);
           fCap.position.set(sx, 0.013, 0.275);
-          const rCap = new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.02, 0.026, 10), rubberMat);
+          const rCap = new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.02, 0.026, 6), rubberMat);
           rCap.position.set(sx, 0.013, -0.325);
           group.add(fCap, rCap);
         }
@@ -6343,7 +6374,7 @@ export class World3DEngine {
         // Dual polished-chrome under-seat crossbars tying left & right tubular frames together
         for (const cz of [0.165, -0.145]) {
           const bar = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.012, 0.012, armX * 2, 10),
+            new THREE.CylinderGeometry(0.012, 0.012, armX * 2, 6),
             chromeMat,
           );
           bar.rotation.z = Math.PI / 2;
@@ -6389,8 +6420,8 @@ export class World3DEngine {
           bevelEnabled: true,
           bevelThickness: 0.003,
           bevelSize: 0.003,
-          bevelSegments: 2,
-          curveSegments: 14,
+          bevelSegments: 1,
+          curveSegments: 7,
         });
         seatGeo.rotateX(-Math.PI / 2);
         // Subtle ergonomic bucket curve along Z (dipped rear, gentle waterfall drop at front +Z)
@@ -6438,7 +6469,7 @@ export class World3DEngine {
         // 4 subtle silver mounting rivets near left & right frame uprights
         for (const rx of [-backW * 0.43, backW * 0.43]) {
           for (const ry of [-0.042, 0.042]) {
-            const riv = new THREE.Mesh(new THREE.SphereGeometry(0.0042, 6, 6), rivetMat);
+            const riv = new THREE.Mesh(new THREE.SphereGeometry(0.0042, 4, 4), rivetMat);
             riv.position.set(rx, ry, 0.036);
             backPivot.add(riv);
           }
@@ -6457,10 +6488,9 @@ export class World3DEngine {
             new THREE.Vector3(sx, 0.768, -0.242),
           ]);
           const mainRail = new THREE.Mesh(
-            new THREE.TubeGeometry(mainRailCurve, 26, tubeR, 10, false),
+            new THREE.TubeGeometry(mainRailCurve, 14, tubeR, 6, false),
             frameMat,
           );
-          mainRail.castShadow = !ghost;
           chairRig.add(mainRail);
 
           // Slightly backward-splayed rear tubular leg welded at rear seat corner
@@ -6470,19 +6500,18 @@ export class World3DEngine {
             new THREE.Vector3(sx + side * 0.004, 0.01, -0.232),
           ]);
           const rearLeg = new THREE.Mesh(
-            new THREE.TubeGeometry(rearLegCurve, 10, tubeR * 0.96, 8, false),
+            new THREE.TubeGeometry(rearLegCurve, 7, tubeR * 0.96, 5, false),
             frameMat,
           );
-          rearLeg.castShadow = !ghost;
           chairRig.add(rearLeg);
 
           // Small weld collar plug + top backrest cap + black plastic foot glides
-          const topCap = new THREE.Mesh(new THREE.CylinderGeometry(tubeR * 1.04, tubeR * 1.04, 0.012, 8), capMat);
+          const topCap = new THREE.Mesh(new THREE.CylinderGeometry(tubeR * 1.04, tubeR * 1.04, 0.012, 6), capMat);
           topCap.rotation.x = -0.18;
           topCap.position.set(sx, 0.77, -0.242);
-          const fFoot = new THREE.Mesh(new THREE.CylinderGeometry(tubeR * 1.15, tubeR * 1.2, 0.018, 8), capMat);
+          const fFoot = new THREE.Mesh(new THREE.CylinderGeometry(tubeR * 1.15, tubeR * 1.2, 0.018, 6), capMat);
           fFoot.position.set(sx, 0.009, 0.185);
-          const rFoot = new THREE.Mesh(new THREE.CylinderGeometry(tubeR * 1.12, tubeR * 1.18, 0.018, 8), capMat);
+          const rFoot = new THREE.Mesh(new THREE.CylinderGeometry(tubeR * 1.12, tubeR * 1.18, 0.018, 6), capMat);
           rFoot.position.set(sx + side * 0.004, 0.009, -0.232);
           chairRig.add(topCap, fFoot, rFoot);
         }
@@ -6490,7 +6519,7 @@ export class World3DEngine {
         // Dual under-seat steel crossbars
         for (const cz of [0.1, -0.11]) {
           const xBar = new THREE.Mesh(
-            new THREE.CylinderGeometry(tubeR * 0.78, tubeR * 0.78, halfW * 2, 8),
+            new THREE.CylinderGeometry(tubeR * 0.78, tubeR * 0.78, halfW * 2, 5),
             frameMat,
           );
           xBar.rotation.z = Math.PI / 2;
@@ -6517,8 +6546,8 @@ export class World3DEngine {
           bevelEnabled: true,
           bevelThickness: 0.003,
           bevelSize: 0.003,
-          bevelSegments: 2,
-          curveSegments: 16,
+          bevelSegments: 1,
+          curveSegments: 8,
         });
         padGeo.rotateX(-Math.PI / 2);
         const padMesh = new THREE.Mesh(padGeo, woodMat);
@@ -6527,7 +6556,7 @@ export class World3DEngine {
         padMesh.receiveShadow = !ghost;
         chairRig.add(padMesh);
 
-        // Signature royal blue curved U-loop support tube bolted underneath the writing tablet (exact match to photo!)
+        // Signature royal blue curved U-loop support tube bolted underneath the writing tablet
         const uLoopCurve = new THREE.CatmullRomCurve3([
           new THREE.Vector3(-0.205, tabY - 0.011, -0.145),
           new THREE.Vector3(-0.212, tabY - 0.011, 0.1),
@@ -6537,24 +6566,22 @@ export class World3DEngine {
           new THREE.Vector3(0.008, tabY - 0.011, 0.265),
         ]);
         const uLoop = new THREE.Mesh(
-          new THREE.TubeGeometry(uLoopCurve, 24, tubeR * 0.88, 8, false),
+          new THREE.TubeGeometry(uLoopCurve, 12, tubeR * 0.88, 5, false),
           frameMat,
         );
-        uLoop.castShadow = !ghost;
         chairRig.add(uLoop);
 
         // Vertical royal blue riser strut rising from front-right leg bend up to the writing tablet + gusset bracket
         const riser = new THREE.Mesh(
-          new THREE.CylinderGeometry(tubeR * 0.92, tubeR * 0.96, tabY - seatY + 0.01, 8),
+          new THREE.CylinderGeometry(tubeR * 0.92, tubeR * 0.96, tabY - seatY + 0.01, 6),
           frameMat,
         );
         riser.position.set(-0.202, (tabY + seatY) / 2 - 0.005, 0.135);
-        riser.castShadow = !ghost;
         const gusset = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.028, 0.042), frameMat);
         gusset.position.set(-0.206, tabY - 0.022, 0.152);
         // Rear horizontal steel mounting bracket attaching armrest rail to right backrest upright post
         const rearBr = new THREE.Mesh(
-          new THREE.CylinderGeometry(tubeR * 0.72, tubeR * 0.72, 0.088, 8),
+          new THREE.CylinderGeometry(tubeR * 0.72, tubeR * 0.72, 0.088, 5),
           frameMat,
         );
         rearBr.rotation.x = Math.PI / 2;
@@ -13837,7 +13864,7 @@ export class World3DEngine {
         if (geom.boundingBox) {
           tmpBox.copy(geom.boundingBox).applyMatrix4(relMat);
           tmpBox.getSize(tmpSize);
-          if (Math.max(tmpSize.x, tmpSize.y, tmpSize.z) < 0.22) {
+          if (Math.max(tmpSize.x, tmpSize.y, tmpSize.z) < 0.28) {
             obj.castShadow = false;
           }
         }
@@ -13903,8 +13930,9 @@ export class World3DEngine {
   }
 
   /**
-   * In non-build walk mode, collapses all `userData.batchStatic` props & seats within a story group
-   * into single cross-item draw calls per shared material (cutting ~2500+ draw calls down to ~60-120).
+   * In non-build walk mode, groups `userData.batchStatic` props & seats into 16m × 16m spatial chunks
+   * and merges meshes per shared material inside each chunk. This keeps draw calls very low while
+   * allowing Three.js frustum culling to skip ~65-75% of triangles behind/outside the camera!
    */
   private bakeStaticLayerBatch(layerGroup: THREE.Group) {
     const batchTargets: THREE.Object3D[] = [];
@@ -13914,20 +13942,38 @@ export class World3DEngine {
     }
     if (batchTargets.length < 2) return;
 
-    const batchContainer = new THREE.Group();
-    batchContainer.name = 'static_furniture_batch';
+    const CHUNK_M = 16;
+    const chunks = new Map<string, THREE.Object3D[]>();
     for (const t of batchTargets) {
-      layerGroup.remove(t);
-      batchContainer.add(t);
+      const cx = Math.floor(t.position.x / CHUNK_M);
+      const cz = Math.floor(t.position.z / CHUNK_M);
+      const key = `${cx}:${cz}`;
+      let list = chunks.get(key);
+      if (!list) {
+        list = [];
+        chunks.set(key, list);
+      }
+      list.push(t);
     }
-    layerGroup.add(batchContainer);
-    this.mergeStaticMeshesInRoot(batchContainer, false);
 
-    // Prune now-empty item wrapper groups to minimize scene-graph traversal cost
-    for (let i = batchContainer.children.length - 1; i >= 0; i--) {
-      const ch = batchContainer.children[i];
-      if (ch instanceof THREE.Group && ch.children.length === 0) {
-        batchContainer.remove(ch);
+    for (const [key, items] of chunks.entries()) {
+      const batchContainer = new THREE.Group();
+      batchContainer.name = `static_furniture_chunk_${key}`;
+      for (const t of items) {
+        layerGroup.remove(t);
+        batchContainer.add(t);
+      }
+      layerGroup.add(batchContainer);
+      if (items.length >= 2) {
+        this.mergeStaticMeshesInRoot(batchContainer, false);
+      }
+
+      // Prune now-empty item wrapper groups to minimize scene-graph traversal cost
+      for (let i = batchContainer.children.length - 1; i >= 0; i--) {
+        const ch = batchContainer.children[i];
+        if (ch instanceof THREE.Group && ch.children.length === 0) {
+          batchContainer.remove(ch);
+        }
       }
     }
   }

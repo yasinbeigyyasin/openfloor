@@ -7,7 +7,81 @@ import { toFaDigits, type Locale, type Translations } from '../i18n/translations
 
 export type GraphicsQuality = 'eco' | 'balanced' | 'high';
 
-export interface SpaceSettings {
+export type ResolutionScale = 0.7 | 0.85 | 1 | 1.25 | 1.5;
+
+export interface GraphicsOptions {
+  graphicsQuality: GraphicsQuality;
+  shadowsEnabled: boolean;
+  resolutionScale: ResolutionScale;
+  showFps: boolean;
+}
+
+const GRAPHICS_STORAGE_KEY = 'openfloor:graphics_v1';
+
+export function getPresetGraphics(quality: GraphicsQuality): Omit<GraphicsOptions, 'showFps'> {
+  if (quality === 'eco') {
+    return { graphicsQuality: 'eco', shadowsEnabled: false, resolutionScale: 0.85 };
+  }
+  if (quality === 'high') {
+    return { graphicsQuality: 'high', shadowsEnabled: true, resolutionScale: 1.5 };
+  }
+  return { graphicsQuality: 'balanced', shadowsEnabled: true, resolutionScale: 1 };
+}
+
+export function loadSavedGraphics(): GraphicsOptions {
+  const fallback: GraphicsOptions = {
+    ...getPresetGraphics('balanced'),
+    showFps: false,
+  };
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = localStorage.getItem(GRAPHICS_STORAGE_KEY);
+    if (!raw) return fallback;
+    const p = JSON.parse(raw) as Partial<GraphicsOptions>;
+    const q: GraphicsQuality =
+      p.graphicsQuality === 'eco' || p.graphicsQuality === 'high' || p.graphicsQuality === 'balanced'
+        ? p.graphicsQuality
+        : 'balanced';
+    const preset = getPresetGraphics(q);
+    const validRes = [0.7, 0.85, 1, 1.25, 1.5] as const;
+    const res = validRes.includes(p.resolutionScale as ResolutionScale)
+      ? (p.resolutionScale as ResolutionScale)
+      : preset.resolutionScale;
+    return {
+      graphicsQuality: q,
+      shadowsEnabled: typeof p.shadowsEnabled === 'boolean' ? p.shadowsEnabled : preset.shadowsEnabled,
+      resolutionScale: res,
+      showFps: Boolean(p.showFps),
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveGraphicsOptions(opts: GraphicsOptions): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(GRAPHICS_STORAGE_KEY, JSON.stringify(opts));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function computeEffectiveDpr(
+  rawDpr: number,
+  quality: GraphicsQuality,
+  resolutionScale?: number,
+): number {
+  const safeRaw = Number.isFinite(rawDpr) && rawDpr > 0 ? rawDpr : 1;
+  if (typeof resolutionScale === 'number' && Number.isFinite(resolutionScale)) {
+    const clampedScale = Math.max(0.55, Math.min(2, resolutionScale));
+    const maxCap = quality === 'high' ? Math.min(safeRaw, 2) : Math.min(safeRaw, 1.5);
+    return Number(Math.max(0.6, Math.min(2, clampedScale <= 1 ? clampedScale : Math.min(maxCap, clampedScale))).toFixed(2));
+  }
+  return quality === 'eco' ? 1 : quality === 'high' ? Math.min(safeRaw, 2) : Math.min(safeRaw, 1.5);
+}
+
+export interface SpaceSettings extends GraphicsOptions {
   masterVolume: number;
   hearingRadius: number;
   headTracked: boolean;
@@ -16,7 +90,6 @@ export interface SpaceSettings {
   showAcousticRays: boolean;
   showMiniMap: boolean;
   selectedMicId: string;
-  graphicsQuality: GraphicsQuality;
 }
 
 interface SettingsModalProps {
@@ -209,7 +282,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <button
                       key={q.id}
                       type="button"
-                      onClick={() => onChange({ graphicsQuality: q.id })}
+                      onClick={() => onChange(getPresetGraphics(q.id))}
                       className={`rounded-xl px-2.5 py-2 text-[11px] font-semibold border transition cursor-pointer ${
                         active
                           ? 'bg-[#1c1917] text-[#fffcf7] border-[#1c1917]'
@@ -221,6 +294,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   );
                 })}
               </div>
+              <div className="pt-1 flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-[#57514a]">
+                  {locale === 'fa' ? 'وضوح تصویر' : 'Resolution'}
+                </span>
+                <div dir="ltr" className="flex items-center gap-1">
+                  {([0.7, 0.85, 1, 1.25, 1.5] as const).map((sc) => (
+                    <button
+                      key={sc}
+                      type="button"
+                      onClick={() => onChange({ resolutionScale: sc })}
+                      className={`rounded-lg px-2 py-1 text-[10px] font-bold border transition cursor-pointer ${
+                        settings.resolutionScale === sc
+                          ? 'bg-[#1c1917] text-white border-[#1c1917]'
+                          : 'bg-white/75 text-[#3a342e] border-[#1c1917]/10 hover:bg-white'
+                      }`}
+                    >
+                      {sc === 1.5 ? 'HD' : `${Math.round(sc * 100)}%`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <ToggleRow
+                label={locale === 'fa' ? 'سایه‌های زنده خورشید' : 'Live sun shadows'}
+                checked={settings.shadowsEnabled}
+                onChange={(v) => onChange({ shadowsEnabled: v })}
+              />
+              <ToggleRow
+                label={locale === 'fa' ? 'نمایش شمارنده FPS' : 'Show FPS counter'}
+                checked={settings.showFps}
+                onChange={(v) => onChange({ showFps: v })}
+              />
             </div>
           </section>
 

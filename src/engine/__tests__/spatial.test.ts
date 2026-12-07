@@ -4867,4 +4867,30 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(lateCar.y + lateCar.h * 0.5).toBeCloseTo(640, 1);
     expect(lateDoor.doorOpen).toBe(false);
   });
+
+  it('53. Graphics settings presets and DPR scaling clamp cleanly across devices', async () => {
+    const { computeEffectiveDpr, getPresetGraphics } = await import('../../components/SettingsModal');
+    expect(getPresetGraphics('eco')).toEqual({
+      graphicsQuality: 'eco',
+      shadowsEnabled: false,
+      resolutionScale: 0.85,
+    });
+    expect(getPresetGraphics('balanced')).toEqual({
+      graphicsQuality: 'balanced',
+      shadowsEnabled: true,
+      resolutionScale: 1,
+    });
+    expect(getPresetGraphics('high')).toEqual({
+      graphicsQuality: 'high',
+      shadowsEnabled: true,
+      resolutionScale: 1.5,
+    });
+    // Downscaling works even on 1x screens; upscaling respects device DPR cap
+    expect(computeEffectiveDpr(1, 'balanced', 0.7)).toBe(0.7);
+    expect(computeEffectiveDpr(2, 'balanced', 0.85)).toBe(0.85);
+    expect(computeEffectiveDpr(3, 'balanced', 1.5)).toBe(1.5);
+    expect(computeEffectiveDpr(1, 'high', 1.5)).toBe(1);
+    expect(computeEffectiveDpr(3, 'high', 2.5)).toBe(2);
+    expect(computeEffectiveDpr(NaN, 'eco', 0.1)).toBe(0.6);
+  });
 });

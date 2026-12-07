@@ -11,10 +11,17 @@ import {
   Maximize2,
   Mic,
   MicOff,
+  SlidersHorizontal,
   Smartphone,
   Users,
+  X,
 } from 'lucide-react';
 import type { Locale } from '../i18n/translations';
+import {
+  getPresetGraphics,
+  type GraphicsOptions,
+  type ResolutionScale,
+} from './SettingsModal';
 
 export interface TouchDriveState {
   throttle: number;
@@ -180,13 +187,167 @@ interface MinimalPlayHudProps {
   micLevel: number;
   totalOnline: number;
   connectionStatus: 'connecting' | 'connected' | 'reconnecting' | 'offline';
+  graphics: GraphicsOptions;
+  fps: number;
+  onChangeGraphics: (patch: Partial<GraphicsOptions>) => void;
   onToggleMic: () => void;
   onCopyInvite: () => void;
   onLeave: () => void;
 }
 
+const RES_CHOICES: readonly ResolutionScale[] = [0.7, 0.85, 1, 1.25, 1.5];
+
+const GraphicsPopoverCard: React.FC<{
+  locale: Locale;
+  graphics: GraphicsOptions;
+  fps: number;
+  onChange: (patch: Partial<GraphicsOptions>) => void;
+  onClose: () => void;
+}> = ({ locale, graphics, fps, onChange, onClose }) => {
+  const fa = locale === 'fa';
+  const fpsTone =
+    fps >= 50 ? 'text-emerald-300' : fps >= 32 ? 'text-amber-300' : 'text-rose-300';
+
+  return (
+    <div
+      dir={fa ? 'rtl' : 'ltr'}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      className="pointer-events-auto w-[272px] rounded-2xl border border-white/18 bg-[#181512]/90 p-3 text-white shadow-2xl backdrop-blur-xl select-none"
+    >
+      <div className="mb-2.5 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <SlidersHorizontal className="h-3.5 w-3.5 text-[#f0a58a]" />
+          <span className="text-xs font-bold tracking-tight">
+            {fa ? 'تنظیمات گرافیک' : 'Graphics Settings'}
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <span
+            dir="ltr"
+            className={`rounded-full bg-white/10 px-2 py-0.5 font-mono text-[10px] font-bold ${fpsTone}`}
+          >
+            {fps > 0 ? `${fps} FPS` : '-- FPS'}
+          </span>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={fa ? 'بستن' : 'Close'}
+            className="flex h-6 w-6 items-center justify-center rounded-full bg-white/10 text-white/75 hover:bg-white/20 hover:text-white transition cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Quality presets */}
+      <div className="grid grid-cols-3 gap-1.5">
+        {(
+          [
+            { id: 'eco', fa: '⚡ سبک', en: '⚡ Fast' },
+            { id: 'balanced', fa: '✨ متعادل', en: '✨ Balanced' },
+            { id: 'high', fa: '💎 بالا', en: '💎 High' },
+          ] as const
+        ).map((q) => {
+          const active = graphics.graphicsQuality === q.id;
+          return (
+            <button
+              key={q.id}
+              type="button"
+              onClick={() => onChange(getPresetGraphics(q.id))}
+              className={`rounded-xl border px-2 py-1.5 text-[11px] font-semibold transition active:scale-95 cursor-pointer ${
+                active
+                  ? 'border-[#d97757] bg-[#d97757] text-white shadow-sm'
+                  : 'border-white/12 bg-white/8 text-white/85 hover:bg-white/15'
+              }`}
+            >
+              {fa ? q.fa : q.en}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Resolution scale */}
+      <div className="mt-2.5 flex flex-col gap-1">
+        <div className="flex items-center justify-between text-[10.5px] text-white/70">
+          <span>{fa ? 'وضوح تصویر (کیفیت رندر)' : 'Render resolution'}</span>
+          <span dir="ltr" className="font-mono font-bold text-white/95">
+            {graphics.resolutionScale === 1.5
+              ? 'HD (150%)'
+              : `${Math.round(graphics.resolutionScale * 100)}%`}
+          </span>
+        </div>
+        <div dir="ltr" className="grid grid-cols-5 gap-1">
+          {RES_CHOICES.map((sc) => {
+            const active = graphics.resolutionScale === sc;
+            return (
+              <button
+                key={sc}
+                type="button"
+                onClick={() => onChange({ resolutionScale: sc })}
+                className={`rounded-lg border py-1 text-[10px] font-bold transition active:scale-95 cursor-pointer ${
+                  active
+                    ? 'border-white bg-white text-[#181512]'
+                    : 'border-white/12 bg-white/8 text-white/80 hover:bg-white/15'
+                }`}
+              >
+                {sc === 1.5 ? 'HD' : `${Math.round(sc * 100)}%`}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Shadows + FPS toggles */}
+      <div className="mt-2.5 flex flex-col gap-1.5 border-t border-white/10 pt-2.5">
+        <button
+          type="button"
+          onClick={() => onChange({ shadowsEnabled: !graphics.shadowsEnabled })}
+          className="flex items-center justify-between rounded-xl px-1.5 py-1 hover:bg-white/8 transition cursor-pointer"
+        >
+          <span className="text-[11px] font-medium text-white/90">
+            {fa ? 'سایه‌های خورشید' : 'Sun shadows'}
+          </span>
+          <span
+            className={`relative h-5 w-9 rounded-full transition-colors ${
+              graphics.shadowsEnabled ? 'bg-[#d97757]' : 'bg-white/20'
+            }`}
+          >
+            <span
+              className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                graphics.shadowsEnabled ? 'translate-x-4' : 'translate-x-0'
+              }`}
+            />
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onChange({ showFps: !graphics.showFps })}
+          className="flex items-center justify-between rounded-xl px-1.5 py-1 hover:bg-white/8 transition cursor-pointer"
+        >
+          <span className="text-[11px] font-medium text-white/90">
+            {fa ? 'نمایش FPS روی صفحه' : 'Show FPS badge'}
+          </span>
+          <span
+            className={`relative h-5 w-9 rounded-full transition-colors ${
+              graphics.showFps ? 'bg-emerald-500' : 'bg-white/20'
+            }`}
+          >
+            <span
+              className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                graphics.showFps ? 'translate-x-4' : 'translate-x-0'
+              }`}
+            />
+          </span>
+        </button>
+      </div>
+    </div>
+  );
+};
+
 /**
- * Ultra-minimal online play HUD: ONLY mic button, leave button, and a tiny online count pill (tap to copy link).
+ * Ultra-minimal online play HUD: mic button, compact graphics settings popover, leave button, and online count pill.
  */
 export const MinimalPlayHud: React.FC<MinimalPlayHudProps> = ({
   locale,
@@ -196,13 +357,19 @@ export const MinimalPlayHud: React.FC<MinimalPlayHudProps> = ({
   micLevel,
   totalOnline,
   connectionStatus,
+  graphics,
+  fps,
+  onChangeGraphics,
   onToggleMic,
   onCopyInvite,
   onLeave,
 }) => {
+  const [gfxOpen, setGfxOpen] = useState(false);
   const fa = locale === 'fa';
   const liveMic = micOn || pttActive;
   const ringScale = liveMic ? 1 + Math.min(0.32, micLevel * 0.6) : 1;
+  const fpsTone =
+    fps >= 50 ? 'text-emerald-300' : fps >= 32 ? 'text-amber-300' : 'text-rose-300';
   const statusDot =
     connectionStatus === 'connected'
       ? 'bg-emerald-400'
@@ -213,62 +380,113 @@ export const MinimalPlayHud: React.FC<MinimalPlayHudProps> = ({
   if (isTouch) {
     // Mobile landscape: keep the entire bottom half 100% clear for joystick & thumb action buttons
     return (
-      <div
-        dir="ltr"
-        className="pointer-events-none fixed inset-x-0 top-0 z-30 flex items-center justify-between px-3 pt-2.5"
-        style={{
-          paddingTop: 'max(10px, env(safe-area-inset-top))',
-          paddingLeft: 'max(14px, env(safe-area-inset-left))',
-          paddingRight: 'max(14px, env(safe-area-inset-right))',
-        }}
-      >
-        {/* Tiny online pill (tap to copy invite link) */}
-        <button
-          type="button"
-          onClick={onCopyInvite}
-          onPointerDown={(e) => e.stopPropagation()}
-          title={fa ? 'کپی لینک دعوت آنلاین' : 'Copy invite link'}
-          className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-white/18 bg-[#181512]/65 px-3 py-1.5 text-xs font-semibold text-white/95 backdrop-blur-md active:scale-95 transition cursor-pointer shadow-md"
+      <>
+        <div
+          dir="ltr"
+          className="pointer-events-none fixed inset-x-0 top-0 z-30 flex items-center justify-between px-3 pt-2.5"
+          style={{
+            paddingTop: 'max(10px, env(safe-area-inset-top))',
+            paddingLeft: 'max(14px, env(safe-area-inset-left))',
+            paddingRight: 'max(14px, env(safe-area-inset-right))',
+          }}
         >
-          <span className={`h-2 w-2 rounded-full ${statusDot}`} />
-          <Users className="h-3.5 w-3.5 text-white/75" />
-          <span>{totalOnline}</span>
-          <Link2 className="h-3 w-3 text-white/55 ms-0.5" />
-        </button>
-
-        {/* Minimal Mic + Leave buttons */}
-        <div className="pointer-events-auto flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onToggleMic}
-            onPointerDown={(e) => e.stopPropagation()}
-            aria-label={liveMic ? (fa ? 'بستن میکروفون' : 'Mute mic') : fa ? 'باز کردن میکروفون' : 'Unmute mic'}
-            className={`relative flex h-11 w-11 items-center justify-center rounded-full border shadow-lg backdrop-blur-md active:scale-92 transition cursor-pointer ${
-              liveMic
-                ? 'border-emerald-300/60 bg-emerald-600/90 text-white'
-                : 'border-white/18 bg-[#181512]/72 text-white/90'
-            }`}
-          >
-            {liveMic && (
+          {/* Tiny online pill (tap to copy invite link) + optional live FPS badge */}
+          <div className="pointer-events-auto flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onCopyInvite}
+              onPointerDown={(e) => e.stopPropagation()}
+              title={fa ? 'کپی لینک دعوت آنلاین' : 'Copy invite link'}
+              className="inline-flex items-center gap-1.5 rounded-full border border-white/18 bg-[#181512]/65 px-3 py-1.5 text-xs font-semibold text-white/95 backdrop-blur-md active:scale-95 transition cursor-pointer shadow-md"
+            >
+              <span className={`h-2 w-2 rounded-full ${statusDot}`} />
+              <Users className="h-3.5 w-3.5 text-white/75" />
+              <span>{totalOnline}</span>
+              <Link2 className="h-3 w-3 text-white/55 ms-0.5" />
+            </button>
+            {graphics.showFps && fps > 0 && (
               <span
-                className="pointer-events-none absolute inset-0 rounded-full border-2 border-emerald-300/70 transition-transform duration-75"
-                style={{ transform: `scale(${ringScale})` }}
-              />
+                className={`rounded-full border border-white/14 bg-[#181512]/65 px-2.5 py-1 font-mono text-[10.5px] font-bold backdrop-blur-md shadow-md ${fpsTone}`}
+              >
+                {fps} FPS
+              </span>
             )}
-            {liveMic ? <Mic className="h-5 w-5" /> : <MicOff className="h-5 w-5" />}
-          </button>
+          </div>
 
-          <button
-            type="button"
-            onClick={onLeave}
-            onPointerDown={(e) => e.stopPropagation()}
-            aria-label={fa ? 'خروج' : 'Leave'}
-            className="flex h-11 w-11 items-center justify-center rounded-full border border-rose-300/35 bg-rose-600/85 text-white shadow-lg backdrop-blur-md active:scale-92 transition cursor-pointer"
-          >
-            <LogOut className="h-4.5 w-4.5" />
-          </button>
+          {/* Minimal Graphics + Mic + Leave buttons */}
+          <div className="pointer-events-auto flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setGfxOpen((v) => !v)}
+              onPointerDown={(e) => e.stopPropagation()}
+              aria-label={fa ? 'تنظیمات گرافیک' : 'Graphics settings'}
+              className={`flex h-11 w-11 items-center justify-center rounded-full border shadow-lg backdrop-blur-md active:scale-92 transition cursor-pointer ${
+                gfxOpen
+                  ? 'border-[#d97757]/80 bg-[#d97757]/90 text-white'
+                  : 'border-white/18 bg-[#181512]/72 text-white/90'
+              }`}
+            >
+              <SlidersHorizontal className="h-4.5 w-4.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleMic}
+              onPointerDown={(e) => e.stopPropagation()}
+              aria-label={liveMic ? (fa ? 'بستن میکروفون' : 'Mute mic') : fa ? 'باز کردن میکروفون' : 'Unmute mic'}
+              className={`relative flex h-11 w-11 items-center justify-center rounded-full border shadow-lg backdrop-blur-md active:scale-92 transition cursor-pointer ${
+                liveMic
+                  ? 'border-emerald-300/60 bg-emerald-600/90 text-white'
+                  : 'border-white/18 bg-[#181512]/72 text-white/90'
+              }`}
+            >
+              {liveMic && (
+                <span
+                  className="pointer-events-none absolute inset-0 rounded-full border-2 border-emerald-300/70 transition-transform duration-75"
+                  style={{ transform: `scale(${ringScale})` }}
+                />
+              )}
+              {liveMic ? <Mic className="h-5 w-5" /> : <MicOff className="h-5 w-5" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={onLeave}
+              onPointerDown={(e) => e.stopPropagation()}
+              aria-label={fa ? 'خروج' : 'Leave'}
+              className="flex h-11 w-11 items-center justify-center rounded-full border border-rose-300/35 bg-rose-600/85 text-white shadow-lg backdrop-blur-md active:scale-92 transition cursor-pointer"
+            >
+              <LogOut className="h-4.5 w-4.5" />
+            </button>
+          </div>
         </div>
-      </div>
+
+        {gfxOpen && (
+          <div
+            className="fixed inset-0 z-40"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              setGfxOpen(false);
+            }}
+          >
+            <div
+              className="fixed top-16 right-3"
+              style={{
+                top: 'calc(max(10px, env(safe-area-inset-top)) + 52px)',
+                right: 'max(14px, env(safe-area-inset-right))',
+              }}
+            >
+              <GraphicsPopoverCard
+                locale={locale}
+                graphics={graphics}
+                fps={fps}
+                onChange={onChangeGraphics}
+                onClose={() => setGfxOpen(false)}
+              />
+            </div>
+          </div>
+        )}
+      </>
     );
   }
 
@@ -277,8 +495,16 @@ export const MinimalPlayHud: React.FC<MinimalPlayHudProps> = ({
     <>
       <div
         dir={fa ? 'rtl' : 'ltr'}
-        className="pointer-events-none fixed top-4 inset-x-4 z-30 flex items-center justify-end"
+        className="pointer-events-none fixed top-4 inset-x-4 z-30 flex items-center justify-end gap-2"
       >
+        {graphics.showFps && fps > 0 && (
+          <span
+            dir="ltr"
+            className={`pointer-events-none rounded-full border border-white/14 bg-[#181512]/68 px-3 py-1.5 font-mono text-[11px] font-bold shadow-lg backdrop-blur-md ${fpsTone}`}
+          >
+            {fps} FPS
+          </span>
+        )}
         <button
           type="button"
           onClick={onCopyInvite}
@@ -292,10 +518,26 @@ export const MinimalPlayHud: React.FC<MinimalPlayHudProps> = ({
         </button>
       </div>
 
+      {gfxOpen && (
+        <div
+          className="fixed inset-0 z-30"
+          onPointerDown={() => setGfxOpen(false)}
+        />
+      )}
+
       <div
         dir={fa ? 'rtl' : 'ltr'}
-        className="pointer-events-none fixed bottom-4 left-1/2 z-30 -translate-x-1/2"
+        className="pointer-events-none fixed bottom-4 left-1/2 z-40 flex -translate-x-1/2 flex-col items-center gap-2.5"
       >
+        {gfxOpen && (
+          <GraphicsPopoverCard
+            locale={locale}
+            graphics={graphics}
+            fps={fps}
+            onChange={onChangeGraphics}
+            onClose={() => setGfxOpen(false)}
+          />
+        )}
         <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-white/16 bg-[#181512]/74 p-1.5 shadow-2xl backdrop-blur-xl">
           <button
             type="button"
@@ -322,6 +564,20 @@ export const MinimalPlayHud: React.FC<MinimalPlayHudProps> = ({
                   ? 'میکروفون خاموش'
                   : 'Muted'}
             </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setGfxOpen((v) => !v)}
+            title={fa ? 'تنظیمات گرافیک' : 'Graphics settings'}
+            className={`inline-flex h-11 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold transition active:scale-95 cursor-pointer ${
+              gfxOpen
+                ? 'bg-[#d97757] text-white shadow-md'
+                : 'bg-white/10 text-white/95 hover:bg-white/18'
+            }`}
+          >
+            <SlidersHorizontal className="h-4 w-4" />
+            <span>{fa ? 'گرافیک' : 'Graphics'}</span>
           </button>
 
           <button

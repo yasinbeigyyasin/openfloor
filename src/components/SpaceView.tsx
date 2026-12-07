@@ -167,7 +167,12 @@ import { TopBar } from './TopBar';
 import { BottomDock } from './BottomDock';
 import { VideoStage, type ScreenShareItem, type VideoTileItem } from './VideoStage';
 import { SidePanel, type DemoListItem, type PeerListItem } from './SidePanel';
-import { SettingsModal, type SpaceSettings } from './SettingsModal';
+import {
+  loadSavedGraphics,
+  saveGraphicsOptions,
+  SettingsModal,
+  type SpaceSettings,
+} from './SettingsModal';
 import { MiniMap } from './MiniMap';
 import {
   LandscapeGuard,
@@ -227,6 +232,9 @@ const DEFAULT_SETTINGS: SpaceSettings = {
   showMiniMap: true,
   selectedMicId: '',
   graphicsQuality: 'balanced',
+  shadowsEnabled: true,
+  resolutionScale: 1,
+  showFps: false,
 };
 
 export const SpaceView: React.FC<SpaceViewProps> = ({
@@ -346,7 +354,30 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatScope, setChatScope] = useState<ChatScope>('nearby');
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settings, setSettings] = useState<SpaceSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<SpaceSettings>(() => ({
+    ...DEFAULT_SETTINGS,
+    ...loadSavedGraphics(),
+  }));
+  const [liveFps, setLiveFps] = useState(0);
+  const updateSettings = useCallback((patch: Partial<SpaceSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      if (
+        patch.graphicsQuality !== undefined ||
+        patch.shadowsEnabled !== undefined ||
+        patch.resolutionScale !== undefined ||
+        patch.showFps !== undefined
+      ) {
+        saveGraphicsOptions({
+          graphicsQuality: next.graphicsQuality,
+          shadowsEnabled: next.shadowsEnabled,
+          resolutionScale: next.resolutionScale,
+          showFps: next.showFps,
+        });
+      }
+      return next;
+    });
+  }, []);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [hud, setHud] = useState<HudSnapshot>({
     selfX: 1012,
@@ -2772,11 +2803,27 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     let lastFrame = performance.now();
     let lastHudSync = 0;
     let lastProximitySync = 0;
+    let lastAcousticSync = 0;
+    let fpsFrames = 0;
+    let fpsWindowStart = lastFrame;
+    const demoLinkCache = new Map<string, ReturnType<typeof computeAcousticLink>>();
 
     const frame = (now: number) => {
       const dt = Math.min(0.05, Math.max(0.001, (now - lastFrame) / 1000));
       lastFrame = now;
       const timeSec = now / 1000;
+
+      // Lightweight live FPS sampler (updates React state at most once per 650ms)
+      fpsFrames += 1;
+      const fpsElapsed = now - fpsWindowStart;
+      if (fpsElapsed >= 650) {
+        const measured = Math.round((fpsFrames * 1000) / fpsElapsed);
+        fpsFrames = 0;
+        fpsWindowStart = now;
+        setLiveFps((prev) => (prev === measured ? prev : measured));
+      }
+      const doAcoustic = now - lastAcousticSync >= 60;
+      if (doAcoustic) lastAcousticSync = now;
 
       const curMap = mapRef.current;
       const curSettings = settingsRef.current;
@@ -3299,44 +3346,50 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         }
         p.audioLevel = audioEngine.getPeerAudioLevel(p.id);
 
-        const link = computeAcousticLink({
-          map: curMap,
-          listenerX: self.renderX,
-          listenerY: self.renderY,
-          listenerFacing: earFacing,
-          listenerZoneId: self.zoneId,
-          sourceX: p.renderX,
-          sourceY: p.renderY,
-          sourceZoneId: p.zoneId,
-          maxDistance: effectiveHearingPx,
-          wallOcclusionEnabled: curSettings.wallOcclusion,
-          headTracked: earHeadTracked,
-        });
-        p.link = link;
-        audioEngine.updatePeerSpatial(p.id, p.renderX, p.renderY, link);
-        peersArr.push(p);
-      }
-
-      // 4. Update synthesized spatial Demo Sources through exact same HRTF + wall occlusion
-      const demoRenderList: RenderDemoSource[] = [];
-      const demoCtrl = demoCtrlRef.current;
-      if (demoEnabledRef.current && demoCtrl) {
-        for (const def of curMap.demoSources) {
-          const demoMaxPx = def.maxDistance ? Math.round(def.maxDistance * scaleFactor) : Math.round(480 * scaleFactor);
+        if (doAcoustic || !p.link) {
           const link = computeAcousticLink({
             map: curMap,
             listenerX: self.renderX,
             listenerY: self.renderY,
             listenerFacing: earFacing,
             listenerZoneId: self.zoneId,
-            sourceX: def.x,
-            sourceY: def.y,
-            sourceZoneId: def.zoneId,
-            maxDistance: Math.max(effectiveHearingPx, demoMaxPx),
+            sourceX: p.renderX,
+            sourceY: p.renderY,
+            sourceZoneId: p.zoneId,
+            maxDistance: effectiveHearingPx,
             wallOcclusionEnabled: curSettings.wallOcclusion,
             headTracked: earHeadTracked,
           });
-          demoCtrl.updateSpatial(def.id, link);
+          p.link = link;
+          audioEngine.updatePeerSpatial(p.id, p.renderX, p.renderY, link);
+        }
+        peersArr.push(p);
+      }
+
+      // 4. Update synthesized spatial Demo Sources through exact same HRTF + wall occlusion (throttled ~16Hz)
+      const demoRenderList: RenderDemoSource[] = [];
+      const demoCtrl = demoCtrlRef.current;
+      if (demoEnabledRef.current && demoCtrl) {
+        for (const def of curMap.demoSources) {
+          let link = demoLinkCache.get(def.id);
+          if (doAcoustic || !link) {
+            const demoMaxPx = def.maxDistance ? Math.round(def.maxDistance * scaleFactor) : Math.round(480 * scaleFactor);
+            link = computeAcousticLink({
+              map: curMap,
+              listenerX: self.renderX,
+              listenerY: self.renderY,
+              listenerFacing: earFacing,
+              listenerZoneId: self.zoneId,
+              sourceX: def.x,
+              sourceY: def.y,
+              sourceZoneId: def.zoneId,
+              maxDistance: Math.max(effectiveHearingPx, demoMaxPx),
+              wallOcclusionEnabled: curSettings.wallOcclusion,
+              headTracked: earHeadTracked,
+            });
+            demoLinkCache.set(def.id, link);
+            demoCtrl.updateSpatial(def.id, link);
+          }
           demoRenderList.push({
             def,
             speaking: demoCtrl.isSpeaking(def.id),
@@ -3406,7 +3459,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         if (vw > 0 && vh > 0) {
           if (is3DRef.current && world3dRef.current) {
             try {
-              world3dRef.current.setGraphicsQuality(curSettings.graphicsQuality);
+              world3dRef.current.setGraphicsQuality(curSettings.graphicsQuality, {
+                shadowsEnabled: curSettings.shadowsEnabled,
+                resolutionScale: curSettings.resolutionScale,
+              });
               world3dRef.current.resize(vw, vh);
               world3dRef.current.render({
                 map: curMap,
@@ -8265,7 +8321,19 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           </div>
         )}
 
-      {/* Minimal online play HUD (mic + leave + online pill) OR full Bottom Meeting Dock */}
+      {/* Optional live FPS badge in full (builder/meeting) mode */}
+      {!isPlayOnly && settings.showFps && liveFps > 0 && (
+        <div
+          dir="ltr"
+          className={`pointer-events-none fixed bottom-4 left-4 z-30 rounded-full border border-white/15 bg-[#181512]/72 px-2.5 py-1 font-mono text-[11px] font-bold shadow-md backdrop-blur-md ${
+            liveFps >= 50 ? 'text-emerald-300' : liveFps >= 32 ? 'text-amber-300' : 'text-rose-300'
+          }`}
+        >
+          {liveFps} FPS
+        </div>
+      )}
+
+      {/* Minimal online play HUD (mic + graphics + leave + online pill) OR full Bottom Meeting Dock */}
       {isPlayOnly ? (
         <MinimalPlayHud
           locale={locale}
@@ -8275,6 +8343,14 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           micLevel={hud.micLevel}
           totalOnline={hud.peerItems.length + 1}
           connectionStatus={connectionStatus}
+          graphics={{
+            graphicsQuality: settings.graphicsQuality,
+            shadowsEnabled: settings.shadowsEnabled,
+            resolutionScale: settings.resolutionScale,
+            showFps: settings.showFps,
+          }}
+          fps={liveFps}
+          onChangeGraphics={(patch) => updateSettings(patch)}
           onToggleMic={() => void toggleMic()}
           onCopyInvite={handleCopyInvite}
           onLeave={onLeave}
@@ -8321,7 +8397,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           settings={settings}
           currentMapId={mapId}
           hasTurn={hasTurn}
-          onChange={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
+          onChange={(patch) => updateSettings(patch)}
           onSelectMic={(id) => void selectMicDevice(id)}
           onSwitchMap={handleSwitchMap}
           onClose={() => setSettingsOpen(false)}
