@@ -22,6 +22,7 @@ import {
   findSupportingLowerWallTopY,
   getBalconyOpenSide,
   getBalconyParapetHeightM,
+  getBalconyWorldBaseY,
   getDaisHeightM,
   getFloorElevation,
   getFloorSlabBaseElevation,
@@ -30,6 +31,7 @@ import {
   getStoryBaseY,
   getStoryBuildPlaneY,
   getWallBaseElevation,
+  getWallEffectiveHeightM,
   getWallMountBaseElevation,
   getWallWorldBaseY,
   hasStackedUpperWall,
@@ -1659,10 +1661,44 @@ export class World3DEngine {
       const lowerTopY = wallLvl >= 1 ? findSupportingLowerWallTopY(map, wall) : null;
       const stackedOnLower = lowerTopY !== null;
       const suppressCap = wallLvl < 2 && hasStackedUpperWall(map, wall);
-      const obj = this.buildWallObject(wall, false, join, wallWorldY, {
+      // When an upper-story structural wall stacks directly above a lower-story wall while an adjacent
+      // raised floor slab lifts `wallWorldY` above `lowerTopY` (e.g. 4.45m vs 4.05m stair-aligned deck),
+      // extend the exterior masonry seamlessly down to `lowerTopY` so NO white slab-core band or corner
+      // air gap breaks the facade between Floor 1 & Floor 2!
+      const canDropSkirt =
+        stackedOnLower &&
+        lowerTopY !== null &&
+        wallWorldY > lowerTopY + 0.005 &&
+        (wall.material === 'brick' ||
+          wall.material === 'cement' ||
+          wall.material === 'solid' ||
+          (wall.material === 'glass' && wall.id.startsWith('win_')));
+      const skirtDropM = canDropSkirt ? Number((wallWorldY - lowerTopY!).toFixed(3)) : 0;
+      const renderWallY = skirtDropM > 0 ? lowerTopY! : wallWorldY;
+      const effWallH = getWallEffectiveHeightM(wall);
+      const renderWall: WallSegment =
+        skirtDropM > 0
+          ? {
+              ...wall,
+              heightM: Number((effWallH + skirtDropM).toFixed(3)),
+              ...(wall.material === 'glass' && wall.id.startsWith('win_')
+                ? {
+                    winSillM: Number(
+                      (
+                        (typeof wall.winSillM === 'number' && Number.isFinite(wall.winSillM)
+                          ? wall.winSillM
+                          : Math.min(0.86, effWallH * 0.3)) + skirtDropM
+                      ).toFixed(3),
+                    ),
+                  }
+                : {}),
+            }
+          : wall;
+      const obj = this.buildWallObject(renderWall, false, join, renderWallY, {
         suppressCap,
         stackedOnLower,
         isWorldY: true,
+        skirtDropM,
       });
       this.tagPickable(obj, { kind: 'wall', id: wall.id }, 0.08);
       if (isWallPlasterable(wall)) {
@@ -1793,6 +1829,8 @@ export class World3DEngine {
           const oy = Math.min(item.y + item.h, fl.y + fl.h) - Math.max(item.y, fl.y);
           return ox > 18 && oy > 18;
         });
+      const balconyInfo =
+        item.kind === 'brick_balcony' ? getBalconyWorldBaseY(map, item) : null;
       const obj = this.buildFurnitureObject(
         item,
         false,
@@ -1806,6 +1844,9 @@ export class World3DEngine {
           return false;
         },
         coveredByUpperFloor,
+        balconyInfo
+          ? { slabT: balconyInfo.slabT, onPillars: balconyInfo.supportedByPillars }
+          : undefined,
       );
       const levelBaseY = this.getStoryY(itemLvl);
       const elevOff =
@@ -1824,12 +1865,13 @@ export class World3DEngine {
         const botY = itemCy - Math.cos(rot) * (item.h / 2);
         const lowerBase = getFloorSlabBaseElevation(map, botX, botY, itemLvl, 0);
         obj.position.y = levelBaseY + lowerBase + elevOff;
+      } else if (item.kind === 'brick_balcony') {
+        obj.position.y = balconyInfo ? balconyInfo.deckY : getBalconyWorldBaseY(map, item).deckY;
       } else if (
         item.kind === 'tall_stairs' ||
         isDaisOrStageKind(item.kind) ||
         item.kind === 'roof_slab' ||
         item.kind === 'rooftop_deck' ||
-        item.kind === 'brick_balcony' ||
         item.kind === 'canopy'
       ) {
         const slabY =
@@ -2557,7 +2599,7 @@ export class World3DEngine {
     ghost = false,
     join?: WallEndJoin,
     baseElevM = 0,
-    stackOpts?: { suppressCap?: boolean; stackedOnLower?: boolean; isWorldY?: boolean },
+    stackOpts?: { suppressCap?: boolean; stackedOnLower?: boolean; isWorldY?: boolean; skirtDropM?: number },
   ): THREE.Object3D {
     const rawDx = wall.x2 - wall.x1;
     const rawDy = wall.y2 - wall.y1;
@@ -2594,6 +2636,10 @@ export class World3DEngine {
       : this.getStoryY(wall.level) + baseElevM;
     const suppressCap = Boolean(stackOpts?.suppressCap);
     const stackedOnLower = Boolean(stackOpts?.stackedOnLower);
+    const skirtDropM =
+      typeof stackOpts?.skirtDropM === 'number' && stackOpts.skirtDropM > 0.001
+        ? stackOpts.skirtDropM
+        : 0;
     group.position.set(cx, levelY, cz);
     group.rotation.y = -angle;
 
@@ -2623,7 +2669,7 @@ export class World3DEngine {
       const defaultH = isClassPlaster ? 2.92 : isOuter ? 2.45 : 2.15;
       const h =
         typeof wall.heightM === 'number' && Number.isFinite(wall.heightM)
-          ? Math.max(0.8, Math.min(6.5, wall.heightM))
+          ? Math.max(0.8, Math.min(8.5, wall.heightM))
           : defaultH;
       const wallHex =
         wall.color && /^#[0-9a-fA-F]{6}$/.test(wall.color)
@@ -2704,7 +2750,7 @@ export class World3DEngine {
     } else if (wall.material === 'brick') {
       const h =
         typeof wall.heightM === 'number' && Number.isFinite(wall.heightM)
-          ? Math.max(0.8, Math.min(6.5, wall.heightM))
+          ? Math.max(0.8, Math.min(8.5, wall.heightM))
           : 2.92;
       const brickHex =
         wall.color && /^#[0-9a-fA-F]{6}$/.test(wall.color) ? wall.color : '#A84E3A';
@@ -2780,7 +2826,7 @@ export class World3DEngine {
     } else if (wall.material === 'cement') {
       const h =
         typeof wall.heightM === 'number' && Number.isFinite(wall.heightM)
-          ? Math.max(0.8, Math.min(6.5, wall.heightM))
+          ? Math.max(0.8, Math.min(8.5, wall.heightM))
           : 2.92;
       const cementHex =
         wall.color && /^#[0-9a-fA-F]{6}$/.test(wall.color) ? wall.color : '#8B9094';
@@ -2860,7 +2906,7 @@ export class World3DEngine {
       const defaultH = isFramedWindow ? 2.92 : 2.15;
       const h =
         typeof wall.heightM === 'number' && Number.isFinite(wall.heightM)
-          ? Math.max(1.2, Math.min(6.5, wall.heightM))
+          ? Math.max(1.2, Math.min(8.5, wall.heightM))
           : defaultH;
       const customWallHex =
         wall.color && /^#[0-9a-fA-F]{6}$/.test(wall.color)
@@ -2925,7 +2971,7 @@ export class World3DEngine {
           knee.receiveShadow = !ghost;
           group.add(knee);
 
-          if (!ghost) {
+          if (!ghost && !stackedOnLower) {
             if (isBrickBase || isCementBase) {
               const plinthH = Math.min(isCementBase ? 0.18 : 0.22, sillY * 0.65);
               const plinth = new THREE.Mesh(
@@ -3019,19 +3065,21 @@ export class World3DEngine {
         }
 
         if (!ghost) {
-          const cap = new THREE.Mesh(
-            new THREE.BoxGeometry(
-              len + 0.04,
-              isBrickBase ? 0.095 : isCementBase ? 0.075 : 0.09,
-              thick + (isBrickBase ? 0.075 : isCementBase ? 0.056 : 0.06),
-            ),
-            new THREE.MeshStandardMaterial({
-              color: isBrickBase ? '#CFC7BA' : isCementBase ? '#70767B' : '#403831',
-              roughness: isBrickBase ? 0.78 : isCementBase ? 0.85 : 0.5,
-            }),
-          );
-          cap.position.y = h + (isBrickBase ? 0.044 : isCementBase ? 0.035 : 0.04);
-          group.add(cap);
+          if (!suppressCap) {
+            const cap = new THREE.Mesh(
+              new THREE.BoxGeometry(
+                len + 0.04,
+                isBrickBase ? 0.095 : isCementBase ? 0.075 : 0.09,
+                thick + (isBrickBase ? 0.075 : isCementBase ? 0.056 : 0.06),
+              ),
+              new THREE.MeshStandardMaterial({
+                color: isBrickBase ? '#CFC7BA' : isCementBase ? '#70767B' : '#403831',
+                roughness: isBrickBase ? 0.78 : isCementBase ? 0.85 : 0.5,
+              }),
+            );
+            cap.position.y = h + (isBrickBase ? 0.044 : isCementBase ? 0.035 : 0.04);
+            group.add(cap);
+          }
 
           // Decorative linen blind & potted succulent on preset classroom windows (not user free-size windows)
           if (!isUserWindow && len >= 0.9 && openH >= 0.85) {
@@ -3201,7 +3249,13 @@ export class World3DEngine {
 
     // Physical partial / one-sided plaster (2.4cm proud) OR independent-color brick veneer (1.2cm flush PBR!)
     if (!ghost && isWallPlasterable(wall) && wall.plasters && wall.plasters.length > 0) {
-      const { baseY, topY } = getWallPlasterVerticalBounds(wall);
+      const plasterRefWall =
+        skirtDropM > 0 && typeof wall.heightM === 'number'
+          ? { ...wall, heightM: Math.max(0.8, wall.heightM - skirtDropM) }
+          : wall;
+      const bounds = getWallPlasterVerticalBounds(plasterRefWall);
+      const baseY = bounds.baseY + skirtDropM;
+      const topY = bounds.topY + skirtDropM;
       const shaftH = Math.max(0.08, topY - baseY);
 
       for (const patch of wall.plasters) {
@@ -3517,6 +3571,7 @@ export class World3DEngine {
     locale: Locale = 'fa',
     claimLight?: () => boolean,
     coveredByUpperFloor = false,
+    balconyLayout?: { slabT: number; onPillars: boolean },
   ): THREE.Object3D {
     const group = new THREE.Group();
     const isCirc = isCircularFurniture(item);
@@ -7656,10 +7711,11 @@ export class World3DEngine {
       }
 
       case 'brick_balcony': {
-        // Free-size cantilevered brick balcony (walkable uniform cement-tile deck + 3-sided brick parapet + stone coping + under-slab console beams!)
+        // Free-size cantilevered or pillar-supported brick balcony (walkable uniform cement-tile deck + 3-sided brick parapet + stone coping)
         const bw = Math.max(0.85, w);
         const bd = Math.max(0.75, h);
-        const slabT = 0.22;
+        const slabT = balconyLayout?.slabT ?? 0.22;
+        const onPillars = Boolean(balconyLayout?.onPillars);
         const pH = getBalconyParapetHeightM(item);
         const pT = Math.max(0.14, Math.min(0.22, Math.min(bw, bd) * 0.16));
         const openSide = getBalconyOpenSide(item.rotation);
@@ -7779,8 +7835,9 @@ export class World3DEngine {
         topMesh.receiveShadow = !ghost;
         group.add(topMesh);
 
-        // 3. Architectural cantilever concrete corbel / support beams underneath when viewed from yard!
-        if (!ghost) {
+        // 3. Architectural cantilever concrete corbel / support beams underneath when cantilevered over open air
+        // (omitted when resting flush atop lower-story architectural pillars so column capitals stay crisp!)
+        if (!ghost && !onPillars) {
           const beamMat = std('#B8B1A6', 0.88, 0.02);
           const alongZ = openSide === 'north' || openSide === 'south';
           const span = alongZ ? bw : bd;
@@ -10068,16 +10125,37 @@ export class World3DEngine {
       this.previewGroup.add(dot);
 
       if (lenPx > 8) {
-        const ghostSeg: WallSegment = {
+        const ghostSegRaw: WallSegment = {
           ...previewSegBase,
           x2: preview.x2,
           y2: preview.y2,
         };
+        const gLowerTop =
+          (preview.level ?? 0) >= 1 ? findSupportingLowerWallTopY(map, ghostSegRaw) : null;
+        const gDrop =
+          gLowerTop !== null &&
+          ghostWorldY > gLowerTop + 0.005 &&
+          (ghostSegRaw.material === 'brick' ||
+            ghostSegRaw.material === 'cement' ||
+            ghostSegRaw.material === 'solid')
+            ? Number((ghostWorldY - gLowerTop).toFixed(3))
+            : 0;
+        const ghostSeg: WallSegment =
+          gDrop > 0
+            ? { ...ghostSegRaw, heightM: Number((getWallEffectiveHeightM(ghostSegRaw) + gDrop).toFixed(3)) }
+            : ghostSegRaw;
         const { joins: ghostJoins } = computeWallCornerJoins([...map.walls, ghostSeg]);
         const gJoin = ghostJoins[ghostJoins.length - 1];
-        const wallObj = this.buildWallObject(ghostSeg, true, gJoin, ghostWorldY, {
-          isWorldY: true,
-        });
+        const wallObj = this.buildWallObject(
+          ghostSeg,
+          true,
+          gJoin,
+          gDrop > 0 ? gLowerTop! : ghostWorldY,
+          {
+            isWorldY: true,
+            stackedOnLower: gLowerTop !== null,
+          },
+        );
         if (isInv) {
           wallObj.traverse((o) => {
             const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
@@ -10139,7 +10217,21 @@ export class World3DEngine {
         this.previewGroup.add(tag);
       }
     } else if (preview.kind === 'furniture') {
-      const ghost = this.buildFurnitureObject(preview.item, true, this.currentMood, locale);
+      const ghostBalcony =
+        preview.item.kind === 'brick_balcony'
+          ? getBalconyWorldBaseY(map, preview.item)
+          : null;
+      const ghost = this.buildFurnitureObject(
+        preview.item,
+        true,
+        this.currentMood,
+        locale,
+        undefined,
+        false,
+        ghostBalcony
+          ? { slabT: ghostBalcony.slabT, onPillars: ghostBalcony.supportedByPillars }
+          : undefined,
+      );
       const itLvl: StoryLevel = preview.item.level === 2 ? 2 : preview.item.level === 1 ? 1 : 0;
       const elevOff =
         typeof preview.item.baseElevM === 'number' && Number.isFinite(preview.item.baseElevM)
@@ -10158,12 +10250,15 @@ export class World3DEngine {
         const botY = prevCy - Math.cos(rot) * (preview.item.h / 2);
         ghost.position.y =
           itStoryY + getFloorSlabBaseElevation(map, botX, botY, itLvl, 0) + elevOff;
+      } else if (preview.item.kind === 'brick_balcony') {
+        ghost.position.y = ghostBalcony
+          ? ghostBalcony.deckY
+          : getBalconyWorldBaseY(map, preview.item).deckY;
       } else if (
         preview.item.kind === 'tall_stairs' ||
         isDaisOrStageKind(preview.item.kind) ||
         preview.item.kind === 'roof_slab' ||
         preview.item.kind === 'rooftop_deck' ||
-        preview.item.kind === 'brick_balcony' ||
         preview.item.kind === 'canopy'
       ) {
         ghost.position.y = itStoryY + (preview.item.kind === 'roof_slab' ? 0 : prevSlabY);
@@ -10799,7 +10894,8 @@ export class World3DEngine {
           break;
         }
         if (f.kind === 'brick_balcony') {
-          slabElevM += 0.04;
+          const bInfo = getBalconyWorldBaseY(map, f);
+          slabElevM = bInfo.deckY - this.getStoryY(r.level) + 0.04;
           break;
         }
       }

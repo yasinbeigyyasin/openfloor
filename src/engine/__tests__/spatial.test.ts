@@ -11,6 +11,7 @@ import {
   findZoneAt,
   getBalconyOpenSide,
   getBalconyParapetHeightM,
+  getBalconyWorldBaseY,
   getDaisHeightM,
   getDominantWallHeightM,
   getFloorElevation,
@@ -60,6 +61,7 @@ import {
   describeHitTarget,
   DOOR_COLORS,
   findAdjacentRaisedFloorElev,
+  findBalconyPillarSpanAt,
   findDoorFlankingWallLintel,
   FLOOR_ELEV_PRESETS,
   FLOOR_PRESETS,
@@ -67,6 +69,7 @@ import {
   getDoorHeaderBottomM,
   hitTestMapElement,
   hitTestRoomCorner2D,
+  inferBalconyOpenRotation,
   insertFreeWallWindow,
   isDaisOrStageKind,
   isDoorKind,
@@ -95,6 +98,7 @@ import {
   STONE_COLORS,
   snapCoord,
   snapOpeningToWall,
+  snapPointToPillarEdges,
   snapPointToWallLines,
   snapStairChain,
   snapToWallAnchor,
@@ -4083,5 +4087,96 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
       heightM: 0.4,
     });
     expect(isUpperLevelWallSupported(blank, 1020, 1100, 1180, 1100, 1)).toBe(false);
+  });
+
+  it('44. seamless exterior stacked facade (no white band) & pillar-supported entrance brick_balcony', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const raw = fs.readFileSync(
+      path.resolve(process.cwd(), 'public/school-stairs-f2-fixed.openfloor.json'),
+      'utf8',
+    );
+    const parsed = parseMapFile(raw);
+    expect(parsed).toBeTruthy();
+    const m = applyCustomMapPatch(parsed!.patch);
+
+    // 1. All 4 Floor 2 exterior perimeter walls stack directly on top of 4.05m Floor 1 masonry;
+    //    E/S/W drop a 0.40m seamless masonry skirt from 4.45m down to 4.05m (total span 4.05 -> 8.05m)
+    for (const id of [
+      'wall_mxcgtv4u_rjh0', // North (4.05 -> 8.05, h=4.0)
+      'wall_mxcguifl_l6nl', // East  (skirt 0.40 + h=3.6 -> 4.05 -> 8.05)
+      'wall_mxcguooo_73fd', // South (skirt 0.40 + h=3.6 -> 4.05 -> 8.05)
+      'wall_mxcguw1f_4nes', // West  (skirt 0.40 + h=3.6 -> 4.05 -> 8.05)
+    ]) {
+      const w = m.walls.find((x) => x.id === id)!;
+      expect(w).toBeDefined();
+      const lowerTop = findSupportingLowerWallTopY(m, w);
+      expect(lowerTop).toBeCloseTo(4.05, 2);
+      const worldY = getWallWorldBaseY(m, w);
+      const skirt = Math.max(0, worldY - lowerTop!);
+      expect(lowerTop! + skirt + (w.heightM ?? 0)).toBeCloseTo(8.05, 2);
+    }
+
+    // Every ground-floor perimeter window beneath Floor 2 walls suppresses its protruding stone cap
+    const lowerEastWestWins = m.walls.filter(
+      (w) =>
+        (w.level ?? 0) === 0 &&
+        w.id.startsWith('win_u_') &&
+        ((w.x1 === 8736 && w.x2 === 8736) || (w.x1 === 7584 && w.x2 === 7584)),
+    );
+    expect(lowerEastWestWins.length).toBeGreaterThanOrEqual(6);
+    for (const win of lowerEastWestWins) {
+      expect(hasStackedUpperWall(m, win)).toBe(true);
+    }
+
+    // 2. Auto-snap brick_balcony directly from Floor 2 East wall (x=8736) to the 2 front porch pillars!
+    const span = findBalconyPillarSpanAt(m, 8845, 8640, 1);
+    expect(span).not.toBeNull();
+    expect(span!.x).toBe(8736);
+    expect(span!.x + span!.w).toBe(8958); // flush with outer face of northern & southern porch pillars
+    expect(span!.y).toBe(8545);
+    expect(span!.y + span!.h).toBe(8737);
+    expect(span!.openSide).toBe('west'); // open against Floor 2 east wall!
+    expect(getBalconyOpenSide(span!.rotation)).toBe('west');
+
+    // Pillar edge magnetic snap & automatic open-side inference for manual drag drawing
+    // Southern porch pillar sits at x=8937..8957, y=8717..8737
+    const pSnap = snapPointToPillarEdges(m.furniture, 8950, 8730, 28, 1, true);
+    expect(pSnap.snappedX).toBe(true);
+    expect(pSnap.x).toBe(8957);
+    expect(pSnap.snappedY).toBe(true);
+    expect(pSnap.y).toBe(8737);
+    expect(
+      getBalconyOpenSide(inferBalconyOpenRotation(m, 8736, 8545, 222, 192, 1, 0)),
+    ).toBe('west');
+
+    // 3. Balcony deck sits flush with Floor 2 interior slab (4.45m) while slab underside meets
+    //    the top of both 3.60m porch pillars on the 0.45m entry stage (4.05m -> slabT = 0.40m)!
+    const balcony = {
+      id: 'balc_front_test',
+      kind: 'brick_balcony' as const,
+      x: span!.x,
+      y: span!.y,
+      w: span!.w,
+      h: span!.h,
+      rotation: span!.rotation,
+      color: '#A84E3A',
+      accent: '#6E747A',
+      heightM: 1.05,
+      solid: false,
+      level: 1 as const,
+    };
+    expect(isUpperLevelItemSupported(m, balcony, 1)).toBe(true);
+    expect(isUpperLevelFloorSupported(m, 8736, 8544, 224, 192, 1)).toBe(true);
+
+    const bInfo = getBalconyWorldBaseY(m, balcony);
+    expect(bInfo.deckY).toBeCloseTo(4.45, 2);
+    expect(bInfo.supportedByPillars).toBe(true);
+    expect(bInfo.pillarTopY).toBeCloseTo(4.05, 2);
+    expect(bInfo.slabT).toBeCloseTo(0.4, 2);
+
+    // Avatar walks seamlessly from Floor 2 east wing (4.45m) out onto the balcony deck (4.45m)
+    m.furniture.unshift(balcony);
+    expect(getFloorElevation(m, 8848, 8641, 4.45)).toBeCloseTo(4.45, 2);
   });
 });

@@ -5086,10 +5086,275 @@ export function isUpperLevelFloorSupported(
   // Every corner must also lie on lower-story structure, an existing upper surface, or an indoor lower-floor slab
   return corners.every(
     ([px, py]) =>
-      hasUpperLevelStructureAt(map, px, py, level, 34) ||
+      hasUpperLevelStructureAt(map, px, py, level, 42) ||
       hasUpperLevelSurfaceAt(map, px, py, level, 20) ||
       isInsideLowerBuildingFloor(map, px, py, level, 28),
   );
+}
+
+/**
+ * Snaps a world point `(x, y)` to the outer edges of architectural `pillar` items on `level`
+ * (and optionally `level - 1`), making it effortless to align upper-story balconies and entrance
+ * canopies flush with the outer corners of ground-floor porch pillars.
+ */
+export function snapPointToPillarEdges(
+  furniture: ReadonlyArray<Pick<FurnitureItem, 'kind' | 'x' | 'y' | 'w' | 'h' | 'level'>>,
+  x: number,
+  y: number,
+  tolPx = 28,
+  level: StoryLevel = 0,
+  includeLower = false,
+): { x: number; y: number; snappedX: boolean; snappedY: boolean } {
+  let bestDx = tolPx + 1;
+  let bestDy = tolPx + 1;
+  let outX = x;
+  let outY = y;
+  let snappedX = false;
+  let snappedY = false;
+  const lowerLvl = level > 0 ? level - 1 : -1;
+
+  for (let i = 0; i < furniture.length; i++) {
+    const it = furniture[i];
+    if (it.kind !== 'pillar') continue;
+    const itLvl: StoryLevel = it.level === 2 ? 2 : it.level === 1 ? 1 : 0;
+    if (itLvl !== level && !(includeLower && itLvl === lowerLvl)) continue;
+    // Only snap to pillars reasonably near the cursor on the orthogonal axis so distant pillars don't hijack
+    const nearY = y >= it.y - 380 && y <= it.y + it.h + 380;
+    const nearX = x >= it.x - 380 && x <= it.x + it.w + 380;
+    if (nearY) {
+      for (const cx of [it.x, it.x + it.w]) {
+        const d = Math.abs(x - cx);
+        if (d < bestDx) {
+          bestDx = d;
+          outX = Math.round(cx);
+          snappedX = true;
+        }
+      }
+    }
+    if (nearX) {
+      for (const cy of [it.y, it.y + it.h]) {
+        const d = Math.abs(y - cy);
+        if (d < bestDy) {
+          bestDy = d;
+          outY = Math.round(cy);
+          snappedY = true;
+        }
+      }
+    }
+  }
+  return { x: outX, y: outY, snappedX, snappedY };
+}
+
+/**
+ * Infers the best `brick_balcony` open-side rotation (`0`=north, `π/2`=east, `π`=south, `3π/2`=west)
+ * by checking which edge of the rectangle rests directly against a structural wall on `level` or
+ * `level - 1`. Keeps `fallbackRad` when ambiguous or detached.
+ */
+export function inferBalconyOpenRotation(
+  map: Pick<MapDefinition, 'walls'>,
+  rx: number,
+  ry: number,
+  rw: number,
+  rh: number,
+  level: StoryLevel,
+  fallbackRad: number,
+): number {
+  const lowerLvl = level > 0 ? level - 1 : -1;
+  const tol = 22;
+  const overlap1D = (a1: number, a2: number, b1: number, b2: number) =>
+    Math.max(0, Math.min(Math.max(a1, a2), Math.max(b1, b2)) - Math.max(Math.min(a1, a2), Math.min(b1, b2)));
+
+  let covN = 0;
+  let covS = 0;
+  let covW = 0;
+  let covE = 0;
+  for (let i = 0; i < map.walls.length; i++) {
+    const w = map.walls[i];
+    if (w.material === 'half' || w.material === 'hedge') continue;
+    const wLvl: StoryLevel = w.level === 2 ? 2 : w.level === 1 ? 1 : 0;
+    if (wLvl !== level && wLvl !== lowerLvl) continue;
+    const isH = Math.abs(w.y2 - w.y1) <= 10;
+    const isV = Math.abs(w.x2 - w.x1) <= 10;
+    const weight = wLvl === level ? 1.15 : 1.0;
+    if (isH) {
+      const wy = (w.y1 + w.y2) / 2;
+      const ov = overlap1D(rx, rx + rw, w.x1, w.x2) * weight;
+      if (Math.abs(wy - ry) <= tol) covN = Math.max(covN, ov / Math.max(1, rw));
+      if (Math.abs(wy - (ry + rh)) <= tol) covS = Math.max(covS, ov / Math.max(1, rw));
+    } else if (isV) {
+      const wx = (w.x1 + w.x2) / 2;
+      const ov = overlap1D(ry, ry + rh, w.y1, w.y2) * weight;
+      if (Math.abs(wx - rx) <= tol) covW = Math.max(covW, ov / Math.max(1, rh));
+      if (Math.abs(wx - (rx + rw)) <= tol) covE = Math.max(covE, ov / Math.max(1, rh));
+    }
+  }
+  const scores: Array<{ side: 'north' | 'east' | 'south' | 'west'; score: number; opp: number; rad: number }> = [
+    { side: 'north', score: covN, opp: covS, rad: 0 },
+    { side: 'east', score: covE, opp: covW, rad: Math.PI / 2 },
+    { side: 'south', score: covS, opp: covN, rad: Math.PI },
+    { side: 'west', score: covW, opp: covE, rad: (Math.PI * 3) / 2 },
+  ];
+  scores.sort((a, b) => b.score - a.score);
+  if (scores[0].score >= 0.45 && scores[0].opp < 0.3 && scores[0].score > scores[1].score + 0.12) {
+    return scores[0].rad;
+  }
+  return fallbackRad;
+}
+
+/**
+ * Finds an aligned pair of lower-story `pillar` columns standing in front of an exterior wall near
+ * `(px, py)` on `level >= 1`, returning the exact axis-aligned balcony rectangle spanning flush from
+ * the wall centerline out to the outer face of both pillars (with `openSide` facing the wall).
+ */
+export function findBalconyPillarSpanAt(
+  map: Pick<MapDefinition, 'walls' | 'furniture'>,
+  px: number,
+  py: number,
+  level: StoryLevel,
+  maxDepthPx = 420,
+): {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  rotation: number;
+  openSide: 'north' | 'east' | 'south' | 'west';
+} | null {
+  if (level === 0) return null;
+  const lowerLvl: StoryLevel = (level - 1) as StoryLevel;
+  const pillars = map.furniture.filter((it) => {
+    if (it.kind !== 'pillar') return false;
+    const itLvl: StoryLevel = it.level === 2 ? 2 : it.level === 1 ? 1 : 0;
+    return itLvl === lowerLvl;
+  });
+  if (pillars.length < 2) return null;
+
+  const hoverPad = 56;
+  let best: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    rotation: number;
+    openSide: 'north' | 'east' | 'south' | 'west';
+    score: number;
+  } | null = null;
+
+  const tryCandidate = (
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    openSide: 'north' | 'east' | 'south' | 'west',
+    rotation: number,
+    wallPriority: number,
+  ) => {
+    if (w < 44 || h < 44 || w > 1200 || h > 1200) return;
+    if (px < x - hoverPad || px > x + w + hoverPad || py < y - hoverPad || py > y + h + hoverPad) {
+      return;
+    }
+    const cx = x + w / 2;
+    const cy = y + h / 2;
+    const dist = Math.hypot(px - cx, py - cy);
+    const inside = px >= x && px <= x + w && py >= y && py <= y + h;
+    const score = (inside ? 1000 : 0) + wallPriority * 200 - dist;
+    if (!best || score > best.score) {
+      best = { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h), rotation, openSide, score };
+    }
+  };
+
+  for (let i = 0; i < pillars.length; i++) {
+    const a = pillars[i];
+    const acx = a.x + a.w / 2;
+    const acy = a.y + a.h / 2;
+    for (let j = i + 1; j < pillars.length; j++) {
+      const b = pillars[j];
+      const bcx = b.x + b.w / 2;
+      const bcy = b.y + b.h / 2;
+
+      // Vertical pillar pair (aligned in X -> projects East or West off a vertical wall)
+      if (Math.abs(acx - bcx) <= 28 && Math.abs(acy - bcy) >= 60 && Math.abs(acy - bcy) <= 900) {
+        const minY = Math.min(a.y, b.y);
+        const maxY = Math.max(a.y + a.h, b.y + b.h);
+        const minX = Math.min(a.x, b.x);
+        const maxX = Math.max(a.x + a.w, b.x + b.w);
+        const pMidX = (acx + bcx) / 2;
+        for (let wi = 0; wi < map.walls.length; wi++) {
+          const wl = map.walls[wi];
+          if (wl.material === 'half' || wl.material === 'hedge') continue;
+          const wLvl: StoryLevel = wl.level === 2 ? 2 : wl.level === 1 ? 1 : 0;
+          if (wLvl !== level && wLvl !== lowerLvl) continue;
+          if (Math.abs(wl.x2 - wl.x1) > 10) continue;
+          const wx = (wl.x1 + wl.x2) / 2;
+          const depth = Math.abs(pMidX - wx);
+          if (depth < 48 || depth > maxDepthPx) continue;
+          const wMinY = Math.min(wl.y1, wl.y2);
+          const wMaxY = Math.max(wl.y1, wl.y2);
+          const ov = Math.max(0, Math.min(maxY, wMaxY) - Math.max(minY, wMinY));
+          if (ov < (maxY - minY) * 0.55 && wLvl === level) continue;
+          if (ov < 24) continue;
+          const prio = wLvl === level ? 2 : 1;
+          if (pMidX > wx) {
+            // Balcony projects EAST from wall at wx; WEST side is open against the wall
+            tryCandidate(wx, minY, maxX - wx, maxY - minY, 'west', (Math.PI * 3) / 2, prio);
+          } else {
+            // Balcony projects WEST from wall at wx; EAST side is open against the wall
+            tryCandidate(minX, minY, wx - minX, maxY - minY, 'east', Math.PI / 2, prio);
+          }
+        }
+      }
+
+      // Horizontal pillar pair (aligned in Y -> projects North or South off a horizontal wall)
+      if (Math.abs(acy - bcy) <= 28 && Math.abs(acx - bcx) >= 60 && Math.abs(acx - bcx) <= 900) {
+        const minX = Math.min(a.x, b.x);
+        const maxX = Math.max(a.x + a.w, b.x + b.w);
+        const minY = Math.min(a.y, b.y);
+        const maxY = Math.max(a.y + a.h, b.y + b.h);
+        const pMidY = (acy + bcy) / 2;
+        for (let wi = 0; wi < map.walls.length; wi++) {
+          const wl = map.walls[wi];
+          if (wl.material === 'half' || wl.material === 'hedge') continue;
+          const wLvl: StoryLevel = wl.level === 2 ? 2 : wl.level === 1 ? 1 : 0;
+          if (wLvl !== level && wLvl !== lowerLvl) continue;
+          if (Math.abs(wl.y2 - wl.y1) > 10) continue;
+          const wy = (wl.y1 + wl.y2) / 2;
+          const depth = Math.abs(pMidY - wy);
+          if (depth < 48 || depth > maxDepthPx) continue;
+          const wMinX = Math.min(wl.x1, wl.x2);
+          const wMaxX = Math.max(wl.x1, wl.x2);
+          const ov = Math.max(0, Math.min(maxX, wMaxX) - Math.max(minX, wMinX));
+          if (ov < (maxX - minX) * 0.55 && wLvl === level) continue;
+          if (ov < 24) continue;
+          const prio = wLvl === level ? 2 : 1;
+          if (pMidY > wy) {
+            // Balcony projects SOUTH from wall at wy; NORTH side is open against the wall
+            tryCandidate(minX, wy, maxX - minX, maxY - wy, 'north', 0, prio);
+          } else {
+            // Balcony projects NORTH from wall at wy; SOUTH side is open against the wall
+            tryCandidate(minX, minY, maxX - minX, wy - minY, 'south', Math.PI, prio);
+          }
+        }
+      }
+    }
+  }
+
+  if (!best) return null;
+  const found = best as {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    rotation: number;
+    openSide: 'north' | 'east' | 'south' | 'west';
+  };
+  return {
+    x: found.x,
+    y: found.y,
+    w: found.w,
+    h: found.h,
+    rotation: found.rotation,
+    openSide: found.openSide,
+  };
 }
 
 /**

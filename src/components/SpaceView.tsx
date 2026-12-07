@@ -102,6 +102,7 @@ import {
   computeWallMountedBoardItem,
   describeHitTarget,
   findAdjacentRaisedFloorElev,
+  findBalconyPillarSpanAt,
   FLOOR_PRESETS,
   FURNITURE_CATALOG,
   getEffectiveWallFrame,
@@ -109,6 +110,7 @@ import {
   getWallPlasterVerticalBounds,
   hitTestMapElement,
   hitTestRoomCorner2D,
+  inferBalconyOpenRotation,
   insertFreeWallWindow,
   isDaisOrStageKind,
   isDoorKind,
@@ -133,6 +135,7 @@ import {
   snapCoord,
   snapOpeningToWall,
   snapStairChain,
+  snapPointToPillarEdges,
   snapPointToWallLines,
   snapToWallAnchor,
   snapWallMountToWall,
@@ -3719,8 +3722,19 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           undefined,
           cfg.buildLevel >= 1,
         );
-        const startX = lineSnap.snappedX ? lineSnap.x : sx;
-        const startY = lineSnap.snappedY ? lineSnap.y : sy;
+        const pillarSnap =
+          kind === 'brick_balcony' || kind === 'roof_slab'
+            ? snapPointToPillarEdges(
+                mapRef.current.furniture,
+                wClamped.x,
+                wClamped.y,
+                28,
+                cfg.buildLevel,
+                cfg.buildLevel >= 1,
+              )
+            : { x: wClamped.x, y: wClamped.y, snappedX: false, snappedY: false };
+        const startX = lineSnap.snappedX ? lineSnap.x : pillarSnap.snappedX ? pillarSnap.x : sx;
+        const startY = lineSnap.snappedY ? lineSnap.y : pillarSnap.snappedY ? pillarSnap.y : sy;
         const preset =
           FURNITURE_CATALOG.find((p) => p.kind === kind) ?? FURNITURE_CATALOG[0];
         const stageH =
@@ -3734,14 +3748,18 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                     Math.min(2.0, kind === 'free_stage' ? cfg.stageHeightM : cfg.daisHeightM),
                   ).toFixed(2),
                 );
+        const autoSpan =
+          kind === 'brick_balcony' && cfg.buildLevel >= 1
+            ? findBalconyPillarSpanAt(mapRef.current, wClamped.x, wClamped.y, cfg.buildLevel)
+            : null;
         const ghostDais: FurnitureItem = {
           id: '__ghost__',
           kind,
-          x: startX,
-          y: startY,
-          w: kind === 'roof_slab' ? 64 : 44,
-          h: kind === 'roof_slab' ? 64 : 44,
-          rotation: kind === 'brick_balcony' ? cfg.rotationRad : 0,
+          x: autoSpan ? autoSpan.x : startX,
+          y: autoSpan ? autoSpan.y : startY,
+          w: autoSpan ? autoSpan.w : kind === 'roof_slab' ? 64 : 44,
+          h: autoSpan ? autoSpan.h : kind === 'roof_slab' ? 64 : 44,
+          rotation: autoSpan ? autoSpan.rotation : kind === 'brick_balcony' ? cfg.rotationRad : 0,
           color: cfg.color || preset.defaultColor,
           accent:
             kind === 'brick_balcony'
@@ -4346,8 +4364,19 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           undefined,
           cfg.buildLevel >= 1,
         );
-        const ex = lineSnap.snappedX ? lineSnap.x : snapWithCfg(w.x, cfg);
-        const ey = lineSnap.snappedY ? lineSnap.y : snapWithCfg(w.y, cfg);
+        const pillarSnap =
+          kind === 'brick_balcony' || kind === 'roof_slab'
+            ? snapPointToPillarEdges(
+                mapRef.current.furniture,
+                w.x,
+                w.y,
+                28,
+                cfg.buildLevel,
+                cfg.buildLevel >= 1,
+              )
+            : { x: w.x, y: w.y, snappedX: false, snappedY: false };
+        const ex = lineSnap.snappedX ? lineSnap.x : pillarSnap.snappedX ? pillarSnap.x : snapWithCfg(w.x, cfg);
+        const ey = lineSnap.snappedY ? lineSnap.y : pillarSnap.snappedY ? pillarSnap.y : snapWithCfg(w.y, cfg);
         const rx = Math.min(d.worldStartX, ex);
         const ry = Math.min(d.worldStartY, ey);
         const minSide = kind === 'roof_slab' ? 56 : kind === 'brick_balcony' ? 40 : 28;
@@ -4365,6 +4394,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 ).toFixed(2),
               );
         const stCount = Math.max(1, Math.round(stageH / 0.15));
+        const balconyRot =
+          kind === 'brick_balcony'
+            ? inferBalconyOpenRotation(mapRef.current, rx, ry, rw, rh, cfg.buildLevel, cfg.rotationRad)
+            : 0;
         const draftItem: FurnitureItem = {
           id: '__ghost__',
           kind,
@@ -4372,7 +4405,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           y: ry,
           w: rw,
           h: rh,
-          rotation: kind === 'brick_balcony' ? cfg.rotationRad : 0,
+          rotation: balconyRot,
           color: cfg.color || preset.defaultColor,
           accent:
             kind === 'brick_balcony'
@@ -4396,7 +4429,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             : {}),
         };
         const ppm = getMapPxPerMeter(mapRef.current);
-        const openSide = getBalconyOpenSide(cfg.rotationRad);
+        const openSide = getBalconyOpenSide(kind === 'brick_balcony' ? balconyRot : cfg.rotationRad);
         const openFa =
           openSide === 'north'
             ? 'شمال'
@@ -4599,12 +4632,23 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           snap.baseWalls,
           clamped.x,
           clamped.y,
-          18,
+          20,
           snap.origRect.level,
           snap.ownedWallIds,
+          snap.origRect.level >= 1,
+        );
+        const pillarSnap = snapPointToPillarEdges(
+          mapRef.current.furniture,
+          clamped.x,
+          clamped.y,
+          28,
+          snap.origRect.level,
+          snap.origRect.level >= 1,
         );
         if (lineSnap.snappedX) tx = lineSnap.x;
+        else if (pillarSnap.snappedX) tx = pillarSnap.x;
         if (lineSnap.snappedY) ty = lineSnap.y;
+        else if (pillarSnap.snappedY) ty = pillarSnap.y;
 
         const isRoom = snap.kind === 'room';
         const curMap = mapRef.current;
@@ -5040,7 +5084,21 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           setRoomActionHint((prev) => (prev === null ? prev : null));
         }
       } else if (cfg.tool === 'furniture') {
-        const ghostItem = buildFurnitureFromCursor(clamped.x, clamped.y, cfg);
+        const baseGhost = buildFurnitureFromCursor(clamped.x, clamped.y, cfg);
+        const autoBalconySpan =
+          baseGhost.kind === 'brick_balcony' && cfg.buildLevel >= 1
+            ? findBalconyPillarSpanAt(mapRef.current, clamped.x, clamped.y, cfg.buildLevel)
+            : null;
+        const ghostItem: FurnitureItem = autoBalconySpan
+          ? {
+              ...baseGhost,
+              x: autoBalconySpan.x,
+              y: autoBalconySpan.y,
+              w: autoBalconySpan.w,
+              h: autoBalconySpan.h,
+              rotation: autoBalconySpan.rotation,
+            }
+          : baseGhost;
         const invalidItem =
           cfg.buildLevel >= 1 && !isUpperLevelItemSupported(mapRef.current, ghostItem, cfg.buildLevel);
         builderPreviewRef.current = {
@@ -5057,7 +5115,15 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         };
         eraseHoverRef.current = null;
         setEraseHoverLabel((prev) => (prev === null ? prev : null));
-        setRoomActionHint((prev) => (prev === null ? prev : null));
+        if (autoBalconySpan) {
+          const lbl =
+            locale === 'fa'
+              ? '🧱 قفل شد روی دیوار و ۲ ستون! کلیک کن برای نصب دقیق (یا بکش برای سایز دلخواه)'
+              : '🧱 Snapped to wall & 2 pillars! Click to place flush (or drag for custom size)';
+          setRoomActionHint((prev) => (prev?.label === lbl ? prev : { label: lbl, tone: 'emerald' }));
+        } else {
+          setRoomActionHint((prev) => (prev === null ? prev : null));
+        }
       } else if (cfg.tool === 'seat') {
         const seatX = snapWithCfg(clamped.x, cfg);
         const seatY = snapWithCfg(clamped.y, cfg);
@@ -5530,6 +5596,15 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         pv.item.kind === kind &&
         wasMoved &&
         (pv.item.w >= minSide + 8 || pv.item.h >= minSide + 8);
+      const clickPillarSpan =
+        !useDragged && kind === 'brick_balcony' && cfg.buildLevel >= 1
+          ? findBalconyPillarSpanAt(
+              mapRef.current,
+              dragRef.current.worldStartX,
+              dragRef.current.worldStartY,
+              cfg.buildLevel,
+            )
+          : null;
       const placed: FurnitureItem = useDragged
         ? {
             ...pv.item,
@@ -5538,23 +5613,38 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             h: Math.max(minSide, pv.item.h),
             ...(kind === 'roof_slab' ? {} : { heightM: stageH }),
           }
-        : {
-            id: makeId('item'),
-            kind,
-            x: Math.round(dragRef.current.worldStartX - preset.w / 2),
-            y: Math.round(dragRef.current.worldStartY - preset.h / 2),
-            w: preset.w,
-            h: preset.h,
-            rotation: kind === 'roof_slab' ? 0 : cfg.rotationRad,
-            color: cfg.color || preset.defaultColor,
-            accent:
-              kind === 'brick_balcony'
-                ? cfg.balconyFloorColor || preset.defaultAccent
-                : preset.defaultAccent,
-            ...(kind === 'roof_slab' ? {} : { heightM: stageH }),
-            solid: false,
-            ...(cfg.buildLevel === 1 || cfg.buildLevel === 2 ? { level: cfg.buildLevel } : {}),
-          };
+        : clickPillarSpan
+          ? {
+              id: makeId('item'),
+              kind,
+              x: clickPillarSpan.x,
+              y: clickPillarSpan.y,
+              w: clickPillarSpan.w,
+              h: clickPillarSpan.h,
+              rotation: clickPillarSpan.rotation,
+              color: cfg.color || preset.defaultColor,
+              accent: cfg.balconyFloorColor || preset.defaultAccent,
+              heightM: stageH,
+              solid: false,
+              ...(cfg.buildLevel === 1 || cfg.buildLevel === 2 ? { level: cfg.buildLevel } : {}),
+            }
+          : {
+              id: makeId('item'),
+              kind,
+              x: Math.round(dragRef.current.worldStartX - preset.w / 2),
+              y: Math.round(dragRef.current.worldStartY - preset.h / 2),
+              w: preset.w,
+              h: preset.h,
+              rotation: kind === 'roof_slab' ? 0 : cfg.rotationRad,
+              color: cfg.color || preset.defaultColor,
+              accent:
+                kind === 'brick_balcony'
+                  ? cfg.balconyFloorColor || preset.defaultAccent
+                  : preset.defaultAccent,
+              ...(kind === 'roof_slab' ? {} : { heightM: stageH }),
+              solid: false,
+              ...(cfg.buildLevel === 1 || cfg.buildLevel === 2 ? { level: cfg.buildLevel } : {}),
+            };
       if (cfg.buildLevel >= 1 && !isUpperLevelItemSupported(mapRef.current, placed, cfg.buildLevel)) {
         pushToast(
           locale === 'fa'

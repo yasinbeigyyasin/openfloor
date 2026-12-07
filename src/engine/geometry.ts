@@ -265,6 +265,102 @@ export function getStoryBuildPlaneY(
 }
 
 /**
+ * Resolves the world-space top deck elevation (`deckY`), structural slab thickness (`slabT`), and
+ * whether a `brick_balcony` rests directly on lower-story `pillar` supports.
+ * - Because a cantilevered or pillar-supported balcony extends OUTSIDE the building footprint, its
+ *   center lies over open air; we therefore check all 4 edges + center against same-story floor
+ *   slabs and fall back to `getStoryFloorElevOffset(map, level)` so the balcony deck stays 100%
+ *   flush with the interior upper floor (e.g. `4.45m` instead of dropping 40cm to `4.05m`!).
+ * - When lower-story `pillar` items support the balcony, `slabT` extends down to rest flush atop
+ *   their capitals (`4.05m`) with zero air gap and suppresses hanging cantilever corbel beams.
+ */
+export function getBalconyWorldBaseY(
+  map: Pick<MapDefinition, 'floors' | 'walls'> & Partial<Pick<MapDefinition, 'furniture'>>,
+  item: Pick<FurnitureItem, 'x' | 'y' | 'w' | 'h' | 'level' | 'baseElevM'>,
+): { deckY: number; slabT: number; supportedByPillars: boolean; pillarTopY: number | null } {
+  const lvl: StoryLevel = item.level === 2 ? 2 : item.level === 1 ? 1 : 0;
+  const cx = item.x + item.w / 2;
+  const cy = item.y + item.h / 2;
+  const explicit =
+    typeof item.baseElevM === 'number' && Number.isFinite(item.baseElevM) && item.baseElevM > 0.005
+      ? Math.min(2.0, item.baseElevM)
+      : 0;
+  if (lvl === 0) {
+    const slab = Math.max(explicit, getFloorSlabBaseElevation(map, cx, cy, 0, 14));
+    return { deckY: Number(slab.toFixed(3)), slabT: 0.22, supportedByPillars: false, pillarTopY: null };
+  }
+
+  const storyY = getStoryBaseY(map, lvl);
+  const samplePts: Array<[number, number]> = [
+    [cx, cy],
+    [item.x, cy],
+    [item.x + item.w, cy],
+    [cx, item.y],
+    [cx, item.y + item.h],
+  ];
+  let adjSlab = 0;
+  for (const [sx, sy] of samplePts) {
+    const e = getFloorSlabBaseElevation(map, sx, sy, lvl, 28);
+    if (e > adjSlab) adjSlab = e;
+  }
+  const elevOff = Math.max(
+    explicit,
+    adjSlab > 0.005 ? adjSlab : getStoryFloorElevOffset(map, lvl),
+  );
+  const deckY = Number((storyY + elevOff).toFixed(3));
+
+  // Detect any lower-story architectural pillars directly under (or rimming) this balcony
+  let bestPillarTop: number | null = null;
+  const furn = map.furniture;
+  if (furn && furn.length > 0) {
+    const lowerLvl: StoryLevel = (lvl - 1) as StoryLevel;
+    const lowerStoryY = getStoryBaseY(map, lowerLvl);
+    const pad = 18;
+    for (let i = 0; i < furn.length; i++) {
+      const p = furn[i];
+      if (p.kind !== 'pillar') continue;
+      const pLvl: StoryLevel = p.level === 2 ? 2 : p.level === 1 ? 1 : 0;
+      if (pLvl !== lowerLvl) continue;
+      const pcx = p.x + p.w / 2;
+      const pcy = p.y + p.h / 2;
+      if (
+        pcx < item.x - pad ||
+        pcx > item.x + item.w + pad ||
+        pcy < item.y - pad ||
+        pcy > item.y + item.h + pad
+      ) {
+        continue;
+      }
+      // Compute pillar seat elevation without calling getFloorElevation recursively
+      let pBase = getFloorSlabBaseElevation(map, pcx, pcy, lowerLvl, 12);
+      for (let j = 0; j < furn.length; j++) {
+        const st = furn[j];
+        if (st.kind !== 'free_stage' && st.kind !== 'stone_dais') continue;
+        const stLvl: StoryLevel = st.level === 2 ? 2 : st.level === 1 ? 1 : 0;
+        if (stLvl !== lowerLvl) continue;
+        if (pcx >= st.x - 4 && pcx <= st.x + st.w + 4 && pcy >= st.y - 4 && pcy <= st.y + st.h + 4) {
+          const stSeat = getFloorSlabBaseElevation(map, pcx, pcy, lowerLvl, 0) + getDaisHeightM(st);
+          if (stSeat > pBase) pBase = stSeat;
+        }
+      }
+      const pTop = Number((lowerStoryY + pBase + getPillarHeightM(p)).toFixed(3));
+      if (bestPillarTop === null || pTop > bestPillarTop) {
+        bestPillarTop = pTop;
+      }
+    }
+  }
+
+  const supportedByPillars = bestPillarTop !== null;
+  let slabT = 0.22;
+  if (bestPillarTop !== null && deckY > bestPillarTop + 0.04) {
+    slabT = Number(Math.max(0.22, Math.min(1.2, deckY - bestPillarTop)).toFixed(3));
+  } else if (elevOff > 0.01) {
+    slabT = Number(Math.max(0.22, Math.min(0.6, elevOff)).toFixed(3));
+  }
+  return { deckY, slabT, supportedByPillars, pillarTopY: bestPillarTop };
+}
+
+/**
  * Checks if an upper-story wall (`level >= 1`) sits directly along a structural lower-story wall
  * (`level - 1`), returning the exact world-space top Y (m) of that lower wall so upper walls connect
  * flush on top with zero clipping into the lower wall and zero floating air gap.
@@ -649,8 +745,10 @@ export function getFloorElevation(
         }
       }
     } else if (it.kind === 'rooftop_deck' || it.kind === 'brick_balcony') {
-      const deckSlab = getFloorSlabBaseElevation(map, cx, cy, itLvl, 16);
-      const deckY = base + deckSlab;
+      const deckY =
+        it.kind === 'brick_balcony'
+          ? getBalconyWorldBaseY(map, it).deckY
+          : base + getFloorSlabBaseElevation(map, cx, cy, itLvl, 16);
       if (itLvl === 2) onRoofDeck = true;
       else if (itLvl === 1) onFloor2Deck = true;
       if (
