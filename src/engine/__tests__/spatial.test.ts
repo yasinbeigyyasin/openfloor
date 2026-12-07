@@ -4420,4 +4420,94 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     relit.lighting = 'night';
     expect(areMapsIdenticalExceptDoors(a, relit)).toBe(false);
   });
+
+  it('48. registers drivable pride_car in builder catalog with round-trip persistence & responsive arcade drift physics', async () => {
+    const { areMapsIdenticalExceptRuntime } = await import('../../maps');
+    const { computeCarExitPoint, createCarDriveState, isDrivableCarKind, stepCarPhysics } =
+      await import('../carPhysics');
+
+    const preset = FURNITURE_CATALOG.find((c) => c.kind === 'pride_car');
+    expect(preset).toBeDefined();
+    expect(preset!.category).toBe('vehicles');
+    expect(preset!.w).toBe(174);
+    expect(preset!.h).toBe(72);
+    expect(preset!.solid).toBe(true);
+    expect(isDrivableCarKind('pride_car')).toBe(true);
+    expect(isDrivableCarKind('single_door')).toBe(false);
+
+    const m = cloneMap(getMap('blank'));
+    const carItem = {
+      id: 'pride_1',
+      kind: 'pride_car' as const,
+      x: 2000,
+      y: 2000,
+      w: 174,
+      h: 72,
+      rotation: 0,
+      solid: true,
+      color: '#F2F4F7',
+      accent: '#1F2328',
+    };
+    m.furniture.push(carItem);
+
+    // Patch round-trip keeps pride_car and runtime-pose comparison skips 3D rebuild on parking moves
+    const restored = applyCustomMapPatch(toCustomMapPatch(m));
+    expect(restored.furniture.some((f) => f.id === 'pride_1' && f.kind === 'pride_car')).toBe(true);
+    const parked = cloneMap(restored);
+    parked.furniture[0].x += 340;
+    parked.furniture[0].y -= 120;
+    parked.furniture[0].rotation = 1.25;
+    expect(areMapsIdenticalExceptRuntime(restored, parked, true)).toBe(true);
+
+    // Accelerate straight ahead (+X)
+    const st = createCarDriveState(carItem);
+    for (let i = 0; i < 90; i++) {
+      stepCarPhysics(st, { throttle: 1, brake: 0, steer: 0, handbrake: false }, m, 1 / 60);
+    }
+    expect(st.x).toBeGreaterThan(2250);
+    expect(st.speedMps).toBeGreaterThan(10);
+    expect(st.wheelSpin).not.toBe(0);
+
+    // Pull handbrake + hard right turn -> genuine sideways drift with high slip angle & drift score!
+    let peakDrift = 0;
+    let peakSlip = 0;
+    for (let i = 0; i < 45; i++) {
+      stepCarPhysics(st, { throttle: 0.85, brake: 0, steer: 1, handbrake: true }, m, 1 / 60);
+      peakDrift = Math.max(peakDrift, st.driftIntensity);
+      peakSlip = Math.max(peakSlip, Math.abs(st.slipAngle));
+    }
+    expect(peakDrift).toBeGreaterThan(0.35);
+    expect(peakSlip).toBeGreaterThan(0.2);
+    expect(st.driftScore).toBeGreaterThan(0);
+    expect(st.braking).toBe(true);
+
+    // Safe exit point lies outside the car body
+    carItem.x = st.x - carItem.w / 2;
+    carItem.y = st.y - carItem.h / 2;
+    carItem.rotation = st.heading;
+    const exitPt = computeCarExitPoint(m, st);
+    expect(Math.hypot(exitPt.x - st.x, exitPt.y - st.y)).toBeGreaterThan(45);
+
+    // Wall collision prevents the Pride from driving straight through a solid wall
+    const wallMap = cloneMap(getMap('blank'));
+    wallMap.walls.push({
+      id: 'w_block',
+      x1: 2300,
+      y1: 1800,
+      x2: 2300,
+      y2: 2300,
+      thickness: 20,
+      material: 'brick',
+      occlusionHz: 420,
+      attenuation: 0.14,
+    });
+    const wallCar = { ...carItem, id: 'pride_wall', x: 2000, y: 2000, rotation: 0 };
+    wallMap.furniture.push(wallCar);
+    const wst = createCarDriveState(wallCar);
+    for (let i = 0; i < 120; i++) {
+      stepCarPhysics(wst, { throttle: 1, brake: 0, steer: 0, handbrake: false }, wallMap, 1 / 60);
+    }
+    // Front bumper stays on the west side of x = 2300
+    expect(wst.x + wst.w * 0.42).toBeLessThan(2305);
+  });
 });

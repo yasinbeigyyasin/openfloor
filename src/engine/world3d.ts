@@ -3,6 +3,8 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { LightingMood, PeerState, ReactionEvent } from '../../shared/protocol';
+import type { CarDriveState } from './carPhysics';
+import { isDrivableCarKind } from './carPhysics';
 import type { Locale } from '../i18n/translations';
 import type {
   FloorRegion,
@@ -196,6 +198,8 @@ export interface World3DRenderParams {
   hoveredCorner?: RectCorner | null;
   activeResizeCorner?: RectCorner | null;
   resizeOpenHighlights?: OpenedWallHighlight[];
+  /** Currently driven Pride car physics state (updated smoothly on GPU with zero rebuild) */
+  activeCar?: CarDriveState | null;
 }
 
 interface AvatarRig {
@@ -258,6 +262,32 @@ interface AnimatedFirepit {
   flames: THREE.Mesh[];
   light: THREE.PointLight;
   baseIntensity: number;
+}
+
+interface CarRig3D {
+  id: string;
+  root: THREE.Group;
+  bodyGroup: THREE.Group;
+  frontSteerPivots: THREE.Group[];
+  wheelSpinGroups: THREE.Group[];
+  brakeLightMat: THREE.MeshStandardMaterial;
+  reverseLightMat: THREE.MeshStandardMaterial;
+  rearAxleX: number;
+  halfTrackZ: number;
+  baseY: number;
+}
+
+interface DriftSmokeParticle {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  age: number;
+  life: number;
+  scale0: number;
 }
 
 interface ReactionSpriteEntry {
@@ -392,6 +422,21 @@ export class World3DEngine {
     opacity: 0.72,
   });
   private readonly tmpNdc = new THREE.Vector2();
+
+  // Drivable Pride 131 car rigs + 2-draw-call pooled drift FX (skid marks & tire smoke)
+  private carRigMap = new Map<string, CarRig3D>();
+  private readonly skidMesh: THREE.InstancedMesh;
+  private readonly skidMax = 320;
+  private skidCursor = 0;
+  private skidCount = 0;
+  private skidEmitAcc = 0;
+  private readonly smokeMesh: THREE.InstancedMesh;
+  private readonly smokeMax = 72;
+  private smokeCursor = 0;
+  private smokeEmitAcc = 0;
+  private readonly smokeParticles: DriftSmokeParticle[] = [];
+  private smokeActiveCount = 0;
+  private readonly fxDummy = new THREE.Object3D();
   private ppm = PX_PER_METER;
   private s = 1 / PX_PER_METER;
   private isCompactScale = false;
@@ -597,6 +642,55 @@ export class World3DEngine {
     this.surroundMesh.position.set(23, -0.09, 15);
     this.surroundMesh.receiveShadow = true;
     this.scene.add(this.surroundMesh);
+
+    // Pooled 2-draw-call drift FX: rubber skid marks + soft tire smoke puffs
+    const skidGeo = new THREE.PlaneGeometry(0.46, 0.21);
+    skidGeo.rotateX(-Math.PI / 2);
+    const skidMat = new THREE.MeshBasicMaterial({
+      color: '#17191C',
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    this.skidMesh = new THREE.InstancedMesh(skidGeo, skidMat, this.skidMax);
+    this.skidMesh.count = 0;
+    this.skidMesh.frustumCulled = false;
+    this.skidMesh.renderOrder = 2;
+    this.scene.add(this.skidMesh);
+
+    const smokeGeo = new THREE.IcosahedronGeometry(0.22, 0);
+    const smokeMat = new THREE.MeshLambertMaterial({
+      color: '#ECEFF3',
+      transparent: true,
+      opacity: 0.44,
+      depthWrite: false,
+    });
+    this.smokeMesh = new THREE.InstancedMesh(smokeGeo, smokeMat, this.smokeMax);
+    this.smokeMesh.count = this.smokeMax;
+    this.smokeMesh.visible = false;
+    this.smokeMesh.frustumCulled = false;
+    this.fxDummy.scale.set(0, 0, 0);
+    this.fxDummy.updateMatrix();
+    for (let i = 0; i < this.smokeMax; i++) {
+      this.smokeMesh.setMatrixAt(i, this.fxDummy.matrix);
+      this.smokeParticles.push({
+        active: false,
+        x: 0,
+        y: -100,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        age: 0,
+        life: 0.8,
+        scale0: 0.5,
+      });
+    }
+    this.smokeMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.smokeMesh);
 
     this.scene.add(
       this.mapGroup,
@@ -1124,6 +1218,54 @@ export class World3DEngine {
     }
   }
 
+  /** Syncs parked drivable car transforms from a remote/undo map patch without rebuilding 3D geometry. */
+  public syncCarPoses(map: MapDefinition, skipCarId?: string | null) {
+    if (this.disposed || this.carRigMap.size === 0) return;
+    let changed = false;
+    for (let i = 0; i < map.furniture.length; i++) {
+      const f = map.furniture[i];
+      if (!isDrivableCarKind(f.kind) || f.id === skipCarId) continue;
+      const rig = this.carRigMap.get(f.id);
+      if (!rig) continue;
+      const lvl: StoryLevel = f.level === 2 ? 2 : f.level === 1 ? 1 : 0;
+      const cx = f.x + f.w * 0.5;
+      const cy = f.y + f.h * 0.5;
+      const nextX = cx * this.s;
+      const nextZ = cy * this.s;
+      const nextY = getFloorElevation(map, cx, cy, undefined, lvl);
+      const nextRot = -(f.rotation ?? 0);
+      if (
+        Math.abs(rig.root.position.x - nextX) > 0.002 ||
+        Math.abs(rig.root.position.z - nextZ) > 0.002 ||
+        Math.abs(rig.root.rotation.y - nextRot) > 0.002
+      ) {
+        rig.root.position.set(nextX, nextY, nextZ);
+        rig.root.rotation.y = nextRot;
+        rig.baseY = nextY;
+        rig.bodyGroup.rotation.set(0, 0, 0);
+        rig.brakeLightMat.emissiveIntensity = 0.28;
+        rig.reverseLightMat.emissiveIntensity = 0;
+        rig.root.updateMatrix();
+        rig.root.updateMatrixWorld(true);
+        changed = true;
+      }
+    }
+    if (changed) this.shadowDirty = true;
+  }
+
+  /** Clears pooled drift skid marks & tire smoke particles (e.g. when switching maps). */
+  public clearDriftFx() {
+    this.skidCursor = 0;
+    this.skidCount = 0;
+    this.skidMesh.count = 0;
+    this.skidMesh.instanceMatrix.needsUpdate = true;
+    this.smokeActiveCount = 0;
+    this.smokeMesh.visible = false;
+    for (let i = 0; i < this.smokeMax; i++) {
+      this.smokeParticles[i].active = false;
+    }
+  }
+
   public resize(width: number, height: number) {
     if (this.disposed || width <= 0 || height <= 0) return;
     const rawDpr = window.devicePixelRatio || 1;
@@ -1178,11 +1320,16 @@ export class World3DEngine {
       hoveredCorner = null,
       activeResizeCorner = null,
       resizeOpenHighlights,
+      activeCar = null,
     } = params;
 
     // 1. Rebuild static 3D map architecture whenever edited, map/locale changed, or toggling buildMode batching
     const nextKey = `${map.id}:${mapVersion}:${locale}:${map.lighting ?? 'day'}:${buildMode ? 'b' : 'v'}`;
     if (nextKey !== this.builtKey) {
+      const prevMapId = this.builtKey.split(':')[0];
+      if (prevMapId && prevMapId !== map.id) {
+        this.clearDriftFx();
+      }
       this.rebuildMap(map, locale, !buildMode);
       this.builtKey = nextKey;
       this.lastSelectKey = '';
@@ -1264,7 +1411,7 @@ export class World3DEngine {
         typeof selfElevM === 'number'
           ? selfElevM
           : getFloorElevation(map, self.renderX, self.renderY);
-      const targetEyeY = baseLift + (self.sittingSeatId ? 1.16 : 1.58);
+      const targetEyeY = baseLift + (activeCar ? 1.07 : self.sittingSeatId ? 1.16 : 1.58);
       const eyeAlpha = 1 - Math.exp(-12 * rDt);
       this.fpEyeY += (targetEyeY - this.fpEyeY) * eyeAlpha;
 
@@ -1378,6 +1525,9 @@ export class World3DEngine {
       }
       this.activeDoorAnims = stillMoving;
     }
+
+    // 4b. Live GPU update for active drivable Pride 131 car + pooled drift skid marks & smoke
+    this.updateActiveCarAndFx(map, buildMode ? null : activeCar, rDt);
 
     // 5. Active zone subtle highlight pulse
     this.updateZoneHighlight(map, self.zoneId, timeSec);
@@ -1570,7 +1720,7 @@ export class World3DEngine {
 
     // Refresh shadow map ONLY when actors/doors/architecture actually changed (throttled ~22Hz when moving, 0Hz when idle)
     if (this.renderer.shadowMap.enabled) {
-      let actorHash = `${Math.round(self.renderX * 0.5)},${Math.round(self.renderY * 0.5)},${Math.round((selfElevM ?? 0) * 10)},${peers.length}`;
+      let actorHash = `${Math.round(self.renderX * 0.5)},${Math.round(self.renderY * 0.5)},${Math.round((selfElevM ?? 0) * 10)},${peers.length},${activeCar ? `${Math.round(activeCar.x * 0.5)},${Math.round(activeCar.y * 0.5)},${Math.round(activeCar.heading * 15)}` : '0'}`;
       for (let i = 0; i < peers.length; i++) {
         const p = peers[i];
         actorHash += `|${Math.round(p.renderX * 0.5)},${Math.round(p.renderY * 0.5)}`;
@@ -1739,6 +1889,7 @@ export class World3DEngine {
     this.roofMaterials.length = 0;
     this.doorAnimEntries.length = 0;
     this.doorAnimById.clear();
+    this.carRigMap.clear();
     this.activeDoorAnims = 0;
     const validDoorIds = new Set(
       map.furniture.filter((f) => isDoorKind(f.kind)).map((f) => f.id),
@@ -2267,6 +2418,7 @@ export class World3DEngine {
         item.kind === 'canopy';
       const canBatchItem =
         !isDoorKind(item.kind) &&
+        !isDrivableCarKind(item.kind) &&
         item.kind !== 'firepit' &&
         item.kind !== 'fountain' &&
         item.kind !== 'vinyl' &&
@@ -2277,12 +2429,16 @@ export class World3DEngine {
         this.mergeStaticMeshesInRoot(obj, true);
         obj.userData.batchStatic = true;
       }
-      if (!batchStaticForWalk || isDoorKind(item.kind)) {
+      if (!batchStaticForWalk || isDoorKind(item.kind) || isDrivableCarKind(item.kind)) {
         this.tagPickable(
           obj,
           { kind: 'furniture', id: item.id },
           isWallMount ? -0.18 : isLowSurface ? 0.28 : 0,
         );
+      }
+      if (isDrivableCarKind(item.kind)) {
+        const carRig = this.carRigMap.get(item.id);
+        if (carRig) carRig.baseY = obj.position.y;
       }
       addToLevelGroup(itemLvl, obj);
     }
@@ -2406,6 +2562,12 @@ export class World3DEngine {
       dynamicNodes.add(fp.light);
     }
     for (const v of this.vinylDiscs) dynamicNodes.add(v);
+    for (const rig of this.carRigMap.values()) {
+      dynamicNodes.add(rig.root);
+      dynamicNodes.add(rig.bodyGroup);
+      for (const sp of rig.frontSteerPivots) dynamicNodes.add(sp);
+      for (const ws of rig.wheelSpinGroups) dynamicNodes.add(ws);
+    }
 
     this.freezeStaticSubtree(this.mapGroup, dynamicNodes);
     this.freezeStaticSubtree(this.upperFloorGroup, dynamicNodes);
@@ -4674,6 +4836,407 @@ export class World3DEngine {
             drops.push(d);
           }
           this.fountains.push({ ripples, drops, baseY: 0.68 });
+        }
+        break;
+      }
+
+      case 'pride_car': {
+        // Authentic lightweight Saipa Pride 131 (Saba) 3-box boxy sedan (+X = front, -Z = left/driver)
+        const L = Math.max(3.1, w); // ~3.95m at w=174, ppm=44
+        const W = Math.max(1.38, h); // ~1.64m at h=72, ppm=44
+        const sx = L / 3.95;
+        const sz = W / 1.64;
+        const paintHex = item.color ?? '#F2F4F7';
+        const trimHex = item.accent ?? '#1F2328';
+
+        const paintMat = std(paintHex, 0.26, 0.16);
+        const shadeHex =
+          '#' + new THREE.Color(paintHex).lerp(new THREE.Color('#0E1116'), 0.14).getHexString();
+        const creaseMat = std(shadeHex, 0.34, 0.14);
+        const trimMat = std(trimHex, 0.74, 0.08);
+        const darkChassisMat = std('#13161A', 0.88, 0.12);
+        const interiorMat = std('#2A2E35', 0.86, 0.04);
+        const seatMat = std('#3B4048', 0.9, 0.02);
+        const chromeMat = std('#DCE2E8', 0.16, 0.92);
+        const tireMat = std('#1A1C20', 0.9, 0.02);
+        const rimMat = std('#CDD4DC', 0.24, 0.82);
+        const amberMat = std('#E68A1E', 0.24, 0.12);
+        const glassMat = ghost
+          ? new THREE.MeshStandardMaterial({
+              color: '#95B5C7',
+              transparent: true,
+              opacity: 0.26,
+              roughness: 0.1,
+            })
+          : this.getSharedGlassMat('#7BA3B8', 0.44, 0.07);
+
+        // Per-car emissive brake & reverse mats so live braking lights only glow on the driven car!
+        const brakeLightMat = new THREE.MeshStandardMaterial({
+          color: '#B91C1C',
+          emissive: '#FF2020',
+          emissiveIntensity: ghost ? 0.1 : mood === 'night' ? 0.65 : 0.28,
+          roughness: 0.2,
+          metalness: 0.08,
+          transparent: ghost,
+          opacity: ghost ? 0.56 : 1,
+        });
+        const reverseLightMat = new THREE.MeshStandardMaterial({
+          color: '#E5E7EB',
+          emissive: '#FFFFFF',
+          emissiveIntensity: 0,
+          roughness: 0.22,
+          transparent: ghost,
+          opacity: ghost ? 0.56 : 1,
+        });
+        const headlightMat = new THREE.MeshStandardMaterial({
+          color: '#F5F7FA',
+          emissive: '#FFF5CC',
+          emissiveIntensity: ghost ? 0.1 : mood === 'night' ? 1.85 : mood === 'sunset' ? 0.95 : 0.38,
+          roughness: 0.14,
+          metalness: 0.2,
+          transparent: ghost,
+          opacity: ghost ? 0.56 : 1,
+        });
+
+        const bodyGroup = new THREE.Group();
+        bodyGroup.scale.set(sx, 1, sz);
+        group.add(bodyGroup);
+
+        // Underbody chassis pan & black rocker sills
+        const underPan = new THREE.Mesh(new THREE.BoxGeometry(3.48, 0.14, 1.46), darkChassisMat);
+        underPan.position.set(0, 0.27, 0);
+        bodyGroup.add(underPan);
+
+        for (const s of [-1, 1]) {
+          const sill = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.13, 0.1), trimMat);
+          sill.position.set(0.0, 0.27, s * 0.77);
+          bodyGroup.add(sill);
+        }
+
+        // Main boxy lower cabin belt body (signature crisp Pride 131 sedan waist)
+        const midBody = new THREE.Mesh(
+          new RoundedBoxGeometry(1.94, 0.52, 1.59, 1, 0.025),
+          paintMat,
+        );
+        midBody.position.set(0.02, 0.58, 0);
+        midBody.castShadow = !ghost;
+        midBody.receiveShadow = !ghost;
+        bodyGroup.add(midBody);
+
+        // Front hood / engine bay block with slight forward slope
+        const hoodBase = new THREE.Mesh(
+          new RoundedBoxGeometry(1.12, 0.48, 1.56, 1, 0.024),
+          paintMat,
+        );
+        hoodBase.position.set(1.36, 0.56, 0);
+        hoodBase.castShadow = !ghost;
+        hoodBase.receiveShadow = !ghost;
+        bodyGroup.add(hoodBase);
+
+        const hoodLid = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.055, 1.38), paintMat);
+        hoodLid.position.set(1.36, 0.805, 0);
+        hoodLid.rotation.z = -0.055;
+        hoodLid.castShadow = !ghost;
+        hoodLid.receiveShadow = !ghost;
+        bodyGroup.add(hoodLid);
+
+        // Twin signature Pride hood character lines
+        for (const s of [-1, 1]) {
+          const ridge = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.018, 0.035), creaseMat);
+          ridge.position.set(1.36, 0.832, s * 0.45);
+          ridge.rotation.z = -0.055;
+          bodyGroup.add(ridge);
+        }
+
+        // Boxy rear trunk / boot (three-box Saba / 131 profile)
+        const trunkBox = new THREE.Mesh(
+          new RoundedBoxGeometry(1.04, 0.5, 1.56, 1, 0.024),
+          paintMat,
+        );
+        trunkBox.position.set(-1.38, 0.57, 0);
+        trunkBox.castShadow = !ghost;
+        trunkBox.receiveShadow = !ghost;
+        bodyGroup.add(trunkBox);
+
+        const trunkLid = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.04, 1.38), paintMat);
+        trunkLid.position.set(-1.4, 0.825, 0);
+        trunkLid.rotation.z = 0.025;
+        bodyGroup.add(trunkLid);
+
+        // Subtle dark wheel-well arch liners around all 4 wheels
+        const wheelXs = [1.19, -1.16];
+        for (const wx of wheelXs) {
+          for (const s of [-1, 1]) {
+            const well = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.355, 0.355, 0.16, 12, 1, false, 0, Math.PI),
+              darkChassisMat,
+            );
+            well.rotation.x = Math.PI / 2;
+            well.position.set(wx, 0.305, s * 0.725);
+            bodyGroup.add(well);
+          }
+        }
+
+        // Classic chunky black front & rear wrap-around bumpers (Pride 131 trademark!)
+        const fBumper = new THREE.Mesh(
+          new RoundedBoxGeometry(0.24, 0.25, 1.63, 1, 0.028),
+          trimMat,
+        );
+        fBumper.position.set(1.9, 0.36, 0);
+        fBumper.castShadow = !ghost;
+        const fWrapL = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.22, 0.08), trimMat);
+        fWrapL.position.set(1.74, 0.355, -0.785);
+        const fWrapR = fWrapL.clone();
+        fWrapR.position.z = 0.785;
+        const fIntake = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.09, 0.96), darkChassisMat);
+        fIntake.position.set(2.01, 0.31, 0);
+        bodyGroup.add(fBumper, fWrapL, fWrapR, fIntake);
+
+        const rBumper = new THREE.Mesh(
+          new RoundedBoxGeometry(0.22, 0.25, 1.63, 1, 0.028),
+          trimMat,
+        );
+        rBumper.position.set(-1.89, 0.36, 0);
+        rBumper.castShadow = !ghost;
+        const rWrapL = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.22, 0.08), trimMat);
+        rWrapL.position.set(-1.74, 0.355, -0.785);
+        const rWrapR = rWrapL.clone();
+        rWrapR.position.z = 0.785;
+        bodyGroup.add(rBumper, rWrapL, rWrapR);
+
+        // Chrome exhaust tailpipe tucked under rear-right bumper
+        const exhaust = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.22, 8), chromeMat);
+        exhaust.rotation.z = Math.PI / 2;
+        exhaust.position.set(-1.95, 0.21, 0.44);
+        bodyGroup.add(exhaust);
+
+        // ---- ICONIC PRIDE 131 FRONT FASCIA ----
+        // Black horizontal slatted grille with slim chrome outline & center oval badge
+        const grilleBg = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.175, 0.72), darkChassisMat);
+        grilleBg.position.set(1.915, 0.655, 0);
+        const grilleBar1 = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.022, 0.68), trimMat);
+        grilleBar1.position.set(1.92, 0.685, 0);
+        const grilleBar2 = grilleBar1.clone();
+        grilleBar2.position.y = 0.625;
+        const grilleRimTop = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.016, 0.73), chromeMat);
+        grilleRimTop.position.set(1.92, 0.74, 0);
+        const grilleRimBot = grilleRimTop.clone();
+        grilleRimBot.position.y = 0.57;
+        const badge = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.025, 10), chromeMat);
+        badge.rotation.z = Math.PI / 2;
+        badge.scale.set(1, 1, 1.35);
+        badge.position.set(1.945, 0.655, 0);
+        bodyGroup.add(grilleBg, grilleBar1, grilleBar2, grilleRimTop, grilleRimBot, badge);
+
+        // Large rectangular twin headlights + amber corner indicator lamps
+        for (const s of [-1, 1]) {
+          const hl = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.175, 0.28), headlightMat);
+          hl.position.set(1.912, 0.655, s * 0.51);
+          const hlRim = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.195, 0.3), darkChassisMat);
+          hlRim.position.set(1.902, 0.655, s * 0.51);
+          const turn = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.17, 0.11), amberMat);
+          turn.position.set(1.895, 0.655, s * 0.715);
+          // Front side-fender micro repeater blinker
+          const sideTurn = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.032, 0.018), amberMat);
+          sideTurn.position.set(1.58, 0.62, s * 0.785);
+          bodyGroup.add(hlRim, hl, turn, sideTurn);
+        }
+
+        // ---- ICONIC PRIDE 131 REAR FASCIA ----
+        // Rectangular 3-band classic taillights (red brake, amber turn, white reverse)
+        for (const s of [-1, 1]) {
+          const tlHousing = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.205, 0.42), darkChassisMat);
+          tlHousing.position.set(-1.895, 0.645, s * 0.545);
+          const tlRed = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.095, 0.39), brakeLightMat);
+          tlRed.position.set(-1.902, 0.688, s * 0.545);
+          const tlAmber = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.078, 0.19), amberMat);
+          tlAmber.position.set(-1.902, 0.598, s * 0.64);
+          const tlRev = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.078, 0.18), reverseLightMat);
+          tlRev.position.set(-1.902, 0.598, s * 0.445);
+          bodyGroup.add(tlHousing, tlRed, tlAmber, tlRev);
+        }
+        // Rear trunk keyhole garnish strip
+        const rearGarnish = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.048, 0.54), trimMat);
+        rearGarnish.position.set(-1.905, 0.72, 0);
+        bodyGroup.add(rearGarnish);
+
+        // Authentic Iranian white license plates (front & rear) with blue left strip
+        if (!ghost) {
+          const plateMat = new THREE.MeshBasicMaterial({ map: this.getIranPlateTex() });
+          const fPlate = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.115), plateMat);
+          fPlate.rotation.y = Math.PI / 2;
+          fPlate.position.set(2.028, 0.38, 0);
+          const rPlate = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.115), plateMat);
+          rPlate.rotation.y = -Math.PI / 2;
+          rPlate.position.set(-1.915, 0.615, 0);
+          bodyGroup.add(fPlate, rPlate);
+        }
+
+        // ---- SIDE DOOR RUB-STRIPS, HANDLES & MIRRORS ----
+        for (const s of [-1, 1]) {
+          // Black horizontal side molding across front & rear doors
+          const strip = new THREE.Mesh(new THREE.BoxGeometry(2.12, 0.048, 0.028), trimMat);
+          strip.position.set(0.02, 0.51, s * 0.798);
+          // Classic rectangular flat black Pride door handles (front & rear doors)
+          const hFront = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.036, 0.028), trimMat);
+          hFront.position.set(-0.08, 0.73, s * 0.802);
+          const hRear = hFront.clone();
+          hRear.position.x = -0.82;
+          // Crisp vertical door panel seams
+          const seamF = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.48, 0.01), creaseMat);
+          seamF.position.set(0.76, 0.58, s * 0.796);
+          const seamM = seamF.clone();
+          seamM.position.x = -0.17;
+          const seamR = seamF.clone();
+          seamR.position.x = -0.94;
+          // Black wing side mirrors on A-pillar triangle
+          const mirArm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.04, 0.11), trimMat);
+          mirArm.position.set(0.56, 0.89, s * 0.805);
+          const mirHead = new THREE.Mesh(
+            new RoundedBoxGeometry(0.11, 0.105, 0.16, 1, 0.016),
+            trimMat,
+          );
+          mirHead.position.set(0.54, 0.91, s * 0.89);
+          bodyGroup.add(strip, hFront, hRear, seamF, seamM, seamR, mirArm, mirHead);
+        }
+
+        // ---- CLASSIC AIRY GREENHOUSE / CABIN & REAL INTERIOR ----
+        // Interior seats, dashboard & left-hand steering wheel (visible through clear glass!)
+        const dash = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.2, 1.32), interiorMat);
+        dash.position.set(0.58, 0.84, 0);
+        const steerWheel = new THREE.Mesh(new THREE.TorusGeometry(0.145, 0.02, 6, 14), trimMat);
+        steerWheel.rotation.y = Math.PI / 2;
+        steerWheel.rotation.x = 0.28;
+        steerWheel.position.set(0.35, 0.93, -0.35);
+        const fSeatL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.42, 0.44), seatMat);
+        fSeatL.position.set(-0.18, 0.92, -0.35);
+        fSeatL.rotation.z = 0.18;
+        const fHeadL = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.15, 0.22), seatMat);
+        fHeadL.position.set(-0.22, 1.18, -0.35);
+        const fSeatR = fSeatL.clone();
+        fSeatR.position.z = 0.35;
+        const fHeadR = fHeadL.clone();
+        fHeadR.position.z = 0.35;
+        const rearBench = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.36, 1.24), seatMat);
+        rearBench.position.set(-0.84, 0.92, 0);
+        rearBench.rotation.z = 0.2;
+        bodyGroup.add(dash, steerWheel, fSeatL, fHeadL, fSeatR, fHeadR, rearBench);
+
+        // Flat signature Pride roof panel + black rain-gutter trim strips + angled roof antenna
+        const roof = new THREE.Mesh(
+          new RoundedBoxGeometry(1.48, 0.075, 1.32, 1, 0.024),
+          paintMat,
+        );
+        roof.position.set(-0.12, 1.385, 0);
+        roof.castShadow = !ghost;
+        roof.receiveShadow = !ghost;
+        bodyGroup.add(roof);
+
+        for (const s of [-1, 1]) {
+          const gutter = new THREE.Mesh(new THREE.BoxGeometry(1.44, 0.02, 0.025), trimMat);
+          gutter.position.set(-0.12, 1.418, s * 0.59);
+          // Slim A, B, and C pillars
+          const aPillar = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.64, 0.068), paintMat);
+          aPillar.position.set(0.71, 1.09, s * 0.635);
+          aPillar.rotation.z = 0.48;
+          aPillar.rotation.x = s * -0.18;
+
+          const bPillar = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.56, 0.058), trimMat);
+          bPillar.position.set(-0.17, 1.1, s * 0.655);
+          bPillar.rotation.x = s * -0.16;
+
+          const cPillar = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.63, 0.072), paintMat);
+          cPillar.position.set(-0.96, 1.09, s * 0.635);
+          cPillar.rotation.z = -0.44;
+          cPillar.rotation.x = s * -0.18;
+
+          // Clear side door windows
+          const sideWin = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.48, 0.022), glassMat);
+          sideWin.position.set(-0.14, 1.095, s * 0.665);
+          sideWin.rotation.x = s * -0.16;
+
+          bodyGroup.add(gutter, aPillar, bPillar, cPillar, sideWin);
+        }
+
+        // Angled front windshield + twin black wipers + angled rear window
+        const windshield = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.66, 1.24), glassMat);
+        windshield.position.set(0.72, 1.1, 0);
+        windshield.rotation.z = 0.51;
+        const rearGlass = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.62, 1.22), glassMat);
+        rearGlass.position.set(-0.97, 1.095, 0);
+        rearGlass.rotation.z = -0.46;
+        const rMirror = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.048, 0.16), trimMat);
+        rMirror.position.set(0.54, 1.29, 0);
+        bodyGroup.add(windshield, rearGlass, rMirror);
+
+        for (const wz of [-0.26, 0.24]) {
+          const wiper = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.018, 0.42), trimMat);
+          wiper.position.set(0.88, 0.865, wz);
+          wiper.rotation.y = 0.14;
+          bodyGroup.add(wiper);
+        }
+        const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.009, 0.42, 5), trimMat);
+        antenna.position.set(0.46, 1.54, -0.52);
+        antenna.rotation.z = 0.52;
+        bodyGroup.add(antenna);
+
+        // ---- 4 INDEPENDENT ANIMATED 13-INCH WHEELS (front steer + all-4 spin!) ----
+        const wheelR = 0.285;
+        const wheelW = 0.19;
+        const tireGeo = new THREE.CylinderGeometry(wheelR, wheelR, wheelW, 18);
+        tireGeo.rotateX(Math.PI / 2);
+        const rimGeo = new THREE.CylinderGeometry(wheelR * 0.64, wheelR * 0.64, wheelW + 0.012, 14);
+        rimGeo.rotateX(Math.PI / 2);
+        const hubGeo = new THREE.CylinderGeometry(wheelR * 0.2, wheelR * 0.2, wheelW + 0.024, 8);
+        hubGeo.rotateX(Math.PI / 2);
+        const spokeGeo = new THREE.BoxGeometry(wheelR * 1.06, 0.042, wheelW + 0.02);
+
+        const frontSteerPivots: THREE.Group[] = [];
+        const wheelSpinGroups: THREE.Group[] = [];
+        const halfTrackZ = 0.725 * sz;
+        const frontAxleX = 1.19 * sx;
+        const rearAxleX = -1.16 * sx;
+
+        const wheelDefs = [
+          { x: frontAxleX, z: -halfTrackZ, front: true },
+          { x: frontAxleX, z: halfTrackZ, front: true },
+          { x: rearAxleX, z: -halfTrackZ, front: false },
+          { x: rearAxleX, z: halfTrackZ, front: false },
+        ];
+
+        for (const wd of wheelDefs) {
+          const steerPivot = new THREE.Group();
+          steerPivot.position.set(wd.x, wheelR, wd.z);
+          const spinPivot = new THREE.Group();
+          const tire = new THREE.Mesh(tireGeo, tireMat);
+          tire.castShadow = !ghost;
+          const rim = new THREE.Mesh(rimGeo, rimMat);
+          const hub = new THREE.Mesh(hubGeo, darkChassisMat);
+          const sp1 = new THREE.Mesh(spokeGeo, darkChassisMat);
+          const sp2 = new THREE.Mesh(spokeGeo, darkChassisMat);
+          sp2.rotation.z = Math.PI / 3;
+          const sp3 = new THREE.Mesh(spokeGeo, darkChassisMat);
+          sp3.rotation.z = (Math.PI * 2) / 3;
+          spinPivot.add(tire, rim, hub, sp1, sp2, sp3);
+          steerPivot.add(spinPivot);
+          group.add(steerPivot);
+          if (wd.front) frontSteerPivots.push(steerPivot);
+          wheelSpinGroups.push(spinPivot);
+        }
+
+        if (!ghost) {
+          this.carRigMap.set(item.id, {
+            id: item.id,
+            root: group,
+            bodyGroup,
+            frontSteerPivots,
+            wheelSpinGroups,
+            brakeLightMat,
+            reverseLightMat,
+            rearAxleX,
+            halfTrackZ,
+            baseY: 0,
+          });
         }
         break;
       }
@@ -9478,6 +10041,125 @@ export class World3DEngine {
     }
   }
 
+  private updateActiveCarAndFx(
+    map: MapDefinition,
+    activeCar: CarDriveState | null,
+    rDt: number,
+  ) {
+    if (activeCar) {
+      const rig = this.carRigMap.get(activeCar.carId);
+      if (rig) {
+        const elevY = getFloorElevation(map, activeCar.x, activeCar.y, undefined, activeCar.level);
+        rig.baseY = elevY;
+        rig.root.position.set(activeCar.x * this.s, elevY, activeCar.y * this.s);
+        rig.root.rotation.y = -activeCar.heading;
+
+        // Soft Pride suspension roll (around forward +X) & accel/brake pitch (around lateral Z)
+        rig.bodyGroup.rotation.x = activeCar.bodyRoll;
+        rig.bodyGroup.rotation.z = -activeCar.bodyPitch;
+
+        for (let i = 0; i < rig.frontSteerPivots.length; i++) {
+          rig.frontSteerPivots[i].rotation.y = -activeCar.steerAngle;
+        }
+        for (let i = 0; i < rig.wheelSpinGroups.length; i++) {
+          rig.wheelSpinGroups[i].rotation.z = -activeCar.wheelSpin;
+        }
+
+        // Responsive brake & reverse lamps
+        const idleTail = this.currentMood === 'night' ? 0.65 : 0.28;
+        rig.brakeLightMat.emissiveIntensity = activeCar.braking ? 2.6 : idleTail;
+        rig.reverseLightMat.emissiveIntensity = activeCar.reversing ? 2.1 : 0;
+
+        // Emit pooled rubber skid marks & white tire smoke from BOTH rear tires while drifting!
+        if (activeCar.driftIntensity > 0.2 && activeCar.speedMps > 2.0) {
+          const cosH = Math.cos(activeCar.heading);
+          const sinH = Math.sin(activeCar.heading);
+          const rightX = -sinH;
+          const rightZ = cosH;
+          const velAngle = Math.atan2(activeCar.vy, activeCar.vx);
+          const cx3 = activeCar.x * this.s;
+          const cz3 = activeCar.y * this.s;
+
+          this.skidEmitAcc += rDt * (18 + activeCar.speedMps * 2.2);
+          if (this.skidEmitAcc >= 1) {
+            this.skidEmitAcc = 0;
+            const lenScale = Math.min(2.1, Math.max(0.75, activeCar.speedMps * 0.14));
+            for (const side of [-1, 1]) {
+              const wx = cx3 + cosH * rig.rearAxleX + rightX * (side * rig.halfTrackZ);
+              const wz = cz3 + sinH * rig.rearAxleX + rightZ * (side * rig.halfTrackZ);
+              this.fxDummy.position.set(wx, elevY + 0.022, wz);
+              this.fxDummy.rotation.set(0, -velAngle, 0);
+              this.fxDummy.scale.set(lenScale, 1, 0.75 + activeCar.driftIntensity * 0.4);
+              this.fxDummy.updateMatrix();
+              this.skidMesh.setMatrixAt(this.skidCursor, this.fxDummy.matrix);
+              this.skidCursor = (this.skidCursor + 1) % this.skidMax;
+              if (this.skidCount < this.skidMax) this.skidCount++;
+            }
+            this.skidMesh.count = this.skidCount;
+            this.skidMesh.instanceMatrix.needsUpdate = true;
+          }
+
+          this.smokeEmitAcc += rDt * (10 + activeCar.driftIntensity * 22);
+          if (this.smokeEmitAcc >= 1) {
+            this.smokeEmitAcc = 0;
+            for (const side of [-1, 1]) {
+              const p = this.smokeParticles[this.smokeCursor];
+              this.smokeCursor = (this.smokeCursor + 1) % this.smokeMax;
+              if (!p.active) this.smokeActiveCount++;
+              p.active = true;
+              p.x = cx3 + cosH * (rig.rearAxleX - 0.12) + rightX * (side * rig.halfTrackZ);
+              p.y = elevY + 0.16;
+              p.z = cz3 + sinH * (rig.rearAxleX - 0.12) + rightZ * (side * rig.halfTrackZ);
+              const jitter = (Math.random() - 0.5) * 0.9;
+              p.vx = -cosH * 0.9 + rightX * jitter;
+              p.vy = 0.85 + Math.random() * 0.65;
+              p.vz = -sinH * 0.9 + rightZ * jitter;
+              p.age = 0;
+              p.life = 0.55 + Math.random() * 0.35;
+              p.scale0 = 0.55 + activeCar.driftIntensity * 0.55;
+            }
+          }
+        }
+      }
+    }
+
+    // Advance active smoke puffs with ZERO per-frame allocations
+    if (this.smokeActiveCount > 0) {
+      let alive = 0;
+      for (let i = 0; i < this.smokeMax; i++) {
+        const p = this.smokeParticles[i];
+        if (!p.active) continue;
+        p.age += rDt;
+        if (p.age >= p.life) {
+          p.active = false;
+          this.fxDummy.position.set(0, -100, 0);
+          this.fxDummy.scale.set(0, 0, 0);
+          this.fxDummy.updateMatrix();
+          this.smokeMesh.setMatrixAt(i, this.fxDummy.matrix);
+          continue;
+        }
+        alive++;
+        const t = p.age / p.life;
+        p.x += p.vx * rDt;
+        p.y += p.vy * rDt;
+        p.z += p.vz * rDt;
+        p.vx *= Math.exp(-2.2 * rDt);
+        p.vz *= Math.exp(-2.2 * rDt);
+        // Grow rapidly then shrink gently to zero at end of life (no per-instance alpha needed!)
+        const env = t < 0.35 ? 0.65 + (t / 0.35) * 1.65 : 2.3 * (1 - (t - 0.35) / 0.65);
+        const sc = Math.max(0.01, p.scale0 * env);
+        this.fxDummy.position.set(p.x, p.y, p.z);
+        this.fxDummy.rotation.set(t * 2.1, t * 1.4 + i, 0);
+        this.fxDummy.scale.set(sc, sc * 0.78, sc);
+        this.fxDummy.updateMatrix();
+        this.smokeMesh.setMatrixAt(i, this.fxDummy.matrix);
+      }
+      this.smokeActiveCount = alive;
+      this.smokeMesh.visible = alive > 0;
+      this.smokeMesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
   private updateZoneHighlight(map: MapDefinition, zoneId: string | null, timeSec: number) {
     const key = zoneId ? `${this.builtKey}:${zoneId}` : 'none';
     if (key !== this.lastZoneHighlightKey) {
@@ -12272,6 +12954,56 @@ export class World3DEngine {
     return cached;
   }
 
+  private getIranPlateTex(): THREE.CanvasTexture {
+    const key = 'prop:iran_plate_131';
+    let cached = this.textureCache.get(key);
+    if (!cached) {
+      const c = document.createElement('canvas');
+      c.width = 256;
+      c.height = 60;
+      const ctx = c.getContext('2d')!;
+      // Crisp white reflective plate with thin dark rim
+      ctx.fillStyle = '#F7F8FA';
+      ctx.fillRect(0, 0, 256, 60);
+      ctx.strokeStyle = '#1E2329';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(2, 2, 252, 56);
+      // Iconic blue left strip with tiny tricolor flag & I.R. IRAN
+      ctx.fillStyle = '#1D4ED8';
+      ctx.fillRect(4, 4, 28, 52);
+      ctx.fillStyle = '#16A34A';
+      ctx.fillRect(7, 8, 22, 5);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(7, 13, 22, 5);
+      ctx.fillStyle = '#DC2626';
+      ctx.fillRect(7, 18, 22, 5);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '700 8px "Inter", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('I.R.', 18, 39);
+      ctx.fillText('IRAN', 18, 49);
+      // Right city code separator box
+      ctx.strokeStyle = '#1E2329';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(202, 4);
+      ctx.lineTo(202, 56);
+      ctx.stroke();
+      ctx.fillStyle = '#111827';
+      ctx.font = '700 10px "Vazirmatn", sans-serif';
+      ctx.fillText('ایران', 228, 20);
+      ctx.font = '800 26px "Vazirmatn", "Inter", sans-serif';
+      ctx.fillText('۱۱', 228, 48);
+      // Main license characters: ۱۳ ب ۱۴۵
+      ctx.font = '800 32px "Vazirmatn", "Inter", sans-serif';
+      ctx.fillText('۱۳ ب ۱۳۱', 118, 43);
+      cached = new THREE.CanvasTexture(c);
+      cached.colorSpace = THREE.SRGBColorSpace;
+      this.textureCache.set(key, cached);
+    }
+    return cached;
+  }
+
   private getClockTex(): THREE.CanvasTexture {
     const key = 'prop:clock';
     let cached = this.textureCache.get(key);
@@ -12836,6 +13568,10 @@ export class World3DEngine {
     this.sharedMaterialPool.clear();
     this.sharedMaterialSet.clear();
     this.pathLineMat.dispose();
+    this.skidMesh.geometry.dispose();
+    (this.skidMesh.material as THREE.Material).dispose();
+    this.smokeMesh.geometry.dispose();
+    (this.smokeMesh.material as THREE.Material).dispose();
     this.envRT?.dispose();
     this.skyDomeMesh.geometry.dispose();
     (this.skyDomeMesh.material as THREE.Material).dispose();

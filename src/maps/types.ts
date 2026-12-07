@@ -124,6 +124,7 @@ export type FurnitureKind =
   | 'vinyl'
   | 'fountain'
   | 'firepit'
+  | 'pride_car'
   | 'rug'
   | 'screen'
   | 'podium'

@@ -239,6 +239,7 @@ const VALID_FURNITURE = new Set<FurnitureKind>([
   'basketball_hoop', 'soccer_goal', 'volleyball_net',
   'kitchen_counter', 'kitchen_sink', 'fridge', 'stove', 'samovar',
   'microwave', 'upper_cabinet', 'coffee_machine', 'dining_table',
+  'pride_car',
 ]);
 const VALID_MOODS = new Set<LightingMood>(['day', 'sunset', 'night']);
 
@@ -614,6 +615,18 @@ export function deleteSavedWorld(id: string): SavedLocalWorld[] {
  * Used to skip expensive full 3D `rebuildMap` calls when toggling doors locally or online.
  */
 export function areMapsIdenticalExceptDoors(a: MapDefinition, b: MapDefinition): boolean {
+  return areMapsIdenticalExceptRuntime(a, b, false);
+}
+
+/**
+ * Same as `areMapsIdenticalExceptDoors`, plus allows `pride_car` runtime parking pose
+ * updates (`x`, `y`, `rotation`) without forcing a full 3D `rebuildMap`.
+ */
+export function areMapsIdenticalExceptRuntime(
+  a: MapDefinition,
+  b: MapDefinition,
+  allowCarPose = true,
+): boolean {
   if (a === b) return true;
   if (
     a.id !== b.id ||
@@ -632,14 +645,13 @@ export function areMapsIdenticalExceptDoors(a: MapDefinition, b: MapDefinition):
   for (let i = 0; i < a.furniture.length; i++) {
     const fa = a.furniture[i];
     const fb = b.furniture[i];
+    const isCarPoseOnly = allowCarPose && fa.kind === 'pride_car' && fb.kind === 'pride_car';
     if (
       fa.id !== fb.id ||
       fa.kind !== fb.kind ||
-      fa.x !== fb.x ||
-      fa.y !== fb.y ||
+      (!isCarPoseOnly && (fa.x !== fb.x || fa.y !== fb.y || (fa.rotation ?? 0) !== (fb.rotation ?? 0))) ||
       fa.w !== fb.w ||
       fa.h !== fb.h ||
-      (fa.rotation ?? 0) !== (fb.rotation ?? 0) ||
       fa.color !== fb.color ||
       fa.accent !== fb.accent ||
       fa.solid !== fb.solid ||

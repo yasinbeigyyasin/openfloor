@@ -36,7 +36,15 @@ export type HitTarget =
   | { kind: 'zone'; id: string }
   | { kind: 'floor'; index: number };
 
-export type FurnitureCategory = 'arch' | 'school' | 'tables' | 'seating' | 'pantry' | 'nature' | 'decor';
+export type FurnitureCategory =
+  | 'arch'
+  | 'school'
+  | 'tables'
+  | 'seating'
+  | 'pantry'
+  | 'nature'
+  | 'decor'
+  | 'vehicles';
 
 export interface FurniturePreset {
   kind: FurnitureKind;
@@ -145,6 +153,9 @@ export const FURNITURE_CATALOG: FurniturePreset[] = [
   { kind: 'screen', nameFa: 'نمایشگر / وایت‌برد', nameEn: 'Display / Board', category: 'decor', w: 148, h: 12, solid: true, defaultColor: '#272422', defaultAccent: '#5A7F68', icon: '🖥️' },
   { kind: 'vinyl', nameFa: 'گرامافون', nameEn: 'Vinyl Player', category: 'decor', w: 60, h: 40, solid: true, defaultColor: '#5E4332', defaultAccent: '#1E1B18', icon: '🎵' },
   { kind: 'rug', nameFa: 'فرش بافته‌شده', nameEn: 'Woven Rug', category: 'decor', w: 240, h: 168, solid: false, defaultColor: '#E4D6C2', defaultAccent: '#CFBFA6', icon: '🟫' },
+
+  // Vehicles (قابل رانندگی و دریفت!)
+  { kind: 'pride_car', nameFa: 'ماشین پراید ۱۳۱ (قابل دریفت)', nameEn: 'Pride 131 Sedan (Drivable)', category: 'vehicles', w: 174, h: 72, solid: true, defaultColor: '#F2F4F7', defaultAccent: '#1F2328', icon: '🚗' },
 ];
 
 export interface WallPreset {

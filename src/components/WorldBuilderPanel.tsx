@@ -2485,6 +2485,7 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                   ['tables', t.builder.catTables],
                   ['nature', t.builder.catNature],
                   ['decor', t.builder.catDecor],
+                  ['vehicles', locale === 'fa' ? '🚗 خودرو' : '🚗 Cars'],
                 ] as const
               ).map(([cat, label]) => (
                 <button
@@ -2542,6 +2543,50 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                 );
               })}
             </div>
+
+            {config.furnitureKind === 'pride_car' && (
+              <div className="space-y-2">
+                <div className="rounded-xl border border-amber-300/60 bg-amber-50/90 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-amber-950">
+                  {locale === 'fa'
+                    ? '🚗 پراید ۱۳۱ قابل رانندگی و دریفت! پس از قرار دادن و خروج از حالت ساخت، رویش کلیک کنید یا با E سوار شوید. (WASD رانندگی · Space ترمز دستی/دریفت)'
+                    : '🚗 Drivable Pride 131 sedan! Exit Build Mode and click the car or press E to drive. (WASD steer · Space handbrake drift)'}
+                </div>
+                <div className="rounded-xl border border-[var(--color-border)] bg-white/80 p-2">
+                  <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold text-[var(--color-ink-muted)]">
+                    <span>{locale === 'fa' ? 'رنگ بدنه پراید' : 'Pride paint presets'}</span>
+                    <span className="text-[var(--color-ink)]" dir="ltr">
+                      {config.color.toUpperCase()}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[
+                      { hex: '#F2F4F7', fa: 'سفید روغنی', en: 'Classic White' },
+                      { hex: '#1B1F24', fa: 'مشکی متالیک', en: 'Jet Black' },
+                      { hex: '#C6CCD2', fa: 'نقره‌ای', en: 'Silver' },
+                      { hex: '#5C646D', fa: 'نوک‌مدادی', en: 'Gunmetal' },
+                      { hex: '#1F4B8E', fa: 'آبی کاربنی', en: 'Cobalt Blue' },
+                      { hex: '#B92B27', fa: 'قرمز گیلاسی', en: 'Cherry Red' },
+                      { hex: '#EAB308', fa: 'زرد تاکسی', en: 'Taxi Yellow' },
+                      { hex: '#285E4B', fa: 'سبز یشمی', en: 'Jade Green' },
+                      { hex: '#C8B99B', fa: 'بژ اطلسی', en: 'Champagne Beige' },
+                    ].map((pc) => (
+                      <button
+                        key={pc.hex}
+                        type="button"
+                        title={locale === 'fa' ? pc.fa : pc.en}
+                        onClick={() => onChangeConfig({ color: pc.hex })}
+                        className={`h-6 w-6 rounded-full border-2 transition cursor-pointer ${
+                          config.color.toUpperCase() === pc.hex.toUpperCase()
+                            ? 'scale-110 border-[var(--color-ink)] shadow-sm'
+                            : 'border-black/15 hover:scale-105'
+                        }`}
+                        style={{ backgroundColor: pc.hex }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
 
             {isDoorKind(config.furnitureKind) && (
               <div className="space-y-2">

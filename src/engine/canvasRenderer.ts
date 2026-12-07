@@ -2271,6 +2271,76 @@ function drawFurniture(ctx: CanvasRenderingContext2D, item: FurnitureItem) {
       break;
     }
 
+    case 'pride_car': {
+      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+      ctx.rotate(item.rotation ?? 0);
+      const cw = item.w;
+      const ch = item.h;
+      const bodyCol = item.color ?? '#F2F4F7';
+      const trimCol = item.accent ?? '#1F2328';
+      // Ground drop shadow
+      ctx.fillStyle = 'rgba(0,0,0,0.22)';
+      roundRectPath(ctx, -cw / 2 + 3, -ch / 2 + 4, cw, ch, 10);
+      ctx.fill();
+      // 4 subtle protruding tire edges
+      ctx.fillStyle = '#181A1D';
+      ctx.fillRect(cw * 0.2, -ch / 2 - 2.5, cw * 0.16, 4);
+      ctx.fillRect(cw * 0.2, ch / 2 - 1.5, cw * 0.16, 4);
+      ctx.fillRect(-cw * 0.34, -ch / 2 - 2.5, cw * 0.16, 4);
+      ctx.fillRect(-cw * 0.34, ch / 2 - 1.5, cw * 0.16, 4);
+      // Black front & rear bumpers
+      ctx.fillStyle = trimCol;
+      roundRectPath(ctx, -cw / 2, -ch / 2 + 2, 10, ch - 4, 4);
+      ctx.fill();
+      roundRectPath(ctx, cw / 2 - 10, -ch / 2 + 2, 10, ch - 4, 4);
+      ctx.fill();
+      // Boxy three-box Pride 131 sedan body (+X = front)
+      ctx.fillStyle = bodyCol;
+      ctx.strokeStyle = 'rgba(20,24,30,0.45)';
+      ctx.lineWidth = 1.6;
+      roundRectPath(ctx, -cw / 2 + 4, -ch / 2 + 1, cw - 8, ch - 2, 7);
+      ctx.fill();
+      ctx.stroke();
+      // Subtle twin hood creases
+      ctx.strokeStyle = 'rgba(0,0,0,0.12)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cw * 0.15, -ch * 0.25);
+      ctx.lineTo(cw * 0.44, -ch * 0.23);
+      ctx.moveTo(cw * 0.15, ch * 0.25);
+      ctx.lineTo(cw * 0.44, ch * 0.23);
+      ctx.stroke();
+      // Windshield & rear window glass
+      ctx.fillStyle = '#395569';
+      roundRectPath(ctx, cw * 0.04, -ch * 0.39, cw * 0.14, ch * 0.78, 3);
+      ctx.fill();
+      roundRectPath(ctx, -cw * 0.32, -ch * 0.38, cw * 0.12, ch * 0.76, 3);
+      ctx.fill();
+      // Cabin roof panel
+      ctx.fillStyle = bodyCol;
+      ctx.strokeStyle = 'rgba(20,24,30,0.28)';
+      ctx.lineWidth = 1.2;
+      roundRectPath(ctx, -cw * 0.22, -ch * 0.37, cw * 0.28, ch * 0.74, 4);
+      ctx.fill();
+      ctx.stroke();
+      // Side mirrors
+      ctx.fillStyle = trimCol;
+      ctx.fillRect(cw * 0.1, -ch / 2 - 5, 7, 5);
+      ctx.fillRect(cw * 0.1, ch / 2, 7, 5);
+      // Front headlights + amber corner indicators
+      ctx.fillStyle = '#FFF7D1';
+      ctx.fillRect(cw / 2 - 6, -ch * 0.36, 4.5, ch * 0.2);
+      ctx.fillRect(cw / 2 - 6, ch * 0.16, 4.5, ch * 0.2);
+      ctx.fillStyle = '#F59E0B';
+      ctx.fillRect(cw / 2 - 6, -ch * 0.45, 4, ch * 0.09);
+      ctx.fillRect(cw / 2 - 6, ch * 0.36, 4, ch * 0.09);
+      // Classic rectangular red taillights
+      ctx.fillStyle = '#DC2626';
+      ctx.fillRect(-cw / 2 + 2, -ch * 0.42, 4, ch * 0.22);
+      ctx.fillRect(-cw / 2 + 2, ch * 0.2, 4, ch * 0.22);
+      break;
+    }
+
     case 'soccer_goal': {
       ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
       ctx.rotate(item.rotation ?? 0);

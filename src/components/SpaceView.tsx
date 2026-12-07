@@ -27,6 +27,7 @@ import {
 import {
   applyCustomMapPatch,
   areMapsIdenticalExceptDoors,
+  areMapsIdenticalExceptRuntime,
   buildMapFileName,
   cloneMap,
   createScratchMap,
@@ -77,6 +78,13 @@ import {
   resolveCollisions,
 } from '../engine/geometry';
 import { NavGrid, type Waypoint } from '../engine/pathfinding';
+import {
+  computeCarExitPoint,
+  createCarDriveState,
+  isDrivableCarKind,
+  stepCarPhysics,
+  type CarDriveState,
+} from '../engine/carPhysics';
 import { SpatialAudioEngine } from '../engine/spatialAudio';
 import { DemoAudioController } from '../engine/demoAudio';
 import { WebRTCMesh, type RemoteMediaBundle } from '../engine/webrtc';
@@ -187,6 +195,13 @@ interface HudSnapshot {
   canSit: boolean;
   isSitting: boolean;
   nearDoor: { id: string; isOpen: boolean } | null;
+  nearCarId: string | null;
+  drivingCar: {
+    speedKmh: number;
+    driftIntensity: number;
+    driftScore: number;
+    reversing: boolean;
+  } | null;
   peerItems: PeerListItem[];
   demoItems: DemoListItem[];
   miniPeers: Array<{ id: string; x: number; y: number; color: string; speaking: boolean }>;
@@ -331,6 +346,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     canSit: false,
     isSitting: false,
     nearDoor: null,
+    nearCarId: null,
+    drivingCar: null,
     peerItems: [],
     demoItems: [],
     miniPeers: [],
@@ -449,6 +466,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   const pendingSeatRef = useRef<SeatPoint | null>(null);
   const nearestSeatRef = useRef<SeatPoint | null>(null);
   const nearestDoorRef = useRef<{ id: string; isOpen: boolean } | null>(null);
+  const nearestCarIdRef = useRef<string | null>(null);
+  const activeCarRef = useRef<CarDriveState | null>(null);
+  const carCamManualUntilRef = useRef<number>(0);
+  const lastCarSyncAtRef = useRef<number>(0);
   const clickRippleRef = useRef<{ x: number; y: number; startedAt: number } | null>(null);
   const reactionsRef = useRef<ReactionEvent[]>([]);
   const hoveredPeerRef = useRef<string | null>(null);
@@ -1281,6 +1302,97 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     toggleDoorOpenRef.current = toggleDoorOpen;
   }, [toggleDoorOpen]);
 
+  const enterCar = useCallback(
+    (carId: string) => {
+      if (buildModeRef.current) return;
+      const curMap = mapRef.current;
+      const item = curMap.furniture.find((f) => f.id === carId && isDrivableCarKind(f.kind));
+      if (!item) return;
+
+      const state = createCarDriveState(item);
+      activeCarRef.current = state;
+      pathRef.current = [];
+      moveVelRef.current = { x: 0, y: 0 };
+      selfRef.current.sittingSeatId = '__car_driver';
+      const cam3d = camera3DRef.current;
+      cam3d.followSelf = true;
+      cam3d.yaw = state.heading + Math.PI / 2;
+      if (cam3d.mode !== 'first_person') {
+        cam3d.pitch = Math.min(Math.max(cam3d.pitch, 0.34), 0.56);
+        cam3d.distance = Math.min(Math.max(cam3d.distance, 7.6), 11.5);
+      } else {
+        cam3d.fpPitch = -0.04;
+      }
+      carCamManualUntilRef.current = 0;
+
+      setHud((prev) => ({
+        ...prev,
+        isSitting: true,
+        nearCarId: null,
+        drivingCar: { speedKmh: 0, driftIntensity: 0, driftScore: 0, reversing: false },
+      }));
+      pushToast(
+        locale === 'fa'
+          ? '🚗 سوار پراید شدید! (WASD رانندگی · Space ترمز دستی/دریفت · E پیاده شدن)'
+          : '🚗 Driving Pride 131! (WASD drive · Space handbrake drift · E exit)',
+      );
+    },
+    [pushToast, locale],
+  );
+
+  const exitCar = useCallback(
+    (silent = false) => {
+      const st = activeCarRef.current;
+      if (!st) return;
+      activeCarRef.current = null;
+      const curMap = mapRef.current;
+      const idx = curMap.furniture.findIndex((f) => f.id === st.carId);
+      if (idx !== -1) {
+        const it = curMap.furniture[idx];
+        curMap.furniture[idx] = {
+          ...it,
+          x: Math.round(st.x - it.w * 0.5),
+          y: Math.round(st.y - it.h * 0.5),
+          rotation: Number(st.heading.toFixed(4)),
+        };
+      }
+      world3dRef.current?.syncCarPoses(curMap);
+      navGridRef.current = null;
+      rendererRef.current?.invalidateCache();
+
+      const exitPt = computeCarExitPoint(curMap, st);
+      selfRef.current.sittingSeatId = null;
+      selfRef.current.x = exitPt.x;
+      selfRef.current.y = exitPt.y;
+      selfRef.current.renderX = exitPt.x;
+      selfRef.current.renderY = exitPt.y;
+      pathRef.current = [];
+
+      setHud((prev) => ({ ...prev, isSitting: false, drivingCar: null }));
+      broadcastMapPatch(curMap, true);
+      if (!silent) {
+        pushToast(locale === 'fa' ? '🚶 از پراید پیاده شدید' : '🚶 Exited Pride 131');
+      }
+    },
+    [broadcastMapPatch, pushToast, locale],
+  );
+
+  const enterCarRef = useRef(enterCar);
+  useEffect(() => {
+    enterCarRef.current = enterCar;
+  }, [enterCar]);
+  const exitCarRef = useRef(exitCar);
+  useEffect(() => {
+    exitCarRef.current = exitCar;
+  }, [exitCar]);
+
+  // Auto-park & exit the car smoothly if user opens World Builder mode
+  useEffect(() => {
+    if (buildMode && activeCarRef.current) {
+      exitCarRef.current(true);
+    }
+  }, [buildMode]);
+
   const recenterBuildCamera = useCallback(() => {
     const cur = mapRef.current;
     const cam = camera3DRef.current;
@@ -1799,15 +1911,25 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
           case 'map_updated': {
             const patched = applyCustomMapPatch(msg.customMap);
-            const doorOnly = areMapsIdenticalExceptDoors(mapRef.current, patched);
+            const runtimeOnly = areMapsIdenticalExceptRuntime(mapRef.current, patched, true);
             mapRef.current = patched;
-            if (doorOnly) {
-              // Fast path: remote user only opened/closed a door — animate hinges with ZERO 3D rebuild!
+            if (runtimeOnly) {
+              // Fast path: remote user only toggled doors or moved a parked Pride car — ZERO 3D rebuild!
               navGridRef.current = null;
               rendererRef.current?.invalidateCache();
               world3dRef.current?.syncDoorStates(patched);
+              world3dRef.current?.syncCarPoses(patched, activeCarRef.current?.carId);
               if (buildModeRef.current) setMap(patched);
             } else {
+              // If the car we are driving was deleted remotely, exit safely
+              if (
+                activeCarRef.current &&
+                !patched.furniture.some((f) => f.id === activeCarRef.current!.carId)
+              ) {
+                activeCarRef.current = null;
+                selfRef.current.sittingSeatId = null;
+                setHud((prev) => ({ ...prev, isSitting: false, drivingCar: null }));
+              }
               mapVersionRef.current += 1;
               setMap(patched);
               setMapVersion(mapVersionRef.current);
@@ -1815,10 +1937,12 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 pushToast(tRef.current.toasts.mapUpdated(msg.byName));
               }
             }
-            const curLvl = elevationToStoryLevel(selfElevRef.current, patched);
-            const pushed = resolveCollisions(patched, selfRef.current.x, selfRef.current.y, undefined, curLvl);
-            selfRef.current.x = pushed.x;
-            selfRef.current.y = pushed.y;
+            if (!activeCarRef.current) {
+              const curLvl = elevationToStoryLevel(selfElevRef.current, patched);
+              const pushed = resolveCollisions(patched, selfRef.current.x, selfRef.current.y, undefined, curLvl);
+              selfRef.current.x = pushed.x;
+              selfRef.current.y = pushed.y;
+            }
             break;
           }
 
@@ -2220,17 +2344,33 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           }
           break;
         case 'KeyE':
-          if (!buildModeRef.current && (nearestSeatRef.current || selfRef.current.sittingSeatId)) {
-            sitNearest();
-          } else if (!e.repeat && !buildModeRef.current && nearestDoorRef.current) {
-            e.preventDefault();
-            toggleDoorOpenRef.current(nearestDoorRef.current.id, false);
+          if (!e.repeat && !buildModeRef.current) {
+            if (activeCarRef.current) {
+              e.preventDefault();
+              exitCarRef.current();
+            } else if (nearestCarIdRef.current) {
+              e.preventDefault();
+              enterCarRef.current(nearestCarIdRef.current);
+            } else if (nearestSeatRef.current || selfRef.current.sittingSeatId) {
+              sitNearest();
+            } else if (nearestDoorRef.current) {
+              e.preventDefault();
+              toggleDoorOpenRef.current(nearestDoorRef.current.id, false);
+            }
           }
           break;
         case 'KeyF':
-          if (!e.repeat && !buildModeRef.current && nearestDoorRef.current) {
-            e.preventDefault();
-            toggleDoorOpenRef.current(nearestDoorRef.current.id, false);
+          if (!e.repeat && !buildModeRef.current) {
+            if (activeCarRef.current) {
+              e.preventDefault();
+              exitCarRef.current();
+            } else if (nearestDoorRef.current) {
+              e.preventDefault();
+              toggleDoorOpenRef.current(nearestDoorRef.current.id, false);
+            } else if (nearestCarIdRef.current) {
+              e.preventDefault();
+              enterCarRef.current(nearestCarIdRef.current);
+            }
           }
           break;
         case 'KeyT':
@@ -2259,6 +2399,11 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           }
           break;
         case 'Space': {
+          // While driving the Pride car, Space acts as the handbrake for drifting (not push-to-talk!)
+          if (activeCarRef.current && !buildModeRef.current) {
+            e.preventDefault();
+            break;
+          }
           if (!micOnRef.current && !pttRef.current) {
             pttRef.current = true;
             setPttActive(true);
@@ -2369,17 +2514,23 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       // 0. Smooth keyboard turning & subtle drag-release inertia in 3D mode
       const cam3d = camera3DRef.current;
       const inFirstPerson = is3DRef.current && cam3d.mode === 'first_person' && !buildModeRef.current;
+      const isDrivingCar = Boolean(activeCarRef.current) && !buildModeRef.current;
       if (is3DRef.current) {
         const turnSpeed = inFirstPerson ? 1.75 : 1.85;
-        if (keys.has('KeyQ') || (inFirstPerson && keys.has('ArrowLeft'))) {
+        if (keys.has('KeyQ') || (inFirstPerson && !isDrivingCar && keys.has('ArrowLeft'))) {
           cam3d.yaw -= dt * turnSpeed;
           lookRef.current.velYaw = 0;
+          if (isDrivingCar) carCamManualUntilRef.current = now + 2200;
         }
         if (
           (keys.has('KeyE') &&
             (buildModeRef.current ||
-              (!nearestSeatRef.current && !nearestDoorRef.current && !self.sittingSeatId))) ||
-          (inFirstPerson && keys.has('ArrowRight'))
+              (!isDrivingCar &&
+                !nearestCarIdRef.current &&
+                !nearestSeatRef.current &&
+                !nearestDoorRef.current &&
+                !self.sittingSeatId))) ||
+          (inFirstPerson && !isDrivingCar && keys.has('ArrowRight'))
         ) {
           cam3d.yaw += dt * turnSpeed;
           lookRef.current.velYaw = 0;
@@ -2400,7 +2551,79 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         }
       }
 
-      // 1. Input vector (WASD / Arrows / Touch Joystick — camera-relative in 3D mode!)
+      // 1. Input vector (WASD / Arrows / Touch Joystick — drives Pride 131 when seated inside!)
+      const activeCar = !buildModeRef.current ? activeCarRef.current : null;
+      if (activeCar) {
+        const joyX = joyVecRef.current.x;
+        const joyY = joyVecRef.current.y;
+        const throttle =
+          keys.has('KeyW') || keys.has('ArrowUp') ? 1 : joyY < -0.1 ? Math.min(1, -joyY) : 0;
+        const brake =
+          keys.has('KeyS') || keys.has('ArrowDown') ? 1 : joyY > 0.1 ? Math.min(1, joyY) : 0;
+        let steer = Math.abs(joyX) > 0.08 ? joyX : 0;
+        if (keys.has('KeyA') || keys.has('ArrowLeft')) steer -= 1;
+        if (keys.has('KeyD') || keys.has('ArrowRight')) steer += 1;
+        steer = Math.max(-1, Math.min(1, steer));
+        const handbrake =
+          keys.has('Space') || keys.has('ShiftLeft') || keys.has('ShiftRight');
+
+        stepCarPhysics(activeCar, { throttle, brake, steer, handbrake }, curMap, dt);
+
+        // Keep live 2D furniture entry synced in place (zero clone, zero rebuild!)
+        const carFurn = curMap.furniture.find((f) => f.id === activeCar.carId);
+        if (carFurn) {
+          carFurn.x = activeCar.x - carFurn.w * 0.5;
+          carFurn.y = activeCar.y - carFurn.h * 0.5;
+          carFurn.rotation = activeCar.heading;
+          if (!is3DRef.current && activeCar.speedMps > 0.05) {
+            rendererRef.current?.invalidateCache();
+          }
+        }
+
+        // Seat the driver's avatar squarely behind the Pride's left-hand steering wheel!
+        const renderPpm = Math.min(getMapPxPerMeter(curMap), 50);
+        const cosH = Math.cos(activeCar.heading);
+        const sinH = Math.sin(activeCar.heading);
+        const leftX = sinH;
+        const leftY = -cosH;
+        const seatFwdPx = 0.06 * renderPpm;
+        const seatLeftPx = 0.35 * renderPpm;
+        self.x = activeCar.x + cosH * seatFwdPx + leftX * seatLeftPx;
+        self.y = activeCar.y + sinH * seatFwdPx + leftY * seatLeftPx;
+        self.renderX = self.x;
+        self.renderY = self.y;
+        self.facing = activeCar.heading;
+        self.renderFacing = activeCar.heading;
+        self.sittingSeatId = '__car_driver';
+        pathRef.current = [];
+        moveVelRef.current = { x: 0, y: 0 };
+
+        // Smooth cinematic drift chase camera (blends heading & velocity vector so wide slides look awesome!)
+        if (dragRef.current.active) {
+          carCamManualUntilRef.current = now + 2200;
+        } else if (is3DRef.current && now >= carCamManualUntilRef.current) {
+          if (inFirstPerson) {
+            const targetYaw = activeCar.heading + Math.PI / 2;
+            cam3d.yaw = lerpAngle(cam3d.yaw, targetYaw, Math.min(1, dt * 11));
+          } else if (activeCar.speedMps > 0.35) {
+            const velAngle =
+              activeCar.forwardSpeedMps >= -0.4
+                ? Math.atan2(activeCar.vy, activeCar.vx)
+                : activeCar.heading;
+            // Blend 65% nose heading + 35% travel angle so the rear swing-out stays framed during drifts
+            const chaseAngle = lerpAngle(activeCar.heading, velAngle, 0.35);
+            const targetYaw = chaseAngle + Math.PI / 2;
+            const followRate = Math.min(6.2, 1.8 + activeCar.speedMps * 0.28);
+            cam3d.yaw = lerpAngle(cam3d.yaw, targetYaw, Math.min(1, dt * followRate));
+          }
+        }
+
+        // Lightly sync moving car position to remote peers (~3.5Hz while moving)
+        if (activeCar.speedMps > 0.15 && now - lastCarSyncAtRef.current >= 280) {
+          lastCarSyncAtRef.current = now;
+          broadcastMapPatch(curMap, false);
+        }
+      } else {
       let ix = joyVecRef.current.x;
       let iy = joyVecRef.current.y;
       if (keys.has('KeyW') || keys.has('ArrowUp')) iy -= 1;
@@ -2519,6 +2742,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           mv.y = 0;
         }
       }
+      } // end walking vs driving Pride car
 
       // Smoothly update walkable floor elevation (stays under 2nd-floor ceilings, climbs stairs & tall_stairs to +3.0m!)
       const sittingSeat = self.sittingSeatId
@@ -2618,6 +2842,24 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         }
       }
       nearestDoorRef.current = bestDoor;
+
+      // Nearest drivable Pride 131 car on the active story level (when walking on foot)
+      let bestCarId: string | null = null;
+      if (!activeCarRef.current) {
+        let bestCarD = Infinity;
+        for (const f of curMap.furniture) {
+          if (!isDrivableCarKind(f.kind) || (f.level ?? 0) !== curDoorLvl) continue;
+          const cx = f.x + f.w / 2;
+          const cy = f.y + f.h / 2;
+          const reach = Math.max(128, f.w * 0.62 + 52);
+          const d = Math.hypot(cx - self.x, cy - self.y);
+          if (d < reach && d < bestCarD) {
+            bestCarD = d;
+            bestCarId = f.id;
+          }
+        }
+      }
+      nearestCarIdRef.current = bestCarId;
 
       // Broadcast movement to server cleanly (~20Hz when moving)
       const ls = lastSentMoveRef.current;
@@ -2773,9 +3015,12 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         cam.y += (self.renderY - cam.y) * ease;
       }
       if (cam3d.followSelf && !draggingPan && !buildModeRef.current) {
-        const ease = Math.min(1, dt * 8.5);
-        cam3d.targetX += (self.renderX - cam3d.targetX) * ease;
-        cam3d.targetY += (self.renderY - cam3d.targetY) * ease;
+        const carSt = activeCarRef.current;
+        const tgtX = carSt ? carSt.x : self.renderX;
+        const tgtY = carSt ? carSt.y : self.renderY;
+        const ease = Math.min(1, dt * (carSt ? 15 : 8.5));
+        cam3d.targetX += (tgtX - cam3d.targetX) * ease;
+        cam3d.targetY += (tgtY - cam3d.targetY) * ease;
       }
 
       // 8. Render active 3D WebGL world OR crisp 2D fallback canvas
@@ -2824,6 +3069,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 hoveredCorner: hoveredCornerRef.current,
                 activeResizeCorner: activeResizeCornerRef.current,
                 resizeOpenHighlights: resizeOpenHighlightsRef.current,
+                activeCar: buildModeRef.current ? null : activeCarRef.current,
               });
             } catch (err) {
               console.error('3D render error, falling back to 2D:', err);
@@ -2961,9 +3207,19 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           }
         }
 
-        const nextCanSit = Boolean(nearestSeatRef.current);
+        const nextCanSit = Boolean(nearestSeatRef.current) && !activeCarRef.current;
         const nextIsSitting = Boolean(self.sittingSeatId);
-        const nextNearDoor = nearestDoorRef.current;
+        const nextNearDoor = activeCarRef.current ? null : nearestDoorRef.current;
+        const nextNearCarId = activeCarRef.current ? null : nearestCarIdRef.current;
+        const liveCar = activeCarRef.current;
+        const nextDrivingCar = liveCar
+          ? {
+              speedKmh: Math.round(liveCar.speedMps * 3.6 * 1.45), // crisp courtyard arcade speedometer
+              driftIntensity: Math.round(liveCar.driftIntensity * 20) / 20,
+              driftScore: liveCar.driftScore,
+              reversing: liveCar.reversing,
+            }
+          : null;
         const nextAudioSuspended = audioEngine.getState() === 'suspended';
         const nextMicRounded = Math.round(micLevel * 20) / 20;
 
@@ -2974,12 +3230,21 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           const sameDoor =
             prev.nearDoor?.id === nextNearDoor?.id &&
             prev.nearDoor?.isOpen === nextNearDoor?.isOpen;
+          const sameCarHud =
+            prev.nearCarId === nextNearCarId &&
+            Boolean(prev.drivingCar) === Boolean(nextDrivingCar) &&
+            (!nextDrivingCar ||
+              (prev.drivingCar!.speedKmh === nextDrivingCar.speedKmh &&
+                prev.drivingCar!.driftIntensity === nextDrivingCar.driftIntensity &&
+                prev.drivingCar!.driftScore === nextDrivingCar.driftScore &&
+                prev.drivingCar!.reversing === nextDrivingCar.reversing));
           const sameSimple =
             samePos &&
             prev.zoneId === self.zoneId &&
             prev.canSit === nextCanSit &&
             prev.isSitting === nextIsSitting &&
             sameDoor &&
+            sameCarHud &&
             prev.audioSuspended === nextAudioSuspended &&
             Math.abs(prev.micLevel - nextMicRounded) < 0.04 &&
             prev.peerItems.length === sortedPeers.length &&
@@ -3019,6 +3284,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             canSit: nextCanSit,
             isSitting: nextIsSitting,
             nearDoor: nextNearDoor ? { ...nextNearDoor } : null,
+            nearCarId: nextNearCarId,
+            drivingCar: nextDrivingCar,
             peerItems: sortedPeers,
             demoItems,
             miniPeers: peersArr.map((p) => ({
@@ -6165,20 +6432,29 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     if (buildModeRef.current || wasMoved || e.button !== 0 || e.detail >= 2) return;
     if (typeof document !== 'undefined' && document.pointerLockElement === e.currentTarget) return;
 
-    // Direct click on any hinged door in normal 3D mode toggles it open / closed immediately!
+    // Direct click on any hinged door or drivable Pride car in normal 3D mode interacts immediately!
     if (is3DRef.current && world3dRef.current) {
       const rect = e.currentTarget.getBoundingClientRect();
       const picked = world3dRef.current.pickTargetAtScreen(e.clientX, e.clientY, rect, 'furniture');
       if (picked && picked.kind === 'furniture') {
-        const pickedDoor = mapRef.current.furniture.find(
-          (f) => f.id === picked.id && isDoorKind(f.kind),
-        );
-        if (pickedDoor) {
-          toggleDoorOpenRef.current(pickedDoor.id, false);
+        const pickedItem = mapRef.current.furniture.find((f) => f.id === picked.id);
+        if (pickedItem && isDoorKind(pickedItem.kind)) {
+          toggleDoorOpenRef.current(pickedItem.id, false);
+          return;
+        }
+        if (pickedItem && isDrivableCarKind(pickedItem.kind)) {
+          if (activeCarRef.current?.carId === pickedItem.id) {
+            exitCarRef.current();
+          } else if (!activeCarRef.current) {
+            enterCarRef.current(pickedItem.id);
+          }
           return;
         }
       }
     }
+
+    // While driving the Pride car, ignore floor click-to-walk so drags/clicks never teleport you out
+    if (activeCarRef.current) return;
 
     // In 3D first-person, ignore clicks above the horizon (sky / ceiling / upper walls)
     let w: { x: number; y: number };
@@ -6202,16 +6478,18 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       w = screenToWorld(e.clientX, e.clientY);
     }
 
-    // Direct click on any hinged door on 2D floorplan (or door threshold area) toggles open / closed
+    // Direct click on any hinged door or drivable Pride car on 2D floorplan
     {
       const curLvl = elevationToStoryLevel(selfElevRef.current, mapRef.current);
       const doorHit = hitTestMapElement(mapRef.current, w.x, w.y, 'furniture', curLvl);
       if (doorHit && doorHit.kind === 'furniture') {
-        const clickedDoor = mapRef.current.furniture.find(
-          (f) => f.id === doorHit.id && isDoorKind(f.kind),
-        );
-        if (clickedDoor) {
-          toggleDoorOpenRef.current(clickedDoor.id, false);
+        const clickedItem = mapRef.current.furniture.find((f) => f.id === doorHit.id);
+        if (clickedItem && isDoorKind(clickedItem.kind)) {
+          toggleDoorOpenRef.current(clickedItem.id, false);
+          return;
+        }
+        if (clickedItem && isDrivableCarKind(clickedItem.kind)) {
+          enterCarRef.current(clickedItem.id);
           return;
         }
       }
@@ -7329,8 +7607,105 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         </div>
       )}
 
-      {/* Interactive proximity prompt to open / close the nearest hinged door */}
-      {!buildMode && hud.nearDoor && (
+      {/* Live compact speedometer & drift badge while driving Pride 131 */}
+      {!buildMode && hud.drivingCar && (
+        <div className="pointer-events-none fixed bottom-22 left-1/2 z-30 flex -translate-x-1/2 flex-col items-center gap-1.5">
+          {(hud.drivingCar.driftIntensity > 0.22 || hud.drivingCar.driftScore > 0) && (
+            <div
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-extrabold tracking-wide shadow-lg backdrop-blur-md transition ${
+                hud.drivingCar.driftIntensity > 0.22
+                  ? 'scale-105 bg-gradient-to-r from-orange-500 to-red-600 text-white'
+                  : 'bg-amber-500/90 text-slate-950'
+              }`}
+            >
+              <span>🔥</span>
+              <span>{locale === 'fa' ? 'دریفت!' : 'DRIFT!'}</span>
+              <span dir="ltr" className="tabular-nums">
+                +{hud.drivingCar.driftScore.toLocaleString('en-US')}
+              </span>
+            </div>
+          )}
+          <div className="pointer-events-auto flex items-center gap-3 rounded-full border border-white/20 bg-slate-950/88 px-4 py-2 text-white shadow-2xl backdrop-blur-md">
+            <div className="flex items-baseline gap-1" dir="ltr">
+              <span className="min-w-[2.4rem] text-right text-xl font-black tabular-nums leading-none text-amber-300">
+                {hud.drivingCar.speedKmh}
+              </span>
+              <span className="text-[10px] font-bold uppercase text-white/65">
+                {hud.drivingCar.reversing ? 'R · km/h' : 'km/h'}
+              </span>
+            </div>
+            <div className="h-5 w-px bg-white/15" />
+            <div className="hidden items-center gap-2 text-[11px] text-white/80 sm:flex">
+              <span>
+                <kbd dir="ltr" className="rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-bold">
+                  WASD
+                </kbd>{' '}
+                {locale === 'fa' ? 'رانندگی' : 'Drive'}
+              </span>
+              <span>
+                <kbd dir="ltr" className="rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-bold">
+                  Space
+                </kbd>{' '}
+                {locale === 'fa' ? 'دریفت' : 'Drift'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => exitCar()}
+              className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-bold text-white transition hover:bg-white/25 cursor-pointer"
+            >
+              <span>🚶</span>
+              <span>{locale === 'fa' ? 'پیاده شدن' : 'Exit'}</span>
+              <kbd dir="ltr" className="rounded bg-black/30 px-1 py-0.5 text-[9.5px]">
+                E
+              </kbd>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Interactive proximity prompt to enter nearest Pride 131 car or open/close nearest door */}
+      {!buildMode && !hud.drivingCar && hud.nearCarId && (
+        <div className="pointer-events-none fixed bottom-22 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => hud.nearCarId && enterCar(hud.nearCarId)}
+            className="pointer-events-auto inline-flex items-center gap-2 rounded-full border border-amber-300/40 bg-slate-900/92 px-4 py-1.5 text-xs font-bold text-white shadow-xl backdrop-blur-md transition hover:scale-[1.03] hover:bg-slate-800 cursor-pointer"
+          >
+            <span>🚗</span>
+            <span>{locale === 'fa' ? 'سوار پراید شوید' : 'Drive Pride 131'}</span>
+            <kbd
+              dir="ltr"
+              className="rounded bg-amber-400/25 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-amber-200"
+            >
+              E
+            </kbd>
+          </button>
+          {hud.nearDoor && (
+            <button
+              type="button"
+              onClick={() => hud.nearDoor && toggleDoorOpen(hud.nearDoor.id, false)}
+              className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-slate-900/88 px-3.5 py-1.5 text-xs font-semibold text-white shadow-lg backdrop-blur-md transition hover:bg-slate-800 cursor-pointer"
+            >
+              <span>🚪</span>
+              <span>
+                {hud.nearDoor.isOpen
+                  ? locale === 'fa'
+                    ? 'بستن در'
+                    : 'Close'
+                  : locale === 'fa'
+                    ? 'باز کردن در'
+                    : 'Open'}
+              </span>
+              <kbd dir="ltr" className="rounded bg-white/18 px-1.5 py-0.5 text-[10px] font-bold">
+                F
+              </kbd>
+            </button>
+          )}
+        </div>
+      )}
+
+      {!buildMode && !hud.drivingCar && !hud.nearCarId && hud.nearDoor && (
         <div className="pointer-events-none fixed bottom-22 left-1/2 z-30 -translate-x-1/2">
           <button
             type="button"
