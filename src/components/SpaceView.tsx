@@ -26,6 +26,7 @@ import {
 } from '../../shared/protocol';
 import {
   applyCustomMapPatch,
+  areMapsIdenticalExceptDoors,
   buildMapFileName,
   cloneMap,
   createScratchMap,
@@ -203,6 +204,7 @@ const DEFAULT_SETTINGS: SpaceSettings = {
   showAcousticRays: true,
   showMiniMap: true,
   selectedMicId: '',
+  graphicsQuality: 'balanced',
 };
 
 export const SpaceView: React.FC<SpaceViewProps> = ({
@@ -667,11 +669,19 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     if (!snap) return;
     redoStackRef.current.push(toCustomMapPatch(mapRef.current));
     const restored = applyCustomMapPatch(snap);
+    const doorOnly = areMapsIdenticalExceptDoors(mapRef.current, restored);
     mapRef.current = restored;
-    mapVersionRef.current += 1;
-    setMap(restored);
-    setMapVersion(mapVersionRef.current);
-    setSelectedTarget(null);
+    if (doorOnly) {
+      navGridRef.current = null;
+      rendererRef.current?.invalidateCache();
+      world3dRef.current?.syncDoorStates(restored);
+      setMap(restored);
+    } else {
+      mapVersionRef.current += 1;
+      setMap(restored);
+      setMapVersion(mapVersionRef.current);
+      setSelectedTarget(null);
+    }
     setUndoCount(undoStackRef.current.length);
     setRedoCount(redoStackRef.current.length);
     broadcastMapPatch(restored, true);
@@ -682,11 +692,19 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     if (!snap) return;
     undoStackRef.current.push(toCustomMapPatch(mapRef.current));
     const restored = applyCustomMapPatch(snap);
+    const doorOnly = areMapsIdenticalExceptDoors(mapRef.current, restored);
     mapRef.current = restored;
-    mapVersionRef.current += 1;
-    setMap(restored);
-    setMapVersion(mapVersionRef.current);
-    setSelectedTarget(null);
+    if (doorOnly) {
+      navGridRef.current = null;
+      rendererRef.current?.invalidateCache();
+      world3dRef.current?.syncDoorStates(restored);
+      setMap(restored);
+    } else {
+      mapVersionRef.current += 1;
+      setMap(restored);
+      setMapVersion(mapVersionRef.current);
+      setSelectedTarget(null);
+    }
     setUndoCount(undoStackRef.current.length);
     setRedoCount(redoStackRef.current.length);
     broadcastMapPatch(restored, true);
@@ -1196,38 +1214,66 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
   const toggleDoorOpen = useCallback(
     (doorId: string, recordUndo = false) => {
-      let nextOpen: boolean | null = null;
-      mutateMap(
-        (draft) => {
-          const item = draft.furniture.find((f) => f.id === doorId && isDoorKind(f.kind));
-          if (!item) return;
-          const currentlyOpen = item.doorOpen !== false;
-          nextOpen = !currentlyOpen;
-          if (nextOpen) {
-            delete item.doorOpen;
-          } else {
-            item.doorOpen = false;
-          }
-        },
-        { recordUndo, broadcast: 'immediate' },
-      );
-      if (nextOpen !== null) {
-        if (!nextOpen) {
-          // Clear any queued auto-walk path so avatars re-route around the newly closed door
-          pathRef.current = [];
-        }
-        pushToast(
-          nextOpen
-            ? locale === 'fa'
-              ? '🚪 در باز شد'
-              : '🚪 Door opened'
-            : locale === 'fa'
-              ? '🚪 در بسته شد'
-              : '🚪 Door closed',
-        );
+      const curMap = mapRef.current;
+      const idx = curMap.furniture.findIndex((f) => f.id === doorId && isDoorKind(f.kind));
+      if (idx === -1) return;
+
+      if (recordUndo) {
+        undoStackRef.current.push(toCustomMapPatch(curMap));
+        if (undoStackRef.current.length > 40) undoStackRef.current.shift();
+        redoStackRef.current = [];
+        setUndoCount(undoStackRef.current.length);
+        setRedoCount(0);
       }
+
+      const prevItem = curMap.furniture[idx];
+      const nextOpen = prevItem.doorOpen === false;
+
+      // Fast ZERO-REBUILD update: flip `doorOpen` without bumping `mapVersion` so World3DEngine
+      // smoothly rotates ONLY this door's hinge pivot on the GPU (no rebuildMap hitch!).
+      const nextItem = { ...prevItem };
+      if (nextOpen) {
+        delete nextItem.doorOpen;
+      } else {
+        nextItem.doorOpen = false;
+      }
+      curMap.furniture[idx] = nextItem;
+      navGridRef.current = null;
+      rendererRef.current?.invalidateCache();
+      world3dRef.current?.setDoorOpen(doorId, nextOpen);
+
+      if (buildModeRef.current) {
+        // Refresh sidebar door toggle label while keeping `mapVersion` untouched
+        setMap({ ...curMap, furniture: curMap.furniture.slice() });
+      }
+
+      if (!nextOpen) {
+        // Clear any queued auto-walk path & nudge local avatar out if standing directly in the doorway
+        pathRef.current = [];
+        const curLvl = elevationToStoryLevel(selfElevRef.current, curMap);
+        const pushed = resolveCollisions(curMap, selfRef.current.x, selfRef.current.y, undefined, curLvl);
+        selfRef.current.x = pushed.x;
+        selfRef.current.y = pushed.y;
+      }
+
+      if (nearestDoorRef.current && nearestDoorRef.current.id === doorId) {
+        nearestDoorRef.current = { id: doorId, isOpen: nextOpen };
+        setHud((prev) => ({ ...prev, nearDoor: { id: doorId, isOpen: nextOpen } }));
+      }
+
+      broadcastMapPatch(curMap, true);
+
+      pushToast(
+        nextOpen
+          ? locale === 'fa'
+            ? '🚪 در باز شد'
+            : '🚪 Door opened'
+          : locale === 'fa'
+            ? '🚪 در بسته شد'
+            : '🚪 Door closed',
+      );
     },
-    [mutateMap, pushToast, locale],
+    [broadcastMapPatch, pushToast, locale],
   );
 
   const toggleDoorOpenRef = useRef(toggleDoorOpen);
@@ -1753,17 +1799,26 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
           case 'map_updated': {
             const patched = applyCustomMapPatch(msg.customMap);
+            const doorOnly = areMapsIdenticalExceptDoors(mapRef.current, patched);
             mapRef.current = patched;
-            mapVersionRef.current += 1;
-            setMap(patched);
-            setMapVersion(mapVersionRef.current);
-            const curLvl = elevationToStoryLevel(selfElevRef.current);
+            if (doorOnly) {
+              // Fast path: remote user only opened/closed a door — animate hinges with ZERO 3D rebuild!
+              navGridRef.current = null;
+              rendererRef.current?.invalidateCache();
+              world3dRef.current?.syncDoorStates(patched);
+              if (buildModeRef.current) setMap(patched);
+            } else {
+              mapVersionRef.current += 1;
+              setMap(patched);
+              setMapVersion(mapVersionRef.current);
+              if (msg.byId !== selfRef.current.id) {
+                pushToast(tRef.current.toasts.mapUpdated(msg.byName));
+              }
+            }
+            const curLvl = elevationToStoryLevel(selfElevRef.current, patched);
             const pushed = resolveCollisions(patched, selfRef.current.x, selfRef.current.y, undefined, curLvl);
             selfRef.current.x = pushed.x;
             selfRef.current.y = pushed.y;
-            if (msg.byId !== selfRef.current.id) {
-              pushToast(tRef.current.toasts.mapUpdated(msg.byName));
-            }
             break;
           }
 
@@ -2731,6 +2786,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         if (vw > 0 && vh > 0) {
           if (is3DRef.current && world3dRef.current) {
             try {
+              world3dRef.current.setGraphicsQuality(curSettings.graphicsQuality);
               world3dRef.current.resize(vw, vh);
               world3dRef.current.render({
                 map: curMap,
@@ -2905,26 +2961,77 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           }
         }
 
-        setHud({
-          selfX: self.renderX,
-          selfY: self.renderY,
-          zoneId: self.zoneId,
-          micLevel,
-          canSit: Boolean(nearestSeatRef.current),
-          isSitting: Boolean(self.sittingSeatId),
-          nearDoor: nearestDoorRef.current,
-          peerItems: sortedPeers,
-          demoItems,
-          miniPeers: peersArr.map((p) => ({
-            id: p.id,
-            x: p.renderX,
-            y: p.renderY,
-            color: p.color,
-            speaking: p.speaking,
-          })),
-          videoTiles,
-          screenShare: activeScreen,
-          audioSuspended: audioEngine.getState() === 'suspended',
+        const nextCanSit = Boolean(nearestSeatRef.current);
+        const nextIsSitting = Boolean(self.sittingSeatId);
+        const nextNearDoor = nearestDoorRef.current;
+        const nextAudioSuspended = audioEngine.getState() === 'suspended';
+        const nextMicRounded = Math.round(micLevel * 20) / 20;
+
+        setHud((prev) => {
+          const samePos =
+            Math.abs(prev.selfX - self.renderX) < 2 &&
+            Math.abs(prev.selfY - self.renderY) < 2;
+          const sameDoor =
+            prev.nearDoor?.id === nextNearDoor?.id &&
+            prev.nearDoor?.isOpen === nextNearDoor?.isOpen;
+          const sameSimple =
+            samePos &&
+            prev.zoneId === self.zoneId &&
+            prev.canSit === nextCanSit &&
+            prev.isSitting === nextIsSitting &&
+            sameDoor &&
+            prev.audioSuspended === nextAudioSuspended &&
+            Math.abs(prev.micLevel - nextMicRounded) < 0.04 &&
+            prev.peerItems.length === sortedPeers.length &&
+            prev.demoItems.length === demoItems.length &&
+            prev.videoTiles.length === videoTiles.length &&
+            prev.screenShare?.id === activeScreen?.id;
+          if (sameSimple && sortedPeers.length === 0 && demoItems.length === 0) {
+            return prev;
+          }
+          if (
+            sameSimple &&
+            prev.peerItems.every(
+              (p, i) =>
+                p.peer.id === sortedPeers[i].peer.id &&
+                p.peer.speaking === sortedPeers[i].peer.speaking &&
+                p.peer.micOn === sortedPeers[i].peer.micOn &&
+                p.peer.handRaised === sortedPeers[i].peer.handRaised &&
+                p.link.relation === sortedPeers[i].link.relation &&
+                Math.abs(p.link.distancePx - sortedPeers[i].link.distancePx) < 6 &&
+                Math.abs(p.volume - sortedPeers[i].volume) < 0.02,
+            ) &&
+            prev.demoItems.every(
+              (d, i) =>
+                d.def.id === demoItems[i].def.id &&
+                d.speaking === demoItems[i].speaking &&
+                d.link.relation === demoItems[i].link.relation &&
+                Math.abs(d.link.gain - demoItems[i].link.gain) < 0.04,
+            )
+          ) {
+            return prev;
+          }
+          return {
+            selfX: self.renderX,
+            selfY: self.renderY,
+            zoneId: self.zoneId,
+            micLevel: nextMicRounded,
+            canSit: nextCanSit,
+            isSitting: nextIsSitting,
+            nearDoor: nextNearDoor ? { ...nextNearDoor } : null,
+            peerItems: sortedPeers,
+            demoItems,
+            miniPeers: peersArr.map((p) => ({
+              id: p.id,
+              x: p.renderX,
+              y: p.renderY,
+              color: p.color,
+              speaking: p.speaking,
+            })),
+            videoTiles,
+            screenShare: activeScreen,
+            audioSuspended: nextAudioSuspended,
+          };
         });
       }
 

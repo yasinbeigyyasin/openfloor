@@ -5,6 +5,8 @@ import { MAP_LIST } from '../maps';
 import { PX_PER_METER } from '../engine/geometry';
 import { toFaDigits, type Locale, type Translations } from '../i18n/translations';
 
+export type GraphicsQuality = 'eco' | 'balanced' | 'high';
+
 export interface SpaceSettings {
   masterVolume: number;
   hearingRadius: number;
@@ -14,6 +16,7 @@ export interface SpaceSettings {
   showAcousticRays: boolean;
   showMiniMap: boolean;
   selectedMicId: string;
+  graphicsQuality: GraphicsQuality;
 }
 
 interface SettingsModalProps {
@@ -174,6 +177,51 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               checked={settings.showMiniMap}
               onChange={(v) => onChange({ showMiniMap: v })}
             />
+            <div className="pt-1.5 flex flex-col gap-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-[#1c1917]">
+                  {locale === 'fa' ? 'کیفیت گرافیک سه‌بعدی (FPS)' : '3D Graphics Quality (FPS)'}
+                </span>
+                <span className="text-[10.5px] text-[#7a7268]">
+                  {settings.graphicsQuality === 'eco'
+                    ? locale === 'fa'
+                      ? 'حداکثر سرعت (بدون سایه)'
+                      : 'Max FPS (no shadows)'
+                    : settings.graphicsQuality === 'high'
+                      ? locale === 'fa'
+                        ? 'جزئیات و سایه بالا'
+                        : 'Sharp shadows & DPR'
+                      : locale === 'fa'
+                        ? 'پیشنهادی (روان + سایه)'
+                        : 'Recommended (smooth)'}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: 'eco', fa: '⚡ سبک', en: '⚡ Fast' },
+                    { id: 'balanced', fa: '✨ متعادل', en: '✨ Balanced' },
+                    { id: 'high', fa: '💎 بالا', en: '💎 High' },
+                  ] as const
+                ).map((q) => {
+                  const active = settings.graphicsQuality === q.id;
+                  return (
+                    <button
+                      key={q.id}
+                      type="button"
+                      onClick={() => onChange({ graphicsQuality: q.id })}
+                      className={`rounded-xl px-2.5 py-2 text-[11px] font-semibold border transition cursor-pointer ${
+                        active
+                          ? 'bg-[#1c1917] text-[#fffcf7] border-[#1c1917]'
+                          : 'bg-white/80 text-[#1c1917] border-[#1c1917]/10 hover:bg-white'
+                      }`}
+                    >
+                      {locale === 'fa' ? q.fa : q.en}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </section>
 
           <hr className="border-[#1c1917]/8" />

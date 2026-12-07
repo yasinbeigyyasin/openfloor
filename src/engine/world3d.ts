@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { LightingMood, PeerState, ReactionEvent } from '../../shared/protocol';
 import type { Locale } from '../i18n/translations';
 import type {
@@ -363,9 +364,34 @@ export class World3DEngine {
   private builtKey = '';
   private doorAnimEntries: Array<{
     id: string;
+    targetOpen: boolean;
     pivots: Array<{ pivot: THREE.Group; openAngle: number }>;
   }> = [];
+  private doorAnimById = new Map<
+    string,
+    { id: string; targetOpen: boolean; pivots: Array<{ pivot: THREE.Group; openAngle: number }> }
+  >();
   private doorAnimProgress = new Map<string, number>();
+  private activeDoorAnims = 0;
+
+  // Performance pools & throttled dynamic shadow state
+  private sharedMaterialPool = new Map<string, THREE.MeshStandardMaterial>();
+  private sharedMaterialSet = new Set<THREE.Material>();
+  private graphicsQuality: 'eco' | 'balanced' | 'high' = 'balanced';
+  private lastWidth = 0;
+  private lastHeight = 0;
+  private lastDpr = 0;
+  private shadowDirty = true;
+  private forceShadowNow = true;
+  private lastShadowUpdateSec = -10;
+  private lastShadowActorHash = '';
+  private lastPathHash = '';
+  private readonly pathLineMat = new THREE.LineBasicMaterial({
+    color: '#D97757',
+    transparent: true,
+    opacity: 0.72,
+  });
+  private readonly tmpNdc = new THREE.Vector2();
   private ppm = PX_PER_METER;
   private s = 1 / PX_PER_METER;
   private isCompactScale = false;
@@ -421,13 +447,17 @@ export class World3DEngine {
       powerPreference: 'high-performance',
       alpha: false,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    const initialDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    this.renderer.setPixelRatio(initialDpr);
+    this.lastDpr = initialDpr;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
-    this.maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy() || 1);
+    this.maxAniso = Math.min(4, this.renderer.capabilities.getMaxAnisotropy() || 1);
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#DCE9F2');
@@ -538,16 +568,16 @@ export class World3DEngine {
     this.sunLight = new THREE.DirectionalLight('#FFF3DC', 1.75);
     this.sunLight.position.set(16, 32, -24);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.mapSize.set(1024, 1024);
     this.sunLight.shadow.camera.near = 4;
     this.sunLight.shadow.camera.far = 115;
     this.sunLight.shadow.camera.left = -32;
     this.sunLight.shadow.camera.right = 32;
     this.sunLight.shadow.camera.top = 26;
     this.sunLight.shadow.camera.bottom = -26;
-    this.sunLight.shadow.bias = -0.00035;
-    this.sunLight.shadow.normalBias = 0.022;
-    this.sunLight.shadow.radius = 2.6;
+    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.normalBias = 0.028;
+    this.sunLight.shadow.radius = 2.0;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
@@ -692,7 +722,8 @@ export class World3DEngine {
     if (rect.width <= 0 || rect.height <= 0) return null;
     const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
-    this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+    this.tmpNdc.set(ndcX, ndcY);
+    this.raycaster.setFromCamera(this.tmpNdc, this.camera);
     const hit = new THREE.Vector3();
     const plane =
       planeY === 0 ? this.floorPlane : new THREE.Plane(new THREE.Vector3(0, 1, 0), -planeY);
@@ -714,7 +745,8 @@ export class World3DEngine {
     if (rect.width <= 0 || rect.height <= 0 || this.pickableObjects.length === 0) return null;
     const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
-    this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+    this.tmpNdc.set(ndcX, ndcY);
+    this.raycaster.setFromCamera(this.tmpNdc, this.camera);
     const hits = this.raycaster.intersectObjects(this.pickableObjects, true);
     if (hits.length === 0) return null;
 
@@ -1009,20 +1041,107 @@ export class World3DEngine {
       this.liveDragState.basePos.y + dyM,
       this.liveDragState.basePos.z + dzM,
     );
+    this.liveDragState.obj.updateMatrix();
+    this.liveDragState.obj.updateMatrixWorld(true);
     this.selectionGroup.position.set(dxM, dyM, dzM);
+    this.shadowDirty = true;
   }
 
   /** Restores any active GPU live drag offset (e.g. before commit rebuild or on drag cancel). */
   public clearLiveDragOffset() {
     if (this.liveDragState) {
       this.liveDragState.obj.position.copy(this.liveDragState.basePos);
+      this.liveDragState.obj.updateMatrix();
+      this.liveDragState.obj.updateMatrixWorld(true);
       this.liveDragState = null;
+      this.shadowDirty = true;
     }
     this.selectionGroup.position.set(0, 0, 0);
   }
 
+  /** Adjusts runtime GPU quality preset (pixel ratio + shadow map resolution) without rebuilding meshes. */
+  public setGraphicsQuality(quality: 'eco' | 'balanced' | 'high') {
+    if (this.disposed || this.graphicsQuality === quality) return;
+    this.graphicsQuality = quality;
+    const rawDpr = window.devicePixelRatio || 1;
+    const nextDpr =
+      quality === 'eco' ? 1 : quality === 'high' ? Math.min(rawDpr, 2) : Math.min(rawDpr, 1.5);
+    if (nextDpr !== this.lastDpr) {
+      this.lastDpr = nextDpr;
+      this.renderer.setPixelRatio(nextDpr);
+      if (this.lastWidth > 0 && this.lastHeight > 0) {
+        this.renderer.setSize(this.lastWidth, this.lastHeight, false);
+      }
+    }
+    const wantShadows = quality !== 'eco';
+    const wantSize = quality === 'high' ? 2048 : 1024;
+    this.renderer.shadowMap.enabled = wantShadows;
+    this.sunLight.castShadow = wantShadows;
+    if (wantShadows && this.sunLight.shadow.mapSize.x !== wantSize) {
+      this.sunLight.shadow.mapSize.set(wantSize, wantSize);
+      this.sunLight.shadow.radius = quality === 'high' ? 2.4 : 2.0;
+      if (this.sunLight.shadow.map) {
+        this.sunLight.shadow.map.dispose();
+        this.sunLight.shadow.map = null;
+      }
+    }
+    this.forceShadowNow = true;
+    this.shadowDirty = true;
+  }
+
+  /**
+   * Immediately starts smooth hinge animation for a single door with ZERO map rebuild,
+   * ZERO geometry disposal, and ZERO texture re-upload.
+   */
+  public setDoorOpen(doorId: string, isOpen: boolean) {
+    if (this.disposed) return;
+    const entry = this.doorAnimById.get(doorId);
+    if (!entry) return;
+    if (entry.targetOpen === isOpen) return;
+    entry.targetOpen = isOpen;
+    this.activeDoorAnims = Math.max(1, this.activeDoorAnims + 1);
+    this.shadowDirty = true;
+  }
+
+  /** Syncs all hinged door target states from an updated map without triggering a 3D map rebuild. */
+  public syncDoorStates(map: MapDefinition) {
+    if (this.disposed || this.doorAnimEntries.length === 0) return;
+    let changed = false;
+    for (let i = 0; i < map.furniture.length; i++) {
+      const f = map.furniture[i];
+      if (!isDoorKind(f.kind)) continue;
+      const entry = this.doorAnimById.get(f.id);
+      if (!entry) continue;
+      const nextOpen = f.doorOpen !== false;
+      if (entry.targetOpen !== nextOpen) {
+        entry.targetOpen = nextOpen;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.activeDoorAnims = this.doorAnimEntries.length;
+      this.shadowDirty = true;
+    }
+  }
+
   public resize(width: number, height: number) {
     if (this.disposed || width <= 0 || height <= 0) return;
+    const rawDpr = window.devicePixelRatio || 1;
+    const targetDpr =
+      this.graphicsQuality === 'eco'
+        ? 1
+        : this.graphicsQuality === 'high'
+          ? Math.min(rawDpr, 2)
+          : Math.min(rawDpr, 1.5);
+    if (width === this.lastWidth && height === this.lastHeight && targetDpr === this.lastDpr) {
+      return;
+    }
+    this.lastWidth = width;
+    this.lastHeight = height;
+    if (targetDpr !== this.lastDpr) {
+      this.lastDpr = targetDpr;
+      this.renderer.setPixelRatio(targetDpr);
+    }
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
@@ -1061,13 +1180,15 @@ export class World3DEngine {
       resizeOpenHighlights,
     } = params;
 
-    // 1. Rebuild static 3D map architecture whenever edited or map/locale changed
-    const nextKey = `${map.id}:${mapVersion}:${locale}:${map.lighting ?? 'day'}`;
+    // 1. Rebuild static 3D map architecture whenever edited, map/locale changed, or toggling buildMode batching
+    const nextKey = `${map.id}:${mapVersion}:${locale}:${map.lighting ?? 'day'}:${buildMode ? 'b' : 'v'}`;
     if (nextKey !== this.builtKey) {
-      this.rebuildMap(map, locale);
+      this.rebuildMap(map, locale, !buildMode);
       this.builtKey = nextKey;
       this.lastSelectKey = '';
       this.lastCornerKey = '';
+      this.forceShadowNow = true;
+      this.shadowDirty = true;
     }
 
     // 2. Toggle 3D build grid overlay, multi-story cutaway visibility & translucent build-mode roofs
@@ -1219,6 +1340,8 @@ export class World3DEngine {
           sz + this.sunOffset.z,
         );
         this.sunLight.target.updateMatrixWorld();
+        this.forceShadowNow = true;
+        this.shadowDirty = true;
       }
     } else {
       const cx = (map.width * this.s) / 2;
@@ -1227,29 +1350,33 @@ export class World3DEngine {
       this.gridGroup.position.set(0, activeGridY, 0);
     }
 
-    // 4. Animate fountains, firepits, vinyl platters & smooth hinged door opening/closing
+    // 4. Animate fountains, firepits, vinyl platters & zero-allocation hinged doors
     this.animateProps(timeSec, demoEnabled);
-    if (this.doorAnimEntries.length > 0) {
-      const doorAlpha = 1 - Math.exp(-10.5 * rDt);
-      const doorStateById = new Map<string, boolean>();
-      for (let i = 0; i < map.furniture.length; i++) {
-        const f = map.furniture[i];
-        if (isDoorKind(f.kind)) doorStateById.set(f.id, f.doorOpen !== false);
-      }
+    if (this.activeDoorAnims > 0 && this.doorAnimEntries.length > 0) {
+      const doorAlpha = 1 - Math.exp(-11 * rDt);
+      let stillMoving = 0;
       for (let i = 0; i < this.doorAnimEntries.length; i++) {
         const entry = this.doorAnimEntries[i];
-        const target = doorStateById.get(entry.id) === false ? 0 : 1;
+        const target = entry.targetOpen ? 1 : 0;
         let cur = this.doorAnimProgress.get(entry.id) ?? target;
-        if (Math.abs(target - cur) > 0.001) {
-          cur += (target - cur) * doorAlpha;
-          if (Math.abs(target - cur) <= 0.002) cur = target;
+        const diff = target - cur;
+        if (Math.abs(diff) > 0.001) {
+          cur += diff * doorAlpha;
+          if (Math.abs(target - cur) <= 0.002) {
+            cur = target;
+          } else {
+            stillMoving++;
+          }
           this.doorAnimProgress.set(entry.id, cur);
-        }
-        for (let j = 0; j < entry.pivots.length; j++) {
-          const p = entry.pivots[j];
-          p.pivot.rotation.y = p.openAngle * cur;
+          for (let j = 0; j < entry.pivots.length; j++) {
+            const p = entry.pivots[j];
+            p.pivot.rotation.y = p.openAngle * cur;
+            p.pivot.updateMatrix();
+          }
+          this.shadowDirty = true;
         }
       }
+      this.activeDoorAnims = stillMoving;
     }
 
     // 5. Active zone subtle highlight pulse
@@ -1441,6 +1568,25 @@ export class World3DEngine {
       timeSec,
     );
 
+    // Refresh shadow map ONLY when actors/doors/architecture actually changed (throttled ~22Hz when moving, 0Hz when idle)
+    if (this.renderer.shadowMap.enabled) {
+      let actorHash = `${Math.round(self.renderX * 0.5)},${Math.round(self.renderY * 0.5)},${Math.round((selfElevM ?? 0) * 10)},${peers.length}`;
+      for (let i = 0; i < peers.length; i++) {
+        const p = peers[i];
+        actorHash += `|${Math.round(p.renderX * 0.5)},${Math.round(p.renderY * 0.5)}`;
+      }
+      if (actorHash !== this.lastShadowActorHash) {
+        this.lastShadowActorHash = actorHash;
+        this.shadowDirty = true;
+      }
+      if (this.forceShadowNow || (this.shadowDirty && timeSec - this.lastShadowUpdateSec >= 0.045)) {
+        this.renderer.shadowMap.needsUpdate = true;
+        this.shadowDirty = false;
+        this.forceShadowNow = false;
+        this.lastShadowUpdateSec = timeSec;
+      }
+    }
+
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -1583,7 +1729,7 @@ export class World3DEngine {
     }
   }
 
-  private rebuildMap(map: MapDefinition, locale: Locale) {
+  private rebuildMap(map: MapDefinition, locale: Locale, batchStaticForWalk = false) {
     this.clearGroup(this.mapGroup);
     this.clearGroup(this.upperFloorGroup);
     this.clearGroup(this.rooftopGroup);
@@ -1592,6 +1738,8 @@ export class World3DEngine {
     this.clearGroup(this.gridGroup);
     this.roofMaterials.length = 0;
     this.doorAnimEntries.length = 0;
+    this.doorAnimById.clear();
+    this.activeDoorAnims = 0;
     const validDoorIds = new Set(
       map.furniture.filter((f) => isDoorKind(f.kind)).map((f) => f.id),
     );
@@ -1844,7 +1992,11 @@ export class World3DEngine {
       if (coveredByFurnChair) continue;
       const obj = this.buildSeatObject(seat);
       obj.position.y = getFloorElevation(map, seat.x, seat.y, undefined, seatLvl);
-      this.tagPickable(obj, { kind: 'seat', id: seat.id }, -0.04);
+      this.mergeStaticMeshesInRoot(obj, true);
+      obj.userData.batchStatic = true;
+      if (!batchStaticForWalk) {
+        this.tagPickable(obj, { kind: 'seat', id: seat.id }, -0.04);
+      }
       addToLevelGroup(seatLvl, obj);
     }
 
@@ -2113,11 +2265,25 @@ export class World3DEngine {
         item.kind === 'rooftop_deck' ||
         item.kind === 'brick_balcony' ||
         item.kind === 'canopy';
-      this.tagPickable(
-        obj,
-        { kind: 'furniture', id: item.id },
-        isWallMount ? -0.18 : isLowSurface ? 0.28 : 0,
-      );
+      const canBatchItem =
+        !isDoorKind(item.kind) &&
+        item.kind !== 'firepit' &&
+        item.kind !== 'fountain' &&
+        item.kind !== 'vinyl' &&
+        item.kind !== 'roof_slab' &&
+        item.kind !== 'canopy' &&
+        item.kind !== 'lamp';
+      if (canBatchItem) {
+        this.mergeStaticMeshesInRoot(obj, true);
+        obj.userData.batchStatic = true;
+      }
+      if (!batchStaticForWalk || isDoorKind(item.kind)) {
+        this.tagPickable(
+          obj,
+          { kind: 'furniture', id: item.id },
+          isWallMount ? -0.18 : isLowSurface ? 0.28 : 0,
+        );
+      }
       addToLevelGroup(itemLvl, obj);
     }
 
@@ -2217,6 +2383,34 @@ export class World3DEngine {
       );
       this.gridGroup.add(gridLines);
     }
+
+    // Cross-item static batching in walk/play mode merges all repeated chairs, desks,
+    // shelves & static props per story into shared single draw calls per material!
+    if (batchStaticForWalk) {
+      this.bakeStaticLayerBatch(this.mapGroup);
+      this.bakeStaticLayerBatch(this.upperFloorGroup);
+      this.bakeStaticLayerBatch(this.rooftopGroup);
+    }
+
+    // Freeze matrix auto-updates across all static architectural meshes (animated doors & props stay dynamic)
+    const dynamicNodes = new Set<THREE.Object3D>();
+    for (const entry of this.doorAnimEntries) {
+      for (const p of entry.pivots) dynamicNodes.add(p.pivot);
+    }
+    for (const f of this.fountains) {
+      for (const r of f.ripples) dynamicNodes.add(r);
+      for (const d of f.drops) dynamicNodes.add(d);
+    }
+    for (const fp of this.firepits) {
+      for (const fl of fp.flames) dynamicNodes.add(fl);
+      dynamicNodes.add(fp.light);
+    }
+    for (const v of this.vinylDiscs) dynamicNodes.add(v);
+
+    this.freezeStaticSubtree(this.mapGroup, dynamicNodes);
+    this.freezeStaticSubtree(this.upperFloorGroup, dynamicNodes);
+    this.freezeStaticSubtree(this.rooftopGroup, dynamicNodes);
+    this.freezeStaticSubtree(this.fpCeilingGroup, dynamicNodes);
   }
 
   private buildFloorMesh(region: FloorRegion, index: number): THREE.Object3D {
@@ -3482,22 +3676,26 @@ export class World3DEngine {
     const isWood = seat.style === 'wood';
     const mat = isWood
       ? this.makeWoodMaterial(col, ghost, 0.5)
-      : new THREE.MeshStandardMaterial({
-          color: col,
-          bumpMap: ghost ? undefined : this.getFabricBump(),
-          bumpScale: 0.008,
-          roughness: 0.78,
-          transparent: ghost,
-          opacity: ghost ? 0.58 : 1,
-        });
-    const metal = new THREE.MeshStandardMaterial({
-      color: '#2F3338',
-      roughness: 0.3,
-      metalness: 0.72,
-      transparent: ghost,
-      opacity: ghost ? 0.58 : 1,
-    });
-    const glideMat = new THREE.MeshStandardMaterial({ color: '#1A1A1A', roughness: 0.9 });
+      : ghost
+        ? new THREE.MeshStandardMaterial({
+            color: col,
+            roughness: 0.78,
+            transparent: true,
+            opacity: 0.58,
+          })
+        : this.getSharedFabricMat(col);
+    const metal = ghost
+      ? new THREE.MeshStandardMaterial({
+          color: '#2F3338',
+          roughness: 0.3,
+          metalness: 0.72,
+          transparent: true,
+          opacity: 0.58,
+        })
+      : this.getSharedStdMat('#2F3338', 0.3, 0.72);
+    const glideMat = ghost
+      ? new THREE.MeshStandardMaterial({ color: '#1A1A1A', roughness: 0.9, transparent: true, opacity: 0.58 })
+      : this.getSharedStdMat('#1A1A1A', 0.9, 0.04);
 
     if (seat.style === 'stool') {
       const cushion = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.22, 0.09, 22), mat);
@@ -3619,27 +3817,34 @@ export class World3DEngine {
     group.rotation.y = item.kind === 'brick_balcony' ? 0 : -(item.rotation ?? 0);
 
     const std = (color: string, roughness = 0.72, metalness = 0.04) =>
-      new THREE.MeshStandardMaterial({
-        color,
-        roughness,
-        metalness,
-        transparent: ghost,
-        opacity: ghost ? 0.56 : 1,
-      });
+      ghost
+        ? new THREE.MeshStandardMaterial({
+            color,
+            roughness,
+            metalness,
+            transparent: true,
+            opacity: 0.56,
+          })
+        : this.getSharedStdMat(color, roughness, metalness);
 
     const registerDoorPivot = (pivot: THREE.Group, openAngle: number) => {
-      const target = item.doorOpen !== false ? 1 : 0;
+      const targetOpen = item.doorOpen !== false;
+      const target = targetOpen ? 1 : 0;
       const initial = ghost ? target : (this.doorAnimProgress.get(item.id) ?? target);
       pivot.rotation.y = openAngle * initial;
       if (!ghost) {
-        let entry = this.doorAnimEntries.find((e) => e.id === item.id);
+        let entry = this.doorAnimById.get(item.id);
         if (!entry) {
-          entry = { id: item.id, pivots: [] };
+          entry = { id: item.id, targetOpen, pivots: [] };
           this.doorAnimEntries.push(entry);
+          this.doorAnimById.set(item.id, entry);
         }
+        entry.targetOpen = targetOpen;
         entry.pivots.push({ pivot, openAngle });
         if (!this.doorAnimProgress.has(item.id)) {
           this.doorAnimProgress.set(item.id, target);
+        } else if (Math.abs(initial - target) > 0.002) {
+          this.activeDoorAnims = Math.max(1, this.activeDoorAnims + 1);
         }
       }
     };
@@ -7507,15 +7712,14 @@ export class World3DEngine {
         const panelMat = std(panelHex, 0.36, 0.56);
         const chrome = std('#DCE2E8', 0.16, 0.92);
         const beadMat = std('#23282E', 0.44, 0.45);
-        const glassMat = new THREE.MeshPhysicalMaterial({
-          color: item.accent ?? '#C6E2EE',
-          transparent: true,
-          opacity: ghost ? 0.24 : 0.36,
-          roughness: 0.08,
-          metalness: 0.04,
-          clearcoat: ghost ? 0 : 0.85,
-          clearcoatRoughness: 0.08,
-        });
+        const glassMat = ghost
+          ? new THREE.MeshStandardMaterial({
+              color: item.accent ?? '#C6E2EE',
+              transparent: true,
+              opacity: 0.24,
+              roughness: 0.12,
+            })
+          : this.getSharedGlassMat(item.accent ?? '#C6E2EE', 0.36, 0.08);
         const postT = 0.115;
         const postD = Math.max(0.54, h + 0.08);
 
@@ -7748,13 +7952,14 @@ export class World3DEngine {
         const wood = this.makeWoodMaterial(baseDblHex, ghost, 0.46);
         const leafWood = this.makeWoodMaterial(dblLeafHex, ghost, 0.44);
         const brass = std('#D9B46A', 0.2, 0.88);
-        const glassMat = new THREE.MeshPhysicalMaterial({
-          color: item.accent ?? '#B8D4DF',
-          transparent: true,
-          opacity: ghost ? 0.25 : 0.42,
-          roughness: 0.1,
-          clearcoat: ghost ? 0 : 0.6,
-        });
+        const glassMat = ghost
+          ? new THREE.MeshStandardMaterial({
+              color: item.accent ?? '#B8D4DF',
+              transparent: true,
+              opacity: 0.25,
+              roughness: 0.12,
+            })
+          : this.getSharedGlassMat(item.accent ?? '#B8D4DF', 0.42, 0.1);
         const postT = 0.16;
         const postD = Math.max(0.54, h + 0.08);
         const postGeo = new RoundedBoxGeometry(postT, dh, postD, 2, 0.014);
@@ -7814,13 +8019,14 @@ export class World3DEngine {
         const frameMat = std(item.color ?? '#F3EFE7', 0.52);
         const sillMat = this.makeWoodMaterial('#C8A47B', ghost, 0.48);
         const kneeMat = std('#EFEAE1', 0.85);
-        const glassMat = new THREE.MeshPhysicalMaterial({
-          color: item.accent ?? '#9AC7D6',
-          transparent: true,
-          opacity: ghost ? 0.35 : 0.4,
-          roughness: 0.08,
-          clearcoat: ghost ? 0 : 0.7,
-        });
+        const glassMat = ghost
+          ? new THREE.MeshStandardMaterial({
+              color: item.accent ?? '#9AC7D6',
+              transparent: true,
+              opacity: 0.35,
+              roughness: 0.1,
+            })
+          : this.getSharedGlassMat(item.accent ?? '#9AC7D6', 0.4, 0.08);
         const sillY = 0.88;
         const winH = 1.56;
         const knee = new THREE.Mesh(new THREE.BoxGeometry(ww, sillY, 0.26), kneeMat);
@@ -9311,28 +9517,41 @@ export class World3DEngine {
   }
 
   private updatePathVisual(self: RenderPeer, path: Waypoint[], buildMode: boolean, timeSec: number) {
-    if (this.pathLine) {
-      this.overlayGroup.remove(this.pathLine);
-      this.pathLine.geometry.dispose();
-      (this.pathLine.material as THREE.Material).dispose();
-      this.pathLine = null;
-    }
-
     if (buildMode || path.length === 0) {
+      if (this.pathLine) {
+        this.overlayGroup.remove(this.pathLine);
+        this.pathLine.geometry.dispose();
+        this.pathLine = null;
+        this.lastPathHash = '';
+      }
       this.pathGoalMesh.visible = false;
       return;
     }
 
-    const pts: THREE.Vector3[] = [new THREE.Vector3(self.renderX * this.s, 0.08, self.renderY * this.s)];
-    for (const wp of path) {
-      pts.push(new THREE.Vector3(wp.x * this.s, 0.08, wp.y * this.s));
-    }
-    const geo = new THREE.BufferGeometry().setFromPoints(pts);
-    const mat = new THREE.LineBasicMaterial({ color: '#D97757', transparent: true, opacity: 0.72 });
-    this.pathLine = new THREE.Line(geo, mat);
-    this.overlayGroup.add(this.pathLine);
-
     const last = path[path.length - 1];
+    const hash = `${path.length}:${Math.round(self.renderX * 0.5)},${Math.round(self.renderY * 0.5)}:${Math.round(path[0].x)},${Math.round(path[0].y)}:${Math.round(last.x)},${Math.round(last.y)}`;
+    if (hash !== this.lastPathHash || !this.pathLine) {
+      this.lastPathHash = hash;
+      if (this.pathLine) {
+        this.overlayGroup.remove(this.pathLine);
+        this.pathLine.geometry.dispose();
+      }
+      const coords = new Float32Array((path.length + 1) * 3);
+      coords[0] = self.renderX * this.s;
+      coords[1] = 0.08;
+      coords[2] = self.renderY * this.s;
+      for (let i = 0; i < path.length; i++) {
+        const wp = path[i];
+        coords[(i + 1) * 3] = wp.x * this.s;
+        coords[(i + 1) * 3 + 1] = 0.08;
+        coords[(i + 1) * 3 + 2] = wp.y * this.s;
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(coords, 3));
+      this.pathLine = new THREE.Line(geo, this.pathLineMat);
+      this.overlayGroup.add(this.pathLine);
+    }
+
     const pulse = 1 + Math.sin(timeSec * 6) * 0.16;
     this.pathGoalMesh.visible = true;
     this.pathGoalMesh.position.set(last.x * this.s, 0.06, last.y * this.s);
@@ -11807,20 +12026,80 @@ export class World3DEngine {
     });
   }
 
+  private getSharedStdMat(
+    color: string,
+    roughness = 0.72,
+    metalness = 0.04,
+  ): THREE.MeshStandardMaterial {
+    const key = `std:${color.toLowerCase()}:${roughness.toFixed(2)}:${metalness.toFixed(2)}`;
+    let mat = this.sharedMaterialPool.get(key);
+    if (!mat) {
+      mat = new THREE.MeshStandardMaterial({ color, roughness, metalness });
+      this.sharedMaterialPool.set(key, mat);
+      this.sharedMaterialSet.add(mat);
+    }
+    return mat;
+  }
+
+  private getSharedFabricMat(color: string): THREE.MeshStandardMaterial {
+    const key = `fab:${color.toLowerCase()}`;
+    let mat = this.sharedMaterialPool.get(key);
+    if (!mat) {
+      mat = new THREE.MeshStandardMaterial({
+        color,
+        bumpMap: this.getFabricBump(),
+        bumpScale: 0.008,
+        roughness: 0.78,
+      });
+      this.sharedMaterialPool.set(key, mat);
+      this.sharedMaterialSet.add(mat);
+    }
+    return mat;
+  }
+
+  private getSharedGlassMat(
+    color: string,
+    opacity = 0.36,
+    roughness = 0.08,
+  ): THREE.MeshStandardMaterial {
+    const key = `gls:${color.toLowerCase()}:${opacity.toFixed(2)}:${roughness.toFixed(2)}`;
+    let mat = this.sharedMaterialPool.get(key);
+    if (!mat) {
+      mat = new THREE.MeshStandardMaterial({
+        color,
+        transparent: true,
+        opacity,
+        roughness,
+        metalness: 0.14,
+        envMapIntensity: 1.45,
+      });
+      this.sharedMaterialPool.set(key, mat);
+      this.sharedMaterialSet.add(mat);
+    }
+    return mat;
+  }
+
   private makeWoodMaterial(color: string, ghost = false, roughness = 0.54): THREE.MeshStandardMaterial {
     if (ghost) {
       return new THREE.MeshStandardMaterial({ color, roughness, transparent: true, opacity: 0.56 });
     }
-    const pbr = this.getWoodPBR(color);
-    return new THREE.MeshStandardMaterial({
-      map: pbr.map,
-      bumpMap: pbr.bumpMap,
-      bumpScale: 0.012,
-      roughnessMap: pbr.roughnessMap,
-      roughness,
-      metalness: 0.02,
-      envMapIntensity: 0.85,
-    });
+    const key = `wood:${color.toLowerCase()}:${roughness.toFixed(2)}`;
+    let mat = this.sharedMaterialPool.get(key);
+    if (!mat) {
+      const pbr = this.getWoodPBR(color);
+      mat = new THREE.MeshStandardMaterial({
+        map: pbr.map,
+        bumpMap: pbr.bumpMap,
+        bumpScale: 0.012,
+        roughnessMap: pbr.roughnessMap,
+        roughness,
+        metalness: 0.02,
+        envMapIntensity: 0.85,
+      });
+      this.sharedMaterialPool.set(key, mat);
+      this.sharedMaterialSet.add(mat);
+    }
+    return mat;
   }
 
   private makePlasterMaterial(color: string, wallLenMeters: number): THREE.MeshStandardMaterial {
@@ -12148,6 +12427,170 @@ export class World3DEngine {
     });
   }
 
+  /**
+   * Normalizes and merges static single-material child meshes sharing the exact same
+   * `(material, castShadow, receiveShadow)` tuple inside `root` into one BufferGeometry each.
+   * Dramatically cuts WebGL draw calls (e.g. a 140-mesh bookcase -> ~7 meshes, a 30-mesh chair -> 3).
+   */
+  private mergeStaticMeshesInRoot(root: THREE.Object3D, pruneTinyShadows: boolean) {
+    root.updateMatrixWorld(true);
+    const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
+    const relMat = new THREE.Matrix4();
+    const tmpBox = new THREE.Box3();
+    const tmpSize = new THREE.Vector3();
+
+    const buckets = new Map<
+      string,
+      {
+        material: THREE.Material;
+        castShadow: boolean;
+        receiveShadow: boolean;
+        meshes: THREE.Mesh[];
+        relMatrices: THREE.Matrix4[];
+      }
+    >();
+
+    const roofSet = this.roofMaterials.length > 0 ? new Set<THREE.Material>(this.roofMaterials) : null;
+
+    root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh) || !obj.visible) return;
+      if (obj instanceof THREE.InstancedMesh) return;
+      const mat = obj.material;
+      if (!mat || Array.isArray(mat)) return;
+      if (roofSet && roofSet.has(mat)) return;
+      const geom = obj.geometry;
+      if (!geom || !geom.attributes.position) return;
+      if ((geom.attributes.position as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute) {
+        return;
+      }
+
+      relMat.multiplyMatrices(invRoot, obj.matrixWorld);
+      // Skip mirrored (negative-determinant) transforms to keep triangle winding intact
+      if (relMat.determinant() <= 1e-8) return;
+
+      if (pruneTinyShadows && obj.castShadow) {
+        if (!geom.boundingBox) geom.computeBoundingBox();
+        if (geom.boundingBox) {
+          tmpBox.copy(geom.boundingBox).applyMatrix4(relMat);
+          tmpBox.getSize(tmpSize);
+          if (Math.max(tmpSize.x, tmpSize.y, tmpSize.z) < 0.22) {
+            obj.castShadow = false;
+          }
+        }
+      }
+
+      const key = `${mat.id}:${obj.castShadow ? 1 : 0}:${obj.receiveShadow ? 1 : 0}`;
+      let b = buckets.get(key);
+      if (!b) {
+        b = {
+          material: mat,
+          castShadow: obj.castShadow,
+          receiveShadow: obj.receiveShadow,
+          meshes: [],
+          relMatrices: [],
+        };
+        buckets.set(key, b);
+      }
+      b.meshes.push(obj);
+      b.relMatrices.push(relMat.clone());
+    });
+
+    for (const b of buckets.values()) {
+      if (b.meshes.length < 2) continue;
+      const prepared: THREE.BufferGeometry[] = [];
+      let anyHasUv = false;
+      for (let i = 0; i < b.meshes.length; i++) {
+        if (b.meshes[i].geometry.attributes.uv) {
+          anyHasUv = true;
+          break;
+        }
+      }
+      for (let i = 0; i < b.meshes.length; i++) {
+        const src = b.meshes[i].geometry;
+        const g = src.index ? src.toNonIndexed() : src.clone();
+        g.applyMatrix4(b.relMatrices[i]);
+        if (!g.attributes.normal) g.computeVertexNormals();
+        const vCount = g.attributes.position.count;
+        if (anyHasUv && !g.attributes.uv) {
+          g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(vCount * 2), 2));
+        }
+        // Keep only consistent core attributes so mergeGeometries never fails on mismatched extras
+        for (const attrName of Object.keys(g.attributes)) {
+          if (attrName !== 'position' && attrName !== 'normal' && attrName !== 'uv') {
+            g.deleteAttribute(attrName);
+          }
+        }
+        g.clearGroups();
+        prepared.push(g);
+      }
+      const merged = mergeGeometries(prepared, false);
+      for (const pg of prepared) pg.dispose();
+      if (!merged) continue;
+
+      for (const m of b.meshes) {
+        m.parent?.remove(m);
+        m.geometry.dispose();
+      }
+      const out = new THREE.Mesh(merged, b.material);
+      out.castShadow = b.castShadow;
+      out.receiveShadow = b.receiveShadow;
+      root.add(out);
+    }
+  }
+
+  /**
+   * In non-build walk mode, collapses all `userData.batchStatic` props & seats within a story group
+   * into single cross-item draw calls per shared material (cutting ~2500+ draw calls down to ~60-120).
+   */
+  private bakeStaticLayerBatch(layerGroup: THREE.Group) {
+    const batchTargets: THREE.Object3D[] = [];
+    for (let i = 0; i < layerGroup.children.length; i++) {
+      const ch = layerGroup.children[i];
+      if (ch.userData?.batchStatic) batchTargets.push(ch);
+    }
+    if (batchTargets.length < 2) return;
+
+    const batchContainer = new THREE.Group();
+    batchContainer.name = 'static_furniture_batch';
+    for (const t of batchTargets) {
+      layerGroup.remove(t);
+      batchContainer.add(t);
+    }
+    layerGroup.add(batchContainer);
+    this.mergeStaticMeshesInRoot(batchContainer, false);
+
+    // Prune now-empty item wrapper groups to minimize scene-graph traversal cost
+    for (let i = batchContainer.children.length - 1; i >= 0; i--) {
+      const ch = batchContainer.children[i];
+      if (ch instanceof THREE.Group && ch.children.length === 0) {
+        batchContainer.remove(ch);
+      }
+    }
+  }
+
+  /** Disables per-frame matrix recomputation on static architectural subtrees. */
+  private freezeStaticSubtree(root: THREE.Object3D, dynamicNodes: Set<THREE.Object3D>) {
+    root.updateMatrixWorld(true);
+    const hasDynamicDescendant = (node: THREE.Object3D): boolean => {
+      if (dynamicNodes.has(node)) return true;
+      for (let i = 0; i < node.children.length; i++) {
+        if (hasDynamicDescendant(node.children[i])) return true;
+      }
+      return false;
+    };
+    root.traverse((obj) => {
+      if (obj === root) return;
+      if (dynamicNodes.has(obj)) {
+        obj.matrixAutoUpdate = true;
+        return;
+      }
+      if (!hasDynamicDescendant(obj)) {
+        obj.updateMatrix();
+        obj.matrixAutoUpdate = false;
+      }
+    });
+  }
+
   private clearGroup(group: THREE.Group) {
     while (group.children.length > 0) {
       const child = group.children[0];
@@ -12156,6 +12599,8 @@ export class World3DEngine {
         if ((obj as THREE.Mesh).geometry) (obj as THREE.Mesh).geometry.dispose();
         const mat = (obj as THREE.Mesh).material;
         const disposeOneMat = (m: THREE.Material) => {
+          // Never dispose shared pooled materials during rebuildMap (freed only on engine dispose())
+          if (this.sharedMaterialSet.has(m)) return;
           // Dispose cloned per-mesh PBR textures while preserving shared cache textures
           const sm = m as THREE.MeshStandardMaterial;
           for (const t of [sm.map, sm.bumpMap, sm.roughnessMap]) {
@@ -12387,6 +12832,10 @@ export class World3DEngine {
     this.scaledBrickPbrCache.clear();
     for (const t of this.labelTexCache.values()) t.dispose();
     this.labelTexCache.clear();
+    for (const m of this.sharedMaterialPool.values()) m.dispose();
+    this.sharedMaterialPool.clear();
+    this.sharedMaterialSet.clear();
+    this.pathLineMat.dispose();
     this.envRT?.dispose();
     this.skyDomeMesh.geometry.dispose();
     (this.skyDomeMesh.material as THREE.Material).dispose();

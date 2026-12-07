@@ -4371,4 +4371,53 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(rGlass?.doorOpen).toBe(false);
     expect(rDouble?.doorOpen).toBeUndefined();
   });
+
+  it('47. detects door-only map patches so toggling doors locally or online skips full 3D rebuilds', async () => {
+    const { areMapsIdenticalExceptDoors } = await import('../../maps');
+    const a = cloneMap(getMap('studio'));
+    a.furniture.push(
+      {
+        id: 'd_opt_1',
+        kind: 'iron_glass_door',
+        x: 320,
+        y: 320,
+        w: 74,
+        h: 22,
+        solid: false,
+      },
+      {
+        id: 'd_opt_2',
+        kind: 'single_door',
+        x: 480,
+        y: 320,
+        w: 66,
+        h: 20,
+        solid: false,
+        doorOpen: false,
+      },
+    );
+    const b = cloneMap(a);
+    // Flipping doorOpen flags on one or multiple doors must still be classified as door-only
+    b.furniture.find((f) => f.id === 'd_opt_1')!.doorOpen = false;
+    delete b.furniture.find((f) => f.id === 'd_opt_2')!.doorOpen;
+    expect(areMapsIdenticalExceptDoors(a, b)).toBe(true);
+
+    // Round-trip through CustomMapPatch should also detect as door-only
+    const aRestored = applyCustomMapPatch(toCustomMapPatch(a));
+    const bRestored = applyCustomMapPatch(toCustomMapPatch(b));
+    expect(areMapsIdenticalExceptDoors(aRestored, bRestored)).toBe(true);
+
+    // Structural edits (moving a door, painting a wall, adding furniture, changing lighting) must force rebuild
+    const moved = cloneMap(b);
+    moved.furniture.find((f) => f.id === 'd_opt_1')!.x += 8;
+    expect(areMapsIdenticalExceptDoors(a, moved)).toBe(false);
+
+    const recolored = cloneMap(b);
+    recolored.furniture.find((f) => f.id === 'd_opt_1')!.color = '#112233';
+    expect(areMapsIdenticalExceptDoors(a, recolored)).toBe(false);
+
+    const relit = cloneMap(b);
+    relit.lighting = 'night';
+    expect(areMapsIdenticalExceptDoors(a, relit)).toBe(false);
+  });
 });

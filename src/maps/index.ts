@@ -608,6 +608,146 @@ export function deleteSavedWorld(id: string): SavedLocalWorld[] {
   return next;
 }
 
+/**
+ * Returns `true` when two maps have identical architecture, floors, walls, zones,
+ * seats, lighting, and furniture properties EXCEPT possibly `doorOpen` flags.
+ * Used to skip expensive full 3D `rebuildMap` calls when toggling doors locally or online.
+ */
+export function areMapsIdenticalExceptDoors(a: MapDefinition, b: MapDefinition): boolean {
+  if (a === b) return true;
+  if (
+    a.id !== b.id ||
+    a.lighting !== b.lighting ||
+    a.width !== b.width ||
+    a.height !== b.height ||
+    a.floors.length !== b.floors.length ||
+    a.walls.length !== b.walls.length ||
+    a.zones.length !== b.zones.length ||
+    a.seats.length !== b.seats.length ||
+    a.furniture.length !== b.furniture.length
+  ) {
+    return false;
+  }
+
+  for (let i = 0; i < a.furniture.length; i++) {
+    const fa = a.furniture[i];
+    const fb = b.furniture[i];
+    if (
+      fa.id !== fb.id ||
+      fa.kind !== fb.kind ||
+      fa.x !== fb.x ||
+      fa.y !== fb.y ||
+      fa.w !== fb.w ||
+      fa.h !== fb.h ||
+      (fa.rotation ?? 0) !== (fb.rotation ?? 0) ||
+      fa.color !== fb.color ||
+      fa.accent !== fb.accent ||
+      fa.solid !== fb.solid ||
+      (fa.level ?? 0) !== (fb.level ?? 0) ||
+      fa.baseElevM !== fb.baseElevM ||
+      fa.heightM !== fb.heightM ||
+      fa.mountY !== fb.mountY
+    ) {
+      return false;
+    }
+  }
+
+  for (let i = 0; i < a.walls.length; i++) {
+    const wa = a.walls[i];
+    const wb = b.walls[i];
+    if (
+      wa.id !== wb.id ||
+      wa.x1 !== wb.x1 ||
+      wa.y1 !== wb.y1 ||
+      wa.x2 !== wb.x2 ||
+      wa.y2 !== wb.y2 ||
+      wa.thickness !== wb.thickness ||
+      wa.material !== wb.material ||
+      wa.color !== wb.color ||
+      wa.heightM !== wb.heightM ||
+      wa.baseElevM !== wb.baseElevM ||
+      wa.winSillM !== wb.winSillM ||
+      wa.winHeightM !== wb.winHeightM ||
+      wa.winBaseMaterial !== wb.winBaseMaterial ||
+      wa.winFrameColor !== wb.winFrameColor ||
+      (wa.level ?? 0) !== (wb.level ?? 0) ||
+      (wa.plasters?.length ?? 0) !== (wb.plasters?.length ?? 0)
+    ) {
+      return false;
+    }
+    if (wa.plasters && wb.plasters) {
+      for (let j = 0; j < wa.plasters.length; j++) {
+        const pa = wa.plasters[j];
+        const pb = wb.plasters[j];
+        if (
+          pa.side !== pb.side ||
+          pa.u1 !== pb.u1 ||
+          pa.u2 !== pb.u2 ||
+          pa.v1 !== pb.v1 ||
+          pa.v2 !== pb.v2 ||
+          pa.color !== pb.color ||
+          pa.finish !== pb.finish
+        ) {
+          return false;
+        }
+      }
+    }
+  }
+
+  for (let i = 0; i < a.floors.length; i++) {
+    const fla = a.floors[i];
+    const flb = b.floors[i];
+    if (
+      fla.x !== flb.x ||
+      fla.y !== flb.y ||
+      fla.w !== flb.w ||
+      fla.h !== flb.h ||
+      fla.surface !== flb.surface ||
+      fla.color !== flb.color ||
+      fla.accentColor !== flb.accentColor ||
+      fla.elevM !== flb.elevM ||
+      (fla.level ?? 0) !== (flb.level ?? 0)
+    ) {
+      return false;
+    }
+  }
+
+  for (let i = 0; i < a.seats.length; i++) {
+    const sa = a.seats[i];
+    const sb = b.seats[i];
+    if (
+      sa.id !== sb.id ||
+      sa.x !== sb.x ||
+      sa.y !== sb.y ||
+      sa.facing !== sb.facing ||
+      sa.color !== sb.color ||
+      sa.style !== sb.style ||
+      (sa.level ?? 0) !== (sb.level ?? 0)
+    ) {
+      return false;
+    }
+  }
+
+  for (let i = 0; i < a.zones.length; i++) {
+    const za = a.zones[i];
+    const zb = b.zones[i];
+    if (
+      za.id !== zb.id ||
+      za.x !== zb.x ||
+      za.y !== zb.y ||
+      za.w !== zb.w ||
+      za.h !== zb.h ||
+      za.kind !== zb.kind ||
+      za.nameFa !== zb.nameFa ||
+      za.nameEn !== zb.nameEn
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 function clamp(v: number, min: number, max: number): number {
   if (typeof v !== 'number' || !Number.isFinite(v)) return min;
   return Math.max(min, Math.min(max, v));
