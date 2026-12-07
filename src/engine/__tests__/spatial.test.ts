@@ -25,6 +25,7 @@ import {
   getWallMountBaseElevation,
   getWallWorldBaseY,
   hasStackedUpperWall,
+  isDoorClosed,
   isOutdoorGroundSurface,
   isPointWalkable,
   LEVEL_HEIGHT_M,
@@ -4240,5 +4241,134 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     const roundTripped = applyCustomMapPatch(toCustomMapPatch(m));
     expect(roundTripped.furniture.some((f) => f.id === 'lib_a' && f.kind === 'library_shelf')).toBe(true);
     expect(roundTripped.furniture.some((f) => f.id === 'lib_b' && f.kind === 'library_wall_shelf')).toBe(true);
+  });
+
+  it('46. registers iron_glass_door and supports opening/closing all hinged doors with physics, acoustics & patch persistence', async () => {
+    const { getDoorHeaderBottomM, isDoorKind } = await import('../builderCatalog');
+    const ironGlass = FURNITURE_CATALOG.find((c) => c.kind === 'iron_glass_door');
+    expect(ironGlass).toBeDefined();
+    expect(ironGlass!.category).toBe('arch');
+    expect(ironGlass!.autoCutWall).toBe('door');
+    expect(ironGlass!.solid).toBe(false);
+    expect(isDoorKind('iron_glass_door')).toBe(true);
+    expect(getDoorHeaderBottomM('iron_glass_door')).toBeCloseTo(2.31, 2);
+
+    const allDoorKinds = [
+      'doorway',
+      'single_door',
+      'double_door',
+      'iron_door',
+      'iron_glass_door',
+      'iron_double_door',
+    ] as const;
+
+    for (const kind of allDoorKinds) {
+      expect(isDoorKind(kind)).toBe(true);
+      expect(isDoorClosed({ kind })).toBe(false);
+      expect(isDoorClosed({ kind, doorOpen: true })).toBe(false);
+      expect(isDoorClosed({ kind, doorOpen: false })).toBe(true);
+    }
+
+    const m = cloneMap(getMap('blank'));
+    const door = {
+      id: 'door_glass_1',
+      kind: 'iron_glass_door' as const,
+      x: 500,
+      y: 500,
+      w: 74,
+      h: 22,
+      solid: false,
+      color: '#34495E',
+      accent: '#C6E2EE',
+      doorOpen: undefined as boolean | undefined,
+    };
+    const closedDouble = {
+      id: 'door_dbl_1',
+      kind: 'iron_double_door' as const,
+      x: 700,
+      y: 500,
+      w: 168,
+      h: 24,
+      solid: false,
+      doorOpen: false,
+    };
+    m.furniture.push(door, closedDouble);
+
+    // Open iron_glass_door is walkable and does not block collision or attenuate direct sound
+    expect(isPointWalkable(m, 537, 511, 14)).toBe(true);
+    const openPos = resolveCollisions(m, 537, 511, 14);
+    expect(Math.hypot(openPos.x - 537, openPos.y - 511)).toBeLessThan(0.5);
+    const acousticArgs = {
+      map: m,
+      listenerX: 537,
+      listenerY: 450,
+      listenerFacing: 0,
+      listenerZoneId: null,
+      sourceX: 537,
+      sourceY: 570,
+      sourceZoneId: null,
+      maxDistance: 660,
+      wallOcclusionEnabled: true,
+      headTracked: false,
+    };
+    const openAudio = computeAcousticLink(acousticArgs);
+
+    // Closing the door blocks walkability, pushes avatars out in collision, and muffles sound
+    door.doorOpen = false;
+    expect(isPointWalkable(m, 537, 511, 14)).toBe(false);
+    const blockedPos = resolveCollisions(m, 537, 511, 14);
+    expect(Math.abs(blockedPos.y - 511)).toBeGreaterThan(10);
+    const closedAudio = computeAcousticLink(acousticArgs);
+    expect(closedAudio.gain).toBeLessThan(openAudio.gain * 0.5);
+    expect(closedAudio.filterHz).toBeLessThan(openAudio.filterHz);
+
+    // Closed double door blocks as well; reopening allows free pass-through again
+    expect(isPointWalkable(m, 784, 512, 14)).toBe(false);
+    closedDouble.doorOpen = true;
+    expect(isPointWalkable(m, 784, 512, 14)).toBe(true);
+
+    // Closed doorway stops open-door acoustic diffraction around a flanking wall
+    const diffMap = cloneMap(getMap('blank'));
+    diffMap.walls.push(
+      { id: 'w_left', x1: 200, y1: 500, x2: 496, y2: 500, thickness: 14, material: 'solid', occlusionHz: 480, attenuation: 0.16 },
+      { id: 'w_right', x1: 578, y1: 500, x2: 900, y2: 500, thickness: 14, material: 'solid', occlusionHz: 480, attenuation: 0.16 },
+    );
+    const diffDoor = {
+      id: 'door_diff',
+      kind: 'iron_glass_door' as const,
+      x: 500,
+      y: 489,
+      w: 74,
+      h: 22,
+      solid: false,
+      doorOpen: true as boolean,
+    };
+    diffMap.furniture.push(diffDoor);
+    const diffArgs = {
+      map: diffMap,
+      listenerX: 465,
+      listenerY: 460,
+      listenerFacing: 0,
+      listenerZoneId: null,
+      sourceX: 465,
+      sourceY: 540,
+      sourceZoneId: null,
+      maxDistance: 660,
+      wallOcclusionEnabled: true,
+      headTracked: false,
+    };
+    const diffOpen = computeAcousticLink(diffArgs);
+    diffDoor.doorOpen = false;
+    const diffClosed = computeAcousticLink(diffArgs);
+    expect(diffOpen.gain).toBeGreaterThan(diffClosed.gain);
+
+    // Patch round-trip keeps iron_glass_door and persists doorOpen: false (omits when open)
+    const patch = toCustomMapPatch(m);
+    const restored = applyCustomMapPatch(patch);
+    const rGlass = restored.furniture.find((f) => f.id === 'door_glass_1');
+    const rDouble = restored.furniture.find((f) => f.id === 'door_dbl_1');
+    expect(rGlass?.kind).toBe('iron_glass_door');
+    expect(rGlass?.doorOpen).toBe(false);
+    expect(rDouble?.doorOpen).toBeUndefined();
   });
 });

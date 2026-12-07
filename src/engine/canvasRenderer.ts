@@ -2115,28 +2115,56 @@ function drawFurniture(ctx: CanvasRenderingContext2D, item: FurnitureItem) {
 
     case 'doorway':
     case 'single_door':
-    case 'iron_door': {
+    case 'iron_door':
+    case 'iron_glass_door': {
       ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
       ctx.rotate(item.rotation ?? 0);
-      const isIron = item.kind === 'iron_door';
-      const dCol = item.color ?? (isIron ? '#3B424A' : item.kind === 'single_door' ? '#EFECE6' : '#8A6340');
+      const isIron = item.kind === 'iron_door' || item.kind === 'iron_glass_door';
+      const isGlazed = item.kind === 'iron_glass_door';
+      const isOpen = item.doorOpen !== false;
+      const dCol =
+        item.color ??
+        (isGlazed ? '#34495E' : isIron ? '#3B424A' : item.kind === 'single_door' ? '#EFECE6' : '#8A6340');
       ctx.fillStyle = isIron ? '#1E2328' : '#3C352E';
       ctx.fillRect(-item.w / 2, -6, 9, 12);
       ctx.fillRect(item.w / 2 - 9, -6, 9, 12);
       ctx.strokeStyle = dCol;
-      ctx.lineWidth = isIron ? 5 : 3.5;
+      ctx.lineWidth = isIron ? 5.5 : 4;
       ctx.beginPath();
-      ctx.moveTo(-item.w / 2 + 7, 0);
-      ctx.lineTo(-item.w / 2 + 22, -item.w * 0.48);
-      ctx.stroke();
-      // Subtle architectural swing arc
-      ctx.strokeStyle = isIron ? 'rgba(46,90,136,0.4)' : 'rgba(60,53,46,0.28)';
-      ctx.lineWidth = 1.2;
-      ctx.setLineDash([4, 4]);
-      ctx.beginPath();
-      ctx.arc(-item.w / 2 + 7, 0, item.w * 0.52, -Math.PI * 0.42, 0);
-      ctx.stroke();
-      ctx.setLineDash([]);
+      if (isOpen) {
+        ctx.moveTo(-item.w / 2 + 7, 0);
+        ctx.lineTo(-item.w / 2 + 22, -item.w * 0.48);
+        ctx.stroke();
+        if (isGlazed) {
+          ctx.strokeStyle = item.accent ?? '#C6E2EE';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(-item.w / 2 + 10, -item.w * 0.09);
+          ctx.lineTo(-item.w / 2 + 19, -item.w * 0.39);
+          ctx.stroke();
+        }
+        // Subtle architectural swing arc
+        ctx.strokeStyle = isIron ? 'rgba(46,90,136,0.4)' : 'rgba(60,53,46,0.28)';
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.arc(-item.w / 2 + 7, 0, item.w * 0.52, -Math.PI * 0.42, 0);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else {
+        // Closed hinged door leaf spanning tightly between both jambs
+        ctx.moveTo(-item.w / 2 + 7, 0);
+        ctx.lineTo(item.w / 2 - 7, 0);
+        ctx.stroke();
+        if (isGlazed) {
+          ctx.strokeStyle = item.accent ?? '#C6E2EE';
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.moveTo(-item.w / 2 + 15, 0);
+          ctx.lineTo(item.w / 2 - 15, 0);
+          ctx.stroke();
+        }
+      }
       break;
     }
 
@@ -2145,17 +2173,25 @@ function drawFurniture(ctx: CanvasRenderingContext2D, item: FurnitureItem) {
       ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
       ctx.rotate(item.rotation ?? 0);
       const isIron = item.kind === 'iron_double_door';
+      const isOpen = item.doorOpen !== false;
       const dCol = item.color ?? (isIron ? '#2E5A88' : '#7A5434');
       ctx.fillStyle = isIron ? '#181C20' : dCol;
       ctx.fillRect(-item.w / 2, -7, 10, 14);
       ctx.fillRect(item.w / 2 - 10, -7, 10, 14);
       ctx.strokeStyle = dCol;
-      ctx.lineWidth = isIron ? 5 : 3.5;
+      ctx.lineWidth = isIron ? 5.5 : 4;
       ctx.beginPath();
-      ctx.moveTo(-item.w / 2 + 8, 0);
-      ctx.lineTo(-item.w * 0.22, -item.w * 0.3);
-      ctx.moveTo(item.w / 2 - 8, 0);
-      ctx.lineTo(item.w * 0.22, -item.w * 0.3);
+      if (isOpen) {
+        ctx.moveTo(-item.w / 2 + 8, 0);
+        ctx.lineTo(-item.w * 0.22, -item.w * 0.3);
+        ctx.moveTo(item.w / 2 - 8, 0);
+        ctx.lineTo(item.w * 0.22, -item.w * 0.3);
+      } else {
+        ctx.moveTo(-item.w / 2 + 8, 0);
+        ctx.lineTo(-1.5, 0);
+        ctx.moveTo(item.w / 2 - 8, 0);
+        ctx.lineTo(1.5, 0);
+      }
       ctx.stroke();
       break;
     }

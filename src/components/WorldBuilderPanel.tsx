@@ -185,6 +185,8 @@ interface WorldBuilderPanelProps {
   selectedWallBaseElevM?: number;
   selectedWallPlasterCount?: number;
   selectedStairElevM?: number | null;
+  selectedDoorOpen?: boolean | null;
+  onToggleSelectedDoor?: () => void;
   selectedStairRunPx?: number | null;
   selectedFloorElevM?: number | null;
   selectedFloorStairMatchM?: number | null;
@@ -293,6 +295,8 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
   selectedWallBaseElevM = 0,
   selectedWallPlasterCount = 0,
   selectedStairElevM = null,
+  selectedDoorOpen = null,
+  onToggleSelectedDoor,
   selectedStairRunPx = null,
   selectedFloorElevM = null,
   selectedFloorStairMatchM = null,
@@ -623,6 +627,37 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                 </button>
               </div>
             </div>
+
+            {selectedDoorOpen !== null && onToggleSelectedDoor && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50/90 px-2.5 py-1.5 text-[11px] text-sky-950">
+                <span className="font-semibold">
+                  {selectedDoorOpen
+                    ? locale === 'fa'
+                      ? '🚪 وضعیت در: باز'
+                      : '🚪 Door state: Open'
+                    : locale === 'fa'
+                      ? '🚪 وضعیت در: بسته'
+                      : '🚪 Door state: Closed'}
+                </span>
+                <button
+                  type="button"
+                  onClick={onToggleSelectedDoor}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-bold text-white shadow-xs transition cursor-pointer ${
+                    selectedDoorOpen
+                      ? 'bg-slate-700 hover:bg-slate-800'
+                      : 'bg-emerald-600 hover:bg-emerald-700'
+                  }`}
+                >
+                  {selectedDoorOpen
+                    ? locale === 'fa'
+                      ? 'بستن در'
+                      : 'Close door'
+                    : locale === 'fa'
+                      ? 'باز کردن در'
+                      : 'Open door'}
+                </button>
+              </div>
+            )}
 
             {selectedRoomDims?.isFullRoom && (
               <div className="rounded-lg border border-orange-200 bg-orange-50/90 px-2 py-1.5 text-[10.5px] leading-snug text-orange-950">

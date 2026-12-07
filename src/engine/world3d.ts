@@ -361,6 +361,11 @@ export class World3DEngine {
   private lampBulbs: THREE.MeshStandardMaterial[] = [];
 
   private builtKey = '';
+  private doorAnimEntries: Array<{
+    id: string;
+    pivots: Array<{ pivot: THREE.Group; openAngle: number }>;
+  }> = [];
+  private doorAnimProgress = new Map<string, number>();
   private ppm = PX_PER_METER;
   private s = 1 / PX_PER_METER;
   private isCompactScale = false;
@@ -1222,8 +1227,30 @@ export class World3DEngine {
       this.gridGroup.position.set(0, activeGridY, 0);
     }
 
-    // 4. Animate fountains, firepits, vinyl platters
+    // 4. Animate fountains, firepits, vinyl platters & smooth hinged door opening/closing
     this.animateProps(timeSec, demoEnabled);
+    if (this.doorAnimEntries.length > 0) {
+      const doorAlpha = 1 - Math.exp(-10.5 * rDt);
+      const doorStateById = new Map<string, boolean>();
+      for (let i = 0; i < map.furniture.length; i++) {
+        const f = map.furniture[i];
+        if (isDoorKind(f.kind)) doorStateById.set(f.id, f.doorOpen !== false);
+      }
+      for (let i = 0; i < this.doorAnimEntries.length; i++) {
+        const entry = this.doorAnimEntries[i];
+        const target = doorStateById.get(entry.id) === false ? 0 : 1;
+        let cur = this.doorAnimProgress.get(entry.id) ?? target;
+        if (Math.abs(target - cur) > 0.001) {
+          cur += (target - cur) * doorAlpha;
+          if (Math.abs(target - cur) <= 0.002) cur = target;
+          this.doorAnimProgress.set(entry.id, cur);
+        }
+        for (let j = 0; j < entry.pivots.length; j++) {
+          const p = entry.pivots[j];
+          p.pivot.rotation.y = p.openAngle * cur;
+        }
+      }
+    }
 
     // 5. Active zone subtle highlight pulse
     this.updateZoneHighlight(map, self.zoneId, timeSec);
@@ -1564,6 +1591,13 @@ export class World3DEngine {
     this.clearGroup(this.dimBracketGroup);
     this.clearGroup(this.gridGroup);
     this.roofMaterials.length = 0;
+    this.doorAnimEntries.length = 0;
+    const validDoorIds = new Set(
+      map.furniture.filter((f) => isDoorKind(f.kind)).map((f) => f.id),
+    );
+    for (const id of this.doorAnimProgress.keys()) {
+      if (!validDoorIds.has(id)) this.doorAnimProgress.delete(id);
+    }
     this.clearLiveDragOffset();
     this.storyBaseY = [0, getStoryBaseY(map, 1), getStoryBaseY(map, 2)];
     this.pickableObjects = [];
@@ -3592,6 +3626,23 @@ export class World3DEngine {
         transparent: ghost,
         opacity: ghost ? 0.56 : 1,
       });
+
+    const registerDoorPivot = (pivot: THREE.Group, openAngle: number) => {
+      const target = item.doorOpen !== false ? 1 : 0;
+      const initial = ghost ? target : (this.doorAnimProgress.get(item.id) ?? target);
+      pivot.rotation.y = openAngle * initial;
+      if (!ghost) {
+        let entry = this.doorAnimEntries.find((e) => e.id === item.id);
+        if (!entry) {
+          entry = { id: item.id, pivots: [] };
+          this.doorAnimEntries.push(entry);
+        }
+        entry.pivots.push({ pivot, openAngle });
+        if (!this.doorAnimProgress.has(item.id)) {
+          this.doorAnimProgress.set(item.id, target);
+        }
+      }
+    };
 
     switch (item.kind) {
       case 'rug': {
@@ -7192,8 +7243,8 @@ export class World3DEngine {
         const brassMat = std('#D9B46A', 0.2, 0.88);
         const isDouble = dw >= 2.25;
         const leafW = isDouble
-          ? Math.min(1.06, (dw - postT * 2) * 0.46)
-          : Math.min(dw - postT * 1.6, Math.min(1.05, dw * 0.62));
+          ? Math.max(0.65, (dw - postT * 1.82) * 0.5 - 0.006)
+          : Math.max(0.7, dw - postT * 1.82);
         const leafH = dh - 0.06;
 
         const buildPanelLeaf = (dir: 1 | -1) => {
@@ -7237,13 +7288,13 @@ export class World3DEngine {
 
         const leftPivot = buildPanelLeaf(1);
         leftPivot.position.set(-dw / 2 + postT * 0.9, 0, 0);
-        leftPivot.rotation.y = 1.32;
+        registerDoorPivot(leftPivot, 1.32);
         group.add(leftPivot);
 
         if (isDouble) {
           const rightPivot = buildPanelLeaf(-1);
           rightPivot.position.set(dw / 2 - postT * 0.9, 0, 0);
-          rightPivot.rotation.y = -1.32;
+          registerDoorPivot(rightPivot, -1.32);
           group.add(rightPivot);
         }
         break;
@@ -7277,12 +7328,12 @@ export class World3DEngine {
         rp.castShadow = !ghost;
         group.add(lp, rp, header, sill);
 
-        // Single shaker-panel leaf swung gently open so avatars walk through effortlessly
-        const leafW = Math.max(0.76, dw - postT * 1.9);
+        // Single shaker-panel leaf with live animated hinge (open <-> closed)
+        const leafW = Math.max(0.76, dw - postT * 1.84);
         const leafH = dh - 0.05;
         const pivot = new THREE.Group();
         pivot.position.set(-dw / 2 + postT * 0.92, 0, 0);
-        pivot.rotation.y = 1.05;
+        registerDoorPivot(pivot, 1.12);
 
         const slab = new THREE.Mesh(new RoundedBoxGeometry(leafW, leafH, 0.052, 2, 0.008), leafMat);
         slab.position.set(leafW / 2, leafH / 2 + 0.01, 0);
@@ -7362,12 +7413,12 @@ export class World3DEngine {
         header.castShadow = !ghost;
         group.add(lp, rp, header, threshold);
 
-        // Reinforced welded steel door leaf (swung open for smooth avatar movement)
-        const leafW = Math.max(0.78, dw - postT * 1.9);
+        // Reinforced welded steel door leaf with live animated hinge (open <-> closed)
+        const leafW = Math.max(0.78, dw - postT * 1.84);
         const leafH = dh - 0.05;
         const pivot = new THREE.Group();
         pivot.position.set(-dw / 2 + postT * 0.92, 0.02, 0);
-        pivot.rotation.y = 1.08;
+        registerDoorPivot(pivot, 1.12);
 
         const lowerH = leafH * 0.56;
         const lowerSheet = new THREE.Mesh(new RoundedBoxGeometry(leafW, lowerH, 0.064, 2, 0.006), leafMat);
@@ -7442,6 +7493,148 @@ export class World3DEngine {
         break;
       }
 
+      case 'iron_glass_door': {
+        // Painted steel / iron architectural door with a wide clear glazed window across the ENTIRE upper half
+        const dw = Math.max(0.98, w);
+        const dh = 2.26;
+        const steelHex = item.color ?? '#34495E';
+        const frameHex =
+          '#' + new THREE.Color(steelHex).lerp(new THREE.Color('#12161B'), 0.3).getHexString();
+        const panelHex =
+          '#' + new THREE.Color(steelHex).lerp(new THREE.Color('#FFFFFF'), 0.1).getHexString();
+        const frameMat = std(frameHex, 0.34, 0.72);
+        const leafMat = std(steelHex, 0.32, 0.62);
+        const panelMat = std(panelHex, 0.36, 0.56);
+        const chrome = std('#DCE2E8', 0.16, 0.92);
+        const beadMat = std('#23282E', 0.44, 0.45);
+        const glassMat = new THREE.MeshPhysicalMaterial({
+          color: item.accent ?? '#C6E2EE',
+          transparent: true,
+          opacity: ghost ? 0.24 : 0.36,
+          roughness: 0.08,
+          metalness: 0.04,
+          clearcoat: ghost ? 0 : 0.85,
+          clearcoatRoughness: 0.08,
+        });
+        const postT = 0.115;
+        const postD = Math.max(0.54, h + 0.08);
+
+        // Crisp welded tubular steel jambs, top header & threshold bar
+        const lp = new THREE.Mesh(new RoundedBoxGeometry(postT, dh, postD, 2, 0.008), frameMat);
+        lp.position.set(-dw / 2 + postT / 2, dh / 2, 0);
+        const rp = new THREE.Mesh(new RoundedBoxGeometry(postT, dh, postD, 2, 0.008), frameMat);
+        rp.position.set(dw / 2 - postT / 2, dh / 2, 0);
+        const header = new THREE.Mesh(
+          new RoundedBoxGeometry(dw + 0.11, 0.15, postD + 0.05, 2, 0.008),
+          frameMat,
+        );
+        header.position.set(0, dh + 0.045, 0);
+        const threshold = new THREE.Mesh(new THREE.BoxGeometry(dw, 0.022, postD * 0.84), chrome);
+        threshold.position.set(0, 0.011, 0);
+        lp.castShadow = !ghost;
+        rp.castShadow = !ghost;
+        header.castShadow = !ghost;
+        group.add(lp, rp, header, threshold);
+
+        // Animated hinged iron-and-glass leaf (solid lower half + bright panoramic upper window!)
+        const leafW = Math.max(0.8, dw - postT * 1.84);
+        const leafH = dh - 0.045;
+        const pivot = new THREE.Group();
+        pivot.position.set(-dw / 2 + postT * 0.92, 0.02, 0);
+        registerDoorPivot(pivot, 1.15);
+
+        const lowerH = leafH * 0.45;
+        const upperH = leafH - lowerH;
+        const stileW = Math.max(0.085, Math.min(0.115, leafW * 0.115));
+        const topRailH = 0.105;
+        const midRailH = 0.075;
+
+        // Solid welded lower steel half
+        const lowerSheet = new THREE.Mesh(
+          new RoundedBoxGeometry(leafW, lowerH, 0.06, 2, 0.006),
+          leafMat,
+        );
+        lowerSheet.position.set(leafW / 2, lowerH / 2, 0);
+        lowerSheet.castShadow = !ghost;
+        lowerSheet.receiveShadow = !ghost;
+        pivot.add(lowerSheet);
+
+        // Slim steel perimeter frame for the large upper window lite
+        const midRail = new THREE.Mesh(new THREE.BoxGeometry(leafW, midRailH, 0.064), frameMat);
+        midRail.position.set(leafW / 2, lowerH + midRailH / 2, 0);
+        const topRail = new THREE.Mesh(new THREE.BoxGeometry(leafW, topRailH, 0.06), leafMat);
+        topRail.position.set(leafW / 2, leafH - topRailH / 2, 0);
+        const lStile = new THREE.Mesh(new THREE.BoxGeometry(stileW, upperH, 0.06), leafMat);
+        lStile.position.set(stileW / 2, lowerH + upperH / 2, 0);
+        const rStile = new THREE.Mesh(new THREE.BoxGeometry(stileW, upperH, 0.06), leafMat);
+        rStile.position.set(leafW - stileW / 2, lowerH + upperH / 2, 0);
+        lStile.castShadow = !ghost;
+        rStile.castShadow = !ghost;
+        topRail.castShadow = !ghost;
+
+        const winBot = lowerH + midRailH;
+        const winH = Math.max(0.35, leafH - topRailH - winBot);
+        const winW = Math.max(0.3, leafW - stileW * 2);
+        const pane = new THREE.Mesh(new THREE.BoxGeometry(winW, winH, 0.018), glassMat);
+        pane.position.set(leafW / 2, winBot + winH / 2, 0);
+        pivot.add(midRail, topRail, lStile, rStile, pane);
+
+        if (!ghost) {
+          // Glazing rubber gasket trim + clean architectural 2×2 iron window mullions
+          for (const sz of [-1, 1]) {
+            const topBead = new THREE.Mesh(new THREE.BoxGeometry(winW + 0.02, 0.018, 0.014), beadMat);
+            topBead.position.set(leafW / 2, winBot + winH - 0.009, sz * 0.026);
+            const botBead = new THREE.Mesh(new THREE.BoxGeometry(winW + 0.02, 0.018, 0.014), beadMat);
+            botBead.position.set(leafW / 2, winBot + 0.009, sz * 0.026);
+            pivot.add(topBead, botBead);
+          }
+          const vMullion = new THREE.Mesh(new THREE.BoxGeometry(0.028, winH + 0.01, 0.044), frameMat);
+          vMullion.position.set(leafW / 2, winBot + winH / 2, 0);
+          const hMullion = new THREE.Mesh(new THREE.BoxGeometry(winW + 0.01, 0.026, 0.044), frameMat);
+          hMullion.position.set(leafW / 2, winBot + winH * 0.5, 0);
+          pivot.add(vMullion, hMullion);
+
+          // Raised embossed rectangular steel panel on lower half + kickplate
+          const relief = new THREE.Mesh(
+            new RoundedBoxGeometry(leafW * 0.74, lowerH * 0.58, 0.072, 2, 0.004),
+            panelMat,
+          );
+          relief.position.set(leafW / 2, lowerH * 0.55, 0);
+          const kick = new THREE.Mesh(new THREE.BoxGeometry(leafW * 0.98, 0.15, 0.07), frameMat);
+          kick.position.set(leafW / 2, 0.075, 0);
+          pivot.add(relief, kick);
+
+          // 3 heavy welded barrel hinges
+          for (const hy of [0.32, leafH * 0.5, leafH - 0.28]) {
+            const hng = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.1, 8), frameMat);
+            hng.position.set(0.008, hy, 0.034);
+            pivot.add(hng);
+          }
+          // Modern brushed steel lockset & lever handles on both sides (right on the waist rail)
+          const hx = leafW - stileW * 0.62;
+          const hyLock = lowerH - 0.04;
+          const esc = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.2, 0.074), frameMat);
+          esc.position.set(hx, hyLock, 0);
+          pivot.add(esc);
+          for (const s of [-1, 1]) {
+            const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.048, 8), chrome);
+            neck.rotation.x = Math.PI / 2;
+            neck.position.set(hx, hyLock + 0.01, s * 0.042);
+            const hdl = new THREE.Mesh(
+              new RoundedBoxGeometry(0.125, 0.022, 0.022, 2, 0.005),
+              chrome,
+            );
+            hdl.position.set(hx - 0.048, hyLock + 0.01, s * 0.064);
+            const cyl = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.018, 10), chrome);
+            cyl.rotation.x = Math.PI / 2;
+            cyl.position.set(hx, hyLock - 0.055, s * 0.04);
+            pivot.add(neck, hdl, cyl);
+          }
+        }
+        group.add(pivot);
+        break;
+      }
+
       case 'iron_double_door': {
         // Grand Iranian school / courtyard double welded iron entrance gate door
         const dw = Math.max(2.6, w);
@@ -7488,14 +7681,14 @@ export class World3DEngine {
           }
         }
 
-        // Two heavy steel leaves swung wide open
-        const leafW = Math.max(0.82, (dw - postT * 2.1) * 0.48);
+        // Two heavy steel leaves with live animated hinges (open <-> closed flush at center)
+        const leafW = Math.max(0.82, (dw - postT * 1.86) * 0.5 - 0.006);
         const leafH = dh - 0.06;
         for (const side of [-1, 1] as const) {
           const piv = new THREE.Group();
           const dir = -side;
           piv.position.set(side * (dw / 2 - postT * 0.92), 0.02, 0);
-          piv.rotation.y = side * -1.16;
+          registerDoorPivot(piv, side * -1.16);
 
           const lowH = leafH * 0.5;
           const lower = new THREE.Mesh(new THREE.BoxGeometry(leafW, lowH, 0.068), leafMat);
@@ -7586,8 +7779,8 @@ export class World3DEngine {
         header.castShadow = !ghost;
         group.add(lp, rp, header, transom, topCrown);
 
-        // Two wide open glazed school entrance leaves
-        const leafW = Math.max(0.75, (dw - postT * 2.2) * 0.46);
+        // Two glazed school entrance leaves with live animated hinges (open <-> closed flush at center)
+        const leafW = Math.max(0.75, (dw - postT * 1.9) * 0.5 - 0.006);
         const leafH = dh - 0.06;
         for (const side of [-1, 1] as const) {
           const piv = new THREE.Group();
@@ -7610,7 +7803,7 @@ export class World3DEngine {
           botRail.castShadow = !ghost;
           piv.add(botRail, topRail, outerStile, innerStile, pane, kick, bar);
           piv.position.set(side * (dw / 2 - postT * 0.95), 0, 0);
-          piv.rotation.y = side === -1 ? 1.25 : -1.25;
+          registerDoorPivot(piv, side === -1 ? 1.25 : -1.25);
           group.add(piv);
         }
         break;

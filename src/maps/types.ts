@@ -153,6 +153,7 @@ export type FurnitureKind =
   | 'single_door'
   | 'double_door'
   | 'iron_door'
+  | 'iron_glass_door'
   | 'iron_double_door'
   | 'window_frame'
   | 'wall_window'
@@ -205,6 +206,8 @@ export interface FurnitureItem {
   heightM?: number;
   /** Optional custom bottom mounting height in meters above story floor (e.g. free-size whiteboard sill) */
   mountY?: number;
+  /** Hinged door state: `false` = closed (blocks walking & muffles sound), `true`/omitted = swung open */
+  doorOpen?: boolean;
   labelFa?: string;
   labelEn?: string;
 }

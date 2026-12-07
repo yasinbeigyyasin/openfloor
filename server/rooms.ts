@@ -624,6 +624,7 @@ function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
         ...(typeof it?.mountY === 'number' && Number.isFinite(it.mountY) && it.mountY >= 0
           ? { mountY: Number(clampFinite(it.mountY, 0, 5.0, 0.95).toFixed(2)) }
           : {}),
+        ...(it?.doorOpen === false ? { doorOpen: false } : {}),
       }))
     : [];
 

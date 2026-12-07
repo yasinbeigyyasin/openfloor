@@ -185,6 +185,7 @@ interface HudSnapshot {
   micLevel: number;
   canSit: boolean;
   isSitting: boolean;
+  nearDoor: { id: string; isOpen: boolean } | null;
   peerItems: PeerListItem[];
   demoItems: DemoListItem[];
   miniPeers: Array<{ id: string; x: number; y: number; color: string; speaking: boolean }>;
@@ -327,6 +328,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     micLevel: 0,
     canSit: false,
     isSitting: false,
+    nearDoor: null,
     peerItems: [],
     demoItems: [],
     miniPeers: [],
@@ -444,6 +446,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   const pathRef = useRef<Waypoint[]>([]);
   const pendingSeatRef = useRef<SeatPoint | null>(null);
   const nearestSeatRef = useRef<SeatPoint | null>(null);
+  const nearestDoorRef = useRef<{ id: string; isOpen: boolean } | null>(null);
   const clickRippleRef = useRef<{ x: number; y: number; startedAt: number } | null>(null);
   const reactionsRef = useRef<ReactionEvent[]>([]);
   const hoveredPeerRef = useRef<string | null>(null);
@@ -1190,6 +1193,47 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       return next;
     });
   }, []);
+
+  const toggleDoorOpen = useCallback(
+    (doorId: string, recordUndo = false) => {
+      let nextOpen: boolean | null = null;
+      mutateMap(
+        (draft) => {
+          const item = draft.furniture.find((f) => f.id === doorId && isDoorKind(f.kind));
+          if (!item) return;
+          const currentlyOpen = item.doorOpen !== false;
+          nextOpen = !currentlyOpen;
+          if (nextOpen) {
+            delete item.doorOpen;
+          } else {
+            item.doorOpen = false;
+          }
+        },
+        { recordUndo, broadcast: 'immediate' },
+      );
+      if (nextOpen !== null) {
+        if (!nextOpen) {
+          // Clear any queued auto-walk path so avatars re-route around the newly closed door
+          pathRef.current = [];
+        }
+        pushToast(
+          nextOpen
+            ? locale === 'fa'
+              ? '🚪 در باز شد'
+              : '🚪 Door opened'
+            : locale === 'fa'
+              ? '🚪 در بسته شد'
+              : '🚪 Door closed',
+        );
+      }
+    },
+    [mutateMap, pushToast, locale],
+  );
+
+  const toggleDoorOpenRef = useRef(toggleDoorOpen);
+  useEffect(() => {
+    toggleDoorOpenRef.current = toggleDoorOpen;
+  }, [toggleDoorOpen]);
 
   const recenterBuildCamera = useCallback(() => {
     const cur = mapRef.current;
@@ -2123,6 +2167,15 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         case 'KeyE':
           if (!buildModeRef.current && (nearestSeatRef.current || selfRef.current.sittingSeatId)) {
             sitNearest();
+          } else if (!e.repeat && !buildModeRef.current && nearestDoorRef.current) {
+            e.preventDefault();
+            toggleDoorOpenRef.current(nearestDoorRef.current.id, false);
+          }
+          break;
+        case 'KeyF':
+          if (!e.repeat && !buildModeRef.current && nearestDoorRef.current) {
+            e.preventDefault();
+            toggleDoorOpenRef.current(nearestDoorRef.current.id, false);
           }
           break;
         case 'KeyT':
@@ -2268,7 +2321,9 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           lookRef.current.velYaw = 0;
         }
         if (
-          (keys.has('KeyE') && (buildModeRef.current || (!nearestSeatRef.current && !self.sittingSeatId))) ||
+          (keys.has('KeyE') &&
+            (buildModeRef.current ||
+              (!nearestSeatRef.current && !nearestDoorRef.current && !self.sittingSeatId))) ||
           (inFirstPerson && keys.has('ArrowRight'))
         ) {
           cam3d.yaw += dt * turnSpeed;
@@ -2491,6 +2546,23 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         }
       }
       nearestSeatRef.current = closestSeat;
+
+      // Nearest interactive hinged door on the active story level (within comfortable arm reach)
+      const curDoorLvl = elevationToStoryLevel(selfElevRef.current, curMap);
+      let bestDoor: { id: string; isOpen: boolean } | null = null;
+      let bestDoorD = Infinity;
+      for (const f of curMap.furniture) {
+        if (!isDoorKind(f.kind) || (f.level ?? 0) !== curDoorLvl) continue;
+        const cx = f.x + f.w / 2;
+        const cy = f.y + f.h / 2;
+        const reach = Math.max(92, f.w * 0.65 + 48);
+        const d = Math.hypot(cx - self.x, cy - self.y);
+        if (d < reach && d < bestDoorD) {
+          bestDoorD = d;
+          bestDoor = { id: f.id, isOpen: f.doorOpen !== false };
+        }
+      }
+      nearestDoorRef.current = bestDoor;
 
       // Broadcast movement to server cleanly (~20Hz when moving)
       const ls = lastSentMoveRef.current;
@@ -2840,6 +2912,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           micLevel,
           canSit: Boolean(nearestSeatRef.current),
           isSitting: Boolean(self.sittingSeatId),
+          nearDoor: nearestDoorRef.current,
           peerItems: sortedPeers,
           demoItems,
           miniPeers: peersArr.map((p) => ({
@@ -5985,6 +6058,21 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     if (buildModeRef.current || wasMoved || e.button !== 0 || e.detail >= 2) return;
     if (typeof document !== 'undefined' && document.pointerLockElement === e.currentTarget) return;
 
+    // Direct click on any hinged door in normal 3D mode toggles it open / closed immediately!
+    if (is3DRef.current && world3dRef.current) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const picked = world3dRef.current.pickTargetAtScreen(e.clientX, e.clientY, rect, 'furniture');
+      if (picked && picked.kind === 'furniture') {
+        const pickedDoor = mapRef.current.furniture.find(
+          (f) => f.id === picked.id && isDoorKind(f.kind),
+        );
+        if (pickedDoor) {
+          toggleDoorOpenRef.current(pickedDoor.id, false);
+          return;
+        }
+      }
+    }
+
     // In 3D first-person, ignore clicks above the horizon (sky / ceiling / upper walls)
     let w: { x: number; y: number };
     if (is3DRef.current && world3dRef.current) {
@@ -6005,6 +6093,21 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       w = hit;
     } else {
       w = screenToWorld(e.clientX, e.clientY);
+    }
+
+    // Direct click on any hinged door on 2D floorplan (or door threshold area) toggles open / closed
+    {
+      const curLvl = elevationToStoryLevel(selfElevRef.current, mapRef.current);
+      const doorHit = hitTestMapElement(mapRef.current, w.x, w.y, 'furniture', curLvl);
+      if (doorHit && doorHit.kind === 'furniture') {
+        const clickedDoor = mapRef.current.furniture.find(
+          (f) => f.id === doorHit.id && isDoorKind(f.kind),
+        );
+        if (clickedDoor) {
+          toggleDoorOpenRef.current(clickedDoor.id, false);
+          return;
+        }
+      }
     }
 
     // Did user click a chair seat?
@@ -6377,6 +6480,14 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
               selFurn && (selFurn.kind === 'stairs' || selFurn.kind === 'platform')
                 ? (selFurn.baseElevM ?? 0)
                 : null
+            }
+            selectedDoorOpen={
+              selFurn && isDoorKind(selFurn.kind) ? selFurn.doorOpen !== false : null
+            }
+            onToggleSelectedDoor={
+              selFurn && isDoorKind(selFurn.kind)
+                ? () => toggleDoorOpen(selFurn.id, true)
+                : undefined
             }
             selectedStairRunPx={selFurn && selFurn.kind === 'stairs' ? selFurn.h : null}
             selectedFloorElevM={selectedFloorElevM}
@@ -7108,6 +7219,34 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 : t.telemetry.rotateCamHint
               : t.dock.controlsHint}
           </div>
+        </div>
+      )}
+
+      {/* Interactive proximity prompt to open / close the nearest hinged door */}
+      {!buildMode && hud.nearDoor && (
+        <div className="pointer-events-none fixed bottom-22 left-1/2 z-30 -translate-x-1/2">
+          <button
+            type="button"
+            onClick={() => hud.nearDoor && toggleDoorOpen(hud.nearDoor.id, false)}
+            className="pointer-events-auto inline-flex items-center gap-2 rounded-full border border-white/25 bg-slate-900/88 px-4 py-1.5 text-xs font-semibold text-white shadow-lg backdrop-blur-md transition hover:scale-[1.03] hover:bg-slate-800 cursor-pointer"
+          >
+            <span>🚪</span>
+            <span>
+              {hud.nearDoor.isOpen
+                ? locale === 'fa'
+                  ? 'بستن در'
+                  : 'Close door'
+                : locale === 'fa'
+                  ? 'باز کردن در'
+                  : 'Open door'}
+            </span>
+            <kbd
+              dir="ltr"
+              className="rounded bg-white/18 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-white/95"
+            >
+              {hud.canSit || hud.isSitting ? 'F' : 'E'}
+            </kbd>
+          </button>
         </div>
       )}
 

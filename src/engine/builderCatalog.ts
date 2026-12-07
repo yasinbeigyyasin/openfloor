@@ -60,6 +60,7 @@ export const FURNITURE_CATALOG: FurniturePreset[] = [
   { kind: 'doorway', nameFa: 'درِ باز کلاس (چوبی)', nameEn: 'Open Class Door (Wood)', category: 'arch', w: 76, h: 20, solid: false, defaultColor: '#8A6340', icon: '🚪', autoCutWall: 'door' },
   { kind: 'single_door', nameFa: 'تک‌درِ رنگی مدرن', nameEn: 'Single Painted Door', category: 'arch', w: 66, h: 20, solid: false, defaultColor: '#EFECE6', defaultAccent: '#46423D', icon: '🚪', autoCutWall: 'door' },
   { kind: 'iron_door', nameFa: 'تک‌درِ آهنی سنگین', nameEn: 'Single Iron Door', category: 'arch', w: 70, h: 22, solid: false, defaultColor: '#3B424A', defaultAccent: '#9FB6C3', icon: '🛡️', autoCutWall: 'door' },
+  { kind: 'iron_glass_door', nameFa: 'درِ آهنی پنجره‌دار (نیمه‌شیشه‌ای)', nameEn: 'Half-Glass Iron Door', category: 'arch', w: 74, h: 22, solid: false, defaultColor: '#34495E', defaultAccent: '#C6E2EE', icon: '🪟', autoCutWall: 'door' },
   { kind: 'iron_double_door', nameFa: 'درِ آهنی دولنگه ورودی', nameEn: 'Double Iron Gate Door', category: 'arch', w: 168, h: 24, solid: false, defaultColor: '#2E5A88', defaultAccent: '#1E242B', icon: '🔩', autoCutWall: 'door' },
   { kind: 'double_door', nameFa: 'درِ دوتکه چوبی ورودی', nameEn: 'Double Wood Entrance', category: 'arch', w: 156, h: 22, solid: false, defaultColor: '#7A5434', defaultAccent: '#B8D4DF', icon: '🏛️', autoCutWall: 'door' },
   { kind: 'wall_window', nameFa: 'پنجره آزاد (فقط روی دیوار)', nameEn: 'Free-Size Window (Wall Only)', category: 'arch', w: 72, h: 16, solid: false, defaultColor: '#F3EFE7', defaultAccent: '#8BBAC7', icon: '🪟', autoCutWall: 'window' },
@@ -295,6 +296,7 @@ export function isDoorKind(kind: FurnitureKind | string): boolean {
     kind === 'single_door' ||
     kind === 'double_door' ||
     kind === 'iron_door' ||
+    kind === 'iron_glass_door' ||
     kind === 'iron_double_door'
   );
 }
@@ -1893,6 +1895,7 @@ export function getDoorHeaderBottomM(kind: FurnitureKind | string): number {
     case 'single_door':
       return 2.27;
     case 'iron_door':
+    case 'iron_glass_door':
       return 2.31;
     case 'iron_double_door':
       return 2.96; // Above forged iron transom grille

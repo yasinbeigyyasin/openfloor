@@ -82,6 +82,7 @@ export interface CustomMapPatch {
     baseElevM?: number;
     heightM?: number;
     mountY?: number;
+    doorOpen?: boolean;
   }>;
   seats: Array<{
     id: string;

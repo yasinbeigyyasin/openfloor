@@ -104,6 +104,23 @@ export function getBalconyOpenSide(rotation?: number): BalconyOpenSide {
   return 'north';
 }
 
+/** Returns true if a furniture item kind is an interactive hinged door. */
+export function isDoorItemKind(kind: string): boolean {
+  return (
+    kind === 'doorway' ||
+    kind === 'single_door' ||
+    kind === 'double_door' ||
+    kind === 'iron_door' ||
+    kind === 'iron_glass_door' ||
+    kind === 'iron_double_door'
+  );
+}
+
+/** Returns true when a hinged door is explicitly closed (`doorOpen === false`). */
+export function isDoorClosed(item: Pick<FurnitureItem, 'kind' | 'doorOpen'>): boolean {
+  return isDoorItemKind(item.kind) && item.doorOpen === false;
+}
+
 /** Resolves effective vertical height (meters) for `stone_dais` or `free_stage` (honoring custom `heightM`). */
 export function getDaisHeightM(item: Pick<FurnitureItem, 'kind' | 'heightM'>): number {
   if (typeof item.heightM === 'number' && Number.isFinite(item.heightM) && item.heightM > 0.05) {
@@ -1025,9 +1042,6 @@ function evaluateOcclusionWithDoorways(
   virtualSourceY?: number;
 } {
   const wallHits = raycastWalls(map.walls, listenerX, listenerY, sourceX, sourceY);
-  if (wallHits.length === 0) {
-    return { wallHits, attenuation: 1, filterHz: 20000, diffracted: false };
-  }
 
   let attenuation = 1;
   let filterHz = 20000;
@@ -1039,6 +1053,31 @@ function evaluateOcclusionWithDoorways(
     }
   }
 
+  // Closed doors attenuate direct audio passing straight through the doorway opening
+  let closedDoorHit = false;
+  for (const item of map.furniture) {
+    if (!isDoorClosed(item)) continue;
+    const cx = item.x + item.w / 2;
+    const cy = item.y + item.h / 2;
+    const rot = item.rotation ?? 0;
+    const hw = item.w * 0.5;
+    const dx = Math.cos(rot) * hw;
+    const dy = Math.sin(rot) * hw;
+    if (intersectSegments(sourceX, sourceY, listenerX, listenerY, cx - dx, cy - dy, cx + dx, cy + dy)) {
+      closedDoorHit = true;
+      const isHeavyIron =
+        item.kind === 'iron_door' ||
+        item.kind === 'iron_double_door' ||
+        item.kind === 'iron_glass_door';
+      attenuation *= isHeavyIron ? 0.34 : 0.48;
+      filterHz = Math.min(filterHz, isHeavyIron ? 1050 : 1650);
+    }
+  }
+
+  if (wallHits.length === 0 && !closedDoorHit) {
+    return { wallHits, attenuation: 1, filterHz: 20000, diffracted: false };
+  }
+
   // Open-doorway acoustic diffraction when only a single wall partition sits between people
   if (wallHits.length === 1) {
     const maxDetourPx = 2.6 * ppm;
@@ -1047,14 +1086,7 @@ function evaluateOcclusionWithDoorways(
     let bestPortal: { x: number; y: number } | null = null;
 
     for (const item of map.furniture) {
-      if (
-        (item.kind !== 'doorway' &&
-          item.kind !== 'single_door' &&
-          item.kind !== 'double_door' &&
-          item.kind !== 'iron_door' &&
-          item.kind !== 'iron_double_door') ||
-        item.solid
-      ) {
+      if (!isDoorItemKind(item.kind) || item.solid || item.doorOpen === false) {
         continue;
       }
       const px = item.x + item.w / 2;
@@ -1428,9 +1460,9 @@ export function resolveCollisions(
       }
     }
 
-    // Solid furniture (filtered to active story level)
+    // Solid furniture & closed doors (filtered to active story level)
     for (const f of map.furniture) {
-      if (!f.solid || (f.level ?? 0) !== floorLevel) continue;
+      if ((!f.solid && !isDoorClosed(f)) || (f.level ?? 0) !== floorLevel) continue;
       if (isCircularFurniture(f)) {
         const fr = Math.max(f.w, f.h) * 0.44;
         const dx = rx - f.x;
@@ -1522,7 +1554,7 @@ export function isPointWalkable(
   }
 
   for (const f of map.furniture) {
-    if (!f.solid || (f.level ?? 0) !== floorLevel) continue;
+    if ((!f.solid && !isDoorClosed(f)) || (f.level ?? 0) !== floorLevel) continue;
     if (isCircularFurniture(f)) {
       const fr = Math.max(f.w, f.h) * 0.42;
       if (Math.hypot(x - f.x, y - f.y) < radius + fr) return false;

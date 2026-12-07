@@ -88,6 +88,7 @@ export function toCustomMapPatch(map: MapDefinition): CustomMapPatch {
       ...(typeof it.mountY === 'number' && Number.isFinite(it.mountY) && it.mountY >= 0
         ? { mountY: Number(it.mountY.toFixed(2)) }
         : {}),
+      ...(it.doorOpen === false ? { doorOpen: false } : {}),
     })),
     seats: map.seats.map((s) => ({ ...s })),
   };
@@ -231,7 +232,7 @@ const VALID_FURNITURE = new Set<FurnitureKind>([
   'single_chair', 'armchair', 'tufted_chair', 'tablet_chair',
   'chalkboard', 'free_whiteboard', 'locker',
   'noticeboard', 'lab_table', 'water_cooler', 'trash_bin',
-  'doorway', 'single_door', 'double_door', 'iron_door', 'iron_double_door',
+  'doorway', 'single_door', 'double_door', 'iron_door', 'iron_glass_door', 'iron_double_door',
   'window_frame', 'wall_window', 'radiator_sm', 'radiator_md', 'radiator_lg',
   'stairs', 'tall_stairs', 'step_stairs', 'stone_dais', 'free_stage',
   'platform', 'roof_slab', 'rooftop_deck', 'brick_balcony', 'water_tank', 'ac_unit', 'canopy', 'pillar', 'railing',
@@ -380,6 +381,7 @@ export function applyCustomMapPatch(patch: CustomMapPatch): MapDefinition {
     ...(typeof it.mountY === 'number' && Number.isFinite(it.mountY) && it.mountY >= 0
       ? { mountY: Number(clamp(it.mountY, 0, 5.0).toFixed(2)) }
       : {}),
+    ...(typeof it.doorOpen === 'boolean' && !it.doorOpen ? { doorOpen: false } : {}),
   }));
 
   base.seats = (patch.seats ?? []).slice(0, 400).map((s, i): SeatPoint => ({
