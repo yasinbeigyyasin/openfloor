@@ -16,6 +16,7 @@ import {
   getFloorElevation,
   getFloorSlabBaseElevation,
   getPillarHeightM,
+  getStairTopElevOffsetForStory,
   getStoryBaseY,
   getWallBaseElevation,
   getWallMountBaseElevation,
@@ -3893,5 +3894,58 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(pBounds?.furnitureId).toBe('plat_mid');
     const ewBounds = resolveResizableBounds(m, { kind: 'furniture', id: 'plat_ew' });
     expect(ewBounds?.furnitureId).toBe('plat_ew');
+  });
+
+  it('keeps Floor 1 ceiling at raised building wall height despite longer yard walls and aligns Floor 2 deck to top stair step', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const raw = fs.readFileSync(
+      path.resolve(process.cwd(), 'public/school-stairs-f2-fixed.openfloor.json'),
+      'utf8',
+    );
+    const parsed = parseMapFile(raw);
+    expect(parsed).toBeTruthy();
+    const m = applyCustomMapPatch(parsed!.patch);
+
+    // 1. Long 3.60m yard perimeter fences at y=0 MUST NOT drag Floor 1 ceiling down below building walls (0.45 + 3.60 = 4.05m)!
+    expect(getStoryBaseY(m, 1)).toBeCloseTo(4.05, 2);
+    // Floor 2 exterior brick walls sit flush on Floor 2 deck (4.45m) with height 3.60m -> 8.05m
+    expect(getStoryBaseY(m, 2)).toBeCloseTo(8.05, 2);
+
+    // 2. Top of final U-turn stair flight (0.45 + 3.0 + 1.0 = 4.45m) yields exact +0.40m offset above 4.05m ceiling
+    expect(getStairTopElevOffsetForStory(m, 1)).toBeCloseTo(0.4, 2);
+
+    // 3. Kitchen interior walls under the 3.45m landing soffit (3.17m) are cleanly trimmed to heightM = 2.72m
+    const kwHoriz = m.walls.find((w) => w.id === 'wall_mxcbs131_g1dh')!;
+    const kwVertN = m.walls.find((w) => w.id === 'wall_mxcbr9tb_izvc')!;
+    const kwVertS = m.walls.find((w) => w.id === 'wall_mxcbr9tb_izvc_s')!;
+    expect(kwHoriz.heightM).toBeCloseTo(2.72, 2);
+    expect(kwVertN.heightM).toBeCloseTo(2.72, 2);
+    expect(kwVertS.heightM).toBeCloseTo(3.6, 2);
+
+    // 4. All 4 chained stair flights + turning landing stayed untouched & climb smoothly 0.45 -> 4.45m -> Floor 2 deck!
+    expect(getFloorElevation(m, 8100, 7850, 0.45)).toBeCloseTo(0.45, 2); // clear kitchen floor under landing
+    expect(getFloorElevation(m, 8256, 8064, 0.9)).toBeCloseTo(0.95, 2); // mid flight 1 (rot PI: climbs -Y)
+    expect(getFloorElevation(m, 8256, 8000, 1.9)).toBeCloseTo(1.95, 2); // mid flight 2
+    expect(getFloorElevation(m, 8256, 7936, 2.9)).toBeCloseTo(2.95, 2); // mid flight 3
+    expect(getFloorElevation(m, 8256, 7848, 3.4)).toBeCloseTo(3.45, 2); // landing east (turning)
+    expect(getFloorElevation(m, 8144, 7848, 3.45)).toBeCloseTo(3.45, 2); // landing west (turning)
+    expect(getFloorElevation(m, 8144, 7936, 3.85)).toBeCloseTo(3.95, 2); // mid final U-turn flight 4 (rot 0: climbs +Y)
+    // Stepping right off the top edge of flight 4 (y = 7968) onto Floor 2 slab at exact 4.45m!
+    expect(getFloorElevation(m, 8144, 7980, 4.42)).toBeCloseTo(4.45, 2);
+    expect(getFloorElevation(m, 7800, 8500, 4.45)).toBeCloseTo(4.45, 2); // Floor 2 west wing
+    expect(getFloorElevation(m, 8500, 8900, 4.45)).toBeCloseTo(4.45, 2); // Floor 2 east wing
+    // Stairwell opening directly above landing & flight 3 has NO Floor 2 slab blocking headroom
+    const f2Slabs = m.floors.filter((fl) => fl.level === 1);
+    expect(f2Slabs.length).toBe(6);
+    for (const fl of f2Slabs) {
+      const overlapsStairwell =
+        Math.min(fl.x + fl.w, 8312) > Math.max(fl.x, 8088) &&
+        Math.min(fl.y + fl.h, 7968) > Math.max(fl.y, 7792);
+      expect(overlapsStairwell).toBe(false);
+    }
+    // Every Floor 1 classroom/room roof_slab is present & leaves the stairwell open
+    const roofs = m.furniture.filter((it) => it.kind === 'roof_slab' && (it.level ?? 0) === 0);
+    expect(roofs.length).toBe(15);
   });
 });

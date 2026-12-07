@@ -58,6 +58,7 @@ import {
   getDominantWallHeightM,
   getMapPxPerMeter,
   getPillarHeightM,
+  getStairTopElevOffsetForStory,
   getStoryBaseY,
   getZoneById,
   getDaisHeightM,
@@ -5591,17 +5592,20 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           const rawElev =
             fp.surface === 'water'
               ? 0
-              : cfg.floorElevM > 0.005
-                ? cfg.floorElevM
-                : !isOutdoorGroundSurface(fp.surface) && cfg.buildLevel === 0
-                  ? getFloorSlabBaseElevation(
-                      mapRef.current,
-                      pv.x + pv.w / 2,
-                      pv.y + pv.h / 2,
-                      0,
-                      0,
-                    )
-                  : 0;
+              : cfg.buildLevel >= 1
+                ? (getStairTopElevOffsetForStory(mapRef.current, cfg.buildLevel) ??
+                  (cfg.floorElevM > 0.005 ? cfg.floorElevM : 0))
+                : cfg.floorElevM > 0.005
+                  ? cfg.floorElevM
+                  : !isOutdoorGroundSurface(fp.surface)
+                    ? getFloorSlabBaseElevation(
+                        mapRef.current,
+                        pv.x + pv.w / 2,
+                        pv.y + pv.h / 2,
+                        0,
+                        0,
+                      )
+                    : 0;
           const flElev =
             rawElev > 0.005 ? Number(Math.max(0, Math.min(2.0, rawElev)).toFixed(2)) : 0;
           let createdFloorIdx = -1;
@@ -6194,6 +6198,11 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             }
             selectedStairRunPx={selFurn && selFurn.kind === 'stairs' ? selFurn.h : null}
             selectedFloorElevM={selectedFloorElevM}
+            selectedFloorStairMatchM={
+              selFloorObj && (selFloorObj.level === 1 || selFloorObj.level === 2)
+                ? getStairTopElevOffsetForStory(map, selFloorObj.level)
+                : null
+            }
             selectedFloorSurface={selFloorObj?.surface ?? null}
             selectedFloorColor={selFloorObj?.color ?? null}
             selectedStepStairsInfo={selectedStepStairsInfo}

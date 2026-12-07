@@ -2261,7 +2261,10 @@ export class World3DEngine {
       // Solid architectural walkable upper-story (+3.0m) or rooftop (+6.0m) deck slab with smooth ceiling & fascia trim
       const isRoof = region.level === 2;
       const group = new THREE.Group();
-      const slabT = isStage ? 0.36 : isRoof ? 0.22 : 0.18;
+      const baseSlabT = isStage ? 0.36 : isRoof ? 0.22 : 0.18;
+      // When an upper floor sits above the lower wall top (e.g. +0.40m to start flush at the top
+      // stair step), thicken its underside structural core down to `storyBaseY` with zero air gap!
+      const slabT = customElevM > 0.01 ? Math.max(baseSlabT, customElevM) : baseSlabT;
       const topY =
         this.getStoryY(region.level) + customElevM + (isStage ? 0.22 : 0) + (index % 28) * 0.004;
       const topMesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
@@ -2275,16 +2278,17 @@ export class World3DEngine {
       core.position.set(cx, topY - slabT / 2 - 0.002, cz);
       core.castShadow = true;
       core.receiveShadow = true;
+      const fasciaPad = customElevM > 0.01 ? 0.008 : 0.1;
+      const fasciaH = customElevM > 0.01 ? Math.min(0.1, slabT * 0.35) : (slabT + 0.04) * 0.48;
       const fascia = new THREE.Mesh(
-        new THREE.BoxGeometry(w + 0.1, slabT + 0.04, h + 0.1),
+        new THREE.BoxGeometry(w + fasciaPad, fasciaH, h + fasciaPad),
         new THREE.MeshStandardMaterial({
           color: isRoof ? '#3D444C' : '#4B433B',
           roughness: isRoof ? 0.44 : 0.56,
           metalness: isRoof ? 0.38 : 0.05,
         }),
       );
-      fascia.scale.set(1, 0.48, 1);
-      fascia.position.set(cx, topY - slabT * 0.24, cz);
+      fascia.position.set(cx, topY - fasciaH / 2 - 0.004, cz);
       group.add(core, fascia, topMesh);
       addPitchMarkingsOverlay(group, topY);
       return group;
@@ -7482,14 +7486,16 @@ export class World3DEngine {
 
         const slopeLen = Math.hypot(sd, totalH);
         const slopeAngle = Math.atan2(totalH, sd);
+        const isElevatedFlight = !isTall && baseElev > 0.05;
 
-        if (isTall) {
-          // Solid sloped poured-stone/concrete waist slab supporting the steep masonry steps
+        if (isTall || isElevatedFlight) {
+          // Clean sloped poured-stone/concrete waist slab supporting the steps — leaves rooms/kitchens underneath completely free of pillars!
+          const waistThick = isTall ? 0.22 : 0.16;
           const waist = new THREE.Mesh(
-            new THREE.BoxGeometry(sw - 0.14, 0.22, slopeLen + 0.04),
+            new THREE.BoxGeometry(sw - 0.12, waistThick, slopeLen + 0.04),
             riserMat,
           );
-          waist.position.set(0, totalH / 2 - 0.14, 0);
+          waist.position.set(0, totalH / 2 - (isTall ? 0.14 : 0.1), 0);
           waist.rotation.x = -slopeAngle;
           waist.castShadow = !ghost;
           waist.receiveShadow = !ghost;
@@ -7499,7 +7505,7 @@ export class World3DEngine {
         for (let i = 0; i < steps; i++) {
           const topY = (i + 1) * riserH;
           const zc = -sd / 2 + (i + 0.5) * treadD;
-          if (isTall) {
+          if (isTall || isElevatedFlight) {
             const riserBlock = new THREE.Mesh(
               new THREE.BoxGeometry(sw - 0.1, riserH + 0.06, treadD + 0.02),
               riserMat,
@@ -7595,43 +7601,24 @@ export class World3DEngine {
           }
         }
 
-        // Grounded architectural stone support piers & tie beam under elevated chained flights (Flight #2, #3...)
+        // Compact cantilevered tie beam at the top nose of elevated flights (NO floor-dropping support piers
+        // that intrude into kitchens or hallways underneath the staircase!)
         if (baseElev > 0.05) {
-          const pierW = 0.22;
-          const underSlab = new THREE.Mesh(
-            new THREE.BoxGeometry(sw - 0.1, 0.14, sd + 0.02),
+          const topHeader = new THREE.Mesh(
+            new THREE.BoxGeometry(sw - 0.06, 0.14, 0.14),
             stringerMat,
           );
-          underSlab.position.set(0, -0.07, 0);
-          underSlab.castShadow = !ghost;
-          underSlab.receiveShadow = !ghost;
-          group.add(underSlab);
-          for (const side of [-1, 1] as const) {
-            const px = side * (sw / 2 - pierW / 2 - 0.06);
-            // Front & rear stone columns extending seamlessly down to story floor (-baseElev)
-            const rearPier = new THREE.Mesh(
-              new THREE.BoxGeometry(pierW, baseElev, pierW),
-              stringerMat,
-            );
-            rearPier.position.set(px, -baseElev / 2, sd / 2 - pierW / 2 - 0.04);
-            rearPier.castShadow = !ghost;
-            rearPier.receiveShadow = !ghost;
-            const frontPier = new THREE.Mesh(
-              new THREE.BoxGeometry(pierW * 0.86, baseElev, pierW * 0.86),
-              riserMat,
-            );
-            frontPier.position.set(px, -baseElev / 2, -sd / 2 + pierW / 2 + 0.02);
-            frontPier.castShadow = !ghost;
-            frontPier.receiveShadow = !ghost;
-            group.add(rearPier, frontPier);
-          }
-          // Solid concrete back spandrel wall tying the tall rear piers together
-          const crossBeam = new THREE.Mesh(
-            new THREE.BoxGeometry(sw - 0.14, Math.min(0.28, baseElev * 0.45), 0.18),
+          topHeader.position.set(0, totalH - 0.13, sd / 2 - 0.06);
+          topHeader.castShadow = !ghost;
+          topHeader.receiveShadow = !ghost;
+          const botHeader = new THREE.Mesh(
+            new THREE.BoxGeometry(sw - 0.06, 0.12, 0.12),
             stringerMat,
           );
-          crossBeam.position.set(0, -0.18, sd / 2 - 0.12);
-          group.add(crossBeam);
+          botHeader.position.set(0, -0.05, -sd / 2 + 0.05);
+          botHeader.castShadow = !ghost;
+          botHeader.receiveShadow = !ghost;
+          group.add(topHeader, botHeader);
         }
 
         if (ghost) {
@@ -7928,24 +7915,29 @@ export class World3DEngine {
         if (!ghost) {
           this.roofMaterials.push(slabMat, fasciaMat);
         }
-        // Top-flush directly at `roofY` (= storyBaseY[level+1]) so users can place any Floor 2 flooring right on top with zero clipping!
-        const slabThick = 0.18;
-        const deckTopY = coveredByUpperFloor ? roofY - 0.006 : roofY;
+        // Top-flush directly at `roofY` (= storyBaseY[level+1], matching classroom wall tops!).
+        // When covered by an upper-story floor slab, keep the interior ceiling crisp & thin right at
+        // `roofY` with zero exterior overhang so classroom walls retain their full height and facades stay clean.
+        const slabThick = coveredByUpperFloor ? 0.05 : 0.18;
+        const deckTopY = coveredByUpperFloor ? roofY - 0.004 : roofY;
         const deck = new THREE.Mesh(new THREE.BoxGeometry(rw, slabThick, rd), slabMat);
         deck.position.set(0, deckTopY - slabThick / 2, 0);
         deck.castShadow = !ghost;
         deck.receiveShadow = !ghost;
-        const fasciaH = coveredByUpperFloor ? 0.18 : 0.22;
-        const fasciaY = coveredByUpperFloor ? deckTopY - fasciaH / 2 : roofY - 0.09;
-        const fasciaN = new THREE.Mesh(new THREE.BoxGeometry(rw + 0.2, fasciaH, 0.12), fasciaMat);
-        fasciaN.position.set(0, fasciaY, -rd / 2 - 0.06);
-        const fasciaS = fasciaN.clone();
-        fasciaS.position.z = rd / 2 + 0.06;
-        const fasciaW = new THREE.Mesh(new THREE.BoxGeometry(0.12, fasciaH, rd + 0.2), fasciaMat);
-        fasciaW.position.set(-rw / 2 - 0.06, fasciaY, 0);
-        const fasciaE = fasciaW.clone();
-        fasciaE.position.x = rw / 2 + 0.06;
-        group.add(deck, fasciaN, fasciaS, fasciaW, fasciaE);
+        group.add(deck);
+        if (!coveredByUpperFloor) {
+          const fasciaH = 0.22;
+          const fasciaY = roofY - 0.09;
+          const fasciaN = new THREE.Mesh(new THREE.BoxGeometry(rw + 0.2, fasciaH, 0.12), fasciaMat);
+          fasciaN.position.set(0, fasciaY, -rd / 2 - 0.06);
+          const fasciaS = fasciaN.clone();
+          fasciaS.position.z = rd / 2 + 0.06;
+          const fasciaW = new THREE.Mesh(new THREE.BoxGeometry(0.12, fasciaH, rd + 0.2), fasciaMat);
+          fasciaW.position.set(-rw / 2 - 0.06, fasciaY, 0);
+          const fasciaE = fasciaW.clone();
+          fasciaE.position.x = rw / 2 + 0.06;
+          group.add(fasciaN, fasciaS, fasciaW, fasciaE);
+        }
 
         // Hide raised skylight lantern automatically when an upper-story floor covers this roof slab!
         const skyW = Math.min(rw * 0.48, 3.2);
@@ -8429,42 +8421,24 @@ export class World3DEngine {
         group.add(deck, topTrim);
 
         if (baseElev >= 0.85) {
-          // Elevated mid-stair turning landing (after 2–3+ flights): architectural thick underside slab
-          // + grounded corner support piers so the hallway underneath stays open & realistic!
+          // Elevated mid-stair turning landing (after 2–3+ flights): clean wall-anchored cantilevered
+          // structural stone slab (0.28m total depth, bottom at `ph - 0.28`) with NO floor-dropping
+          // columns so kitchens, doors, and hallways underneath remain 100% clear!
           const soffitH = 0.14;
           const soffit = new THREE.Mesh(
-            new THREE.BoxGeometry(Math.max(0.6, pw - 0.08), soffitH, Math.max(0.6, pd - 0.08)),
+            new THREE.BoxGeometry(Math.max(0.6, pw - 0.06), soffitH, Math.max(0.6, pd - 0.06)),
             coreMat,
           );
           soffit.position.set(0, ph - 0.14 - soffitH / 2, 0);
           soffit.castShadow = !ghost;
           soffit.receiveShadow = !ghost;
-          group.add(soffit);
-
-          const colTopY = ph - 0.14 - soffitH;
-          const colBotY = -baseElev;
-          const colH = Math.max(0.25, colTopY - colBotY);
-          const colSize = 0.22;
-          const insetX = Math.max(0.18, pw / 2 - colSize / 2 - 0.08);
-          const insetZ = Math.max(0.18, pd / 2 - colSize / 2 - 0.08);
-          const xCoords = pw > 3.6 ? [-insetX, 0, insetX] : [-insetX, insetX];
-          const zCoords = pd > 3.6 ? [-insetZ, 0, insetZ] : [-insetZ, insetZ];
-          for (const cxPos of xCoords) {
-            for (const czPos of zCoords) {
-              if (xCoords.length === 3 && zCoords.length === 3 && cxPos === 0 && czPos === 0) continue;
-              const col = new THREE.Mesh(new THREE.BoxGeometry(colSize, colH, colSize), coreMat);
-              col.position.set(cxPos, colBotY + colH / 2, czPos);
-              col.castShadow = !ghost;
-              col.receiveShadow = !ghost;
-              const footing = new THREE.Mesh(
-                new THREE.BoxGeometry(colSize + 0.08, 0.09, colSize + 0.08),
-                trimMat,
-              );
-              footing.position.set(cxPos, colBotY + 0.045, czPos);
-              footing.receiveShadow = !ghost;
-              group.add(col, footing);
-            }
-          }
+          const soffitBorder = new THREE.Mesh(
+            new THREE.BoxGeometry(pw + 0.02, 0.04, pd + 0.02),
+            trimMat,
+          );
+          soffitBorder.position.set(0, ph - 0.14 - soffitH + 0.02, 0);
+          soffitBorder.receiveShadow = !ghost;
+          group.add(soffit, soffitBorder);
         } else {
           // Ground-level / 1st-flight solid recessed stone pedestal grounded cleanly down to story floor
           const totalCoreH = ph - 0.14 + baseElev;

@@ -144,7 +144,9 @@ export function getStoryBaseY(
 
   const computeNextStoryY = (lowerLevel: StoryLevel, lowerBaseY: number): number => {
     const minY = lowerBaseY + LEVEL_HEIGHT_M;
-    const buckets = new Map<number, number>();
+    const allBuckets = new Map<number, number>();
+    const buildingBuckets = new Map<number, number>();
+    let buildingWeightTotal = 0;
     for (let i = 0; i < map.walls.length; i++) {
       const w = map.walls[i];
       const wLvl: StoryLevel = w.level === 2 ? 2 : w.level === 1 ? 1 : 0;
@@ -155,8 +157,15 @@ export function getStoryBaseY(
       const wTop = Math.round((lowerBaseY + wBase + getWallEffectiveHeightM(w)) * 100) / 100;
       const len = Math.max(12, Math.hypot(w.x2 - w.x1, w.y2 - w.y1));
       const weight = w.material === 'glass' ? len * 0.2 : len;
-      buckets.set(wTop, (buckets.get(wTop) ?? 0) + weight);
+      allBuckets.set(wTop, (allBuckets.get(wTop) ?? 0) + weight);
+      // On the ground story, walls seated on a raised interior floor plinth (base > 5cm) belong
+      // to the main building — don't let long yard perimeter fences at y=0 drag ceiling height down!
+      if (lowerLevel === 0 && wBase > 0.05) {
+        buildingBuckets.set(wTop, (buildingBuckets.get(wTop) ?? 0) + weight);
+        buildingWeightTotal += weight;
+      }
     }
+    const buckets = buildingWeightTotal >= 180 ? buildingBuckets : allBuckets;
     if (buckets.size === 0) return minY;
     let bestTop = minY;
     let bestWeight = -1;
@@ -172,6 +181,39 @@ export function getStoryBaseY(
   const floor2Y = computeNextStoryY(0, 0);
   if (level === 1) return floor2Y;
   return computeNextStoryY(1, floor2Y);
+}
+
+/**
+ * Returns the recommended `elevM` offset above `getStoryBaseY(map, level)` so an upper-story floor
+ * starts flush with the top of the highest chained `stairs` flight climbing from `level - 1`
+ * (e.g. `0.40m` when ground walls finish at `4.05m` while 4 chained flights reach `4.45m`).
+ * Returns `null` when no flight rises noticeably above the story's wall-top ceiling.
+ */
+export function getStairTopElevOffsetForStory(
+  map: Pick<MapDefinition, 'floors' | 'walls' | 'furniture'>,
+  level: StoryLevel,
+): number | null {
+  if (level === 0) return null;
+  const lowerLvl = (level - 1) as StoryLevel;
+  const lowerStoryY = getStoryBaseY(map, lowerLvl);
+  const targetStoryY = getStoryBaseY(map, level);
+  let bestTopY = -Infinity;
+  for (let i = 0; i < map.furniture.length; i++) {
+    const it = map.furniture[i];
+    if (it.kind !== 'stairs') continue;
+    const itLvl: StoryLevel = it.level === 2 ? 2 : it.level === 1 ? 1 : 0;
+    if (itLvl !== lowerLvl) continue;
+    const cx = it.x + it.w / 2;
+    const cy = it.y + it.h / 2;
+    const slabBase = getFloorSlabBaseElevation(map, cx, cy, lowerLvl, 12);
+    const offset = typeof it.baseElevM === 'number' && Number.isFinite(it.baseElevM) ? it.baseElevM : 0;
+    const topY = lowerStoryY + slabBase + offset + STAIR_FLIGHT_RISE_M;
+    if (topY > bestTopY) bestTopY = topY;
+  }
+  if (!Number.isFinite(bestTopY)) return null;
+  const diff = Number((bestTopY - targetStoryY).toFixed(2));
+  if (diff >= 0.05 && diff <= 1.8) return diff;
+  return null;
 }
 
 /**

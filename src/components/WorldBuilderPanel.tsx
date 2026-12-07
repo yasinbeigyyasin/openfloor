@@ -187,6 +187,7 @@ interface WorldBuilderPanelProps {
   selectedStairElevM?: number | null;
   selectedStairRunPx?: number | null;
   selectedFloorElevM?: number | null;
+  selectedFloorStairMatchM?: number | null;
   selectedStepStairsInfo?: { heightM: number; widthM: number; depthM: number } | null;
   selectedStageInfo?: {
     kind: 'free_stage' | 'stone_dais';
@@ -294,6 +295,7 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
   selectedStairElevM = null,
   selectedStairRunPx = null,
   selectedFloorElevM = null,
+  selectedFloorStairMatchM = null,
   selectedStepStairsInfo = null,
   selectedStageInfo = null,
   selectedPillarInfo = null,
@@ -726,6 +728,22 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                       onChange={(e) => onChangeSelectedFloorElev(Number(e.target.value))}
                       className="w-full accent-amber-700 cursor-pointer"
                     />
+                    {selectedFloorStairMatchM !== null && (
+                      <button
+                        type="button"
+                        onClick={() => onChangeSelectedFloorElev(selectedFloorStairMatchM)}
+                        className={`w-full rounded-lg border px-2 py-1 text-[10px] font-bold cursor-pointer ${
+                          Math.abs(selectedFloorElevM - selectedFloorStairMatchM) < 0.02
+                            ? 'border-teal-700 bg-teal-700 text-white'
+                            : 'border-teal-400 bg-teal-50 text-teal-900 hover:bg-teal-100'
+                        }`}
+                      >
+                        🪜{' '}
+                        {locale === 'fa'
+                          ? `هم‌تراز با آخرین پله (+${Math.round(selectedFloorStairMatchM * 100)}cm)`
+                          : `Flush with top stair step (+${Math.round(selectedFloorStairMatchM * 100)}cm)`}
+                      </button>
+                    )}
                   </div>
                 )}
                 {(selectedTarget?.kind === 'floor' || selectedFloorSurface !== null) && onChangeSelectedFloorPreset && (
