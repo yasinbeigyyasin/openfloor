@@ -2,7 +2,7 @@
   "format": "openfloor-map",
   "version": 2,
   "title": "مدرسه سفارشی من",
-  "exportedAt": "2026-12-07T11:07:59.522Z",
+  "exportedAt": "2026-12-07T11:23:28.212Z",
   "patch": {
     "baseMapId": "blank",
     "nameFa": "مدرسه سفارشی من",
@@ -158,18 +158,6 @@
         "y": 7744,
         "w": 88,
         "h": 224,
-        "surface": "terrazzo",
-        "color": "#F4F0E6",
-        "accentColor": "#DDD3C2",
-        "level": 1,
-        "elevM": 0.4
-      },
-      {
-        "id": "fl_f2_kitchen_n",
-        "x": 8088,
-        "y": 7744,
-        "w": 232,
-        "h": 48,
         "surface": "terrazzo",
         "color": "#F4F0E6",
         "accentColor": "#DDD3C2",
@@ -898,7 +886,7 @@
         "material": "brick",
         "occlusionHz": 280,
         "attenuation": 0.1,
-        "heightM": 3.6,
+        "heightM": 4,
         "level": 1
       },
       {
@@ -1176,10 +1164,10 @@
       {
         "id": "item_mxd5a1bg_mhjr",
         "kind": "platform",
-        "x": 8088,
-        "y": 7792,
-        "w": 224,
-        "h": 112,
+        "x": 8080,
+        "y": 7744,
+        "w": 240,
+        "h": 160,
         "rotation": 0,
         "color": "#C2BCB2",
         "accent": "#7C7468",
@@ -2618,6 +2606,21 @@
         "accent": "#343A40",
         "solid": false,
         "baseElevM": 3
+      },
+      {
+        "id": "plat_f2_west_skirt",
+        "kind": "platform",
+        "x": 8000,
+        "y": 7744,
+        "w": 88,
+        "h": 225,
+        "rotation": 0,
+        "solid": false,
+        "baseElevM": 2.6,
+        "heightM": 0.88,
+        "color": "#EAE5DC",
+        "accent": "#EAE5DC",
+        "level": 0
       },
       {
         "id": "roof_f1_w1",

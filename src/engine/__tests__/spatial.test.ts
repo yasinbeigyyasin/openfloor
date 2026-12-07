@@ -3909,8 +3909,24 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
 
     // 1. Long 3.60m yard perimeter fences at y=0 MUST NOT drag Floor 1 ceiling down below building walls (0.45 + 3.60 = 4.05m)!
     expect(getStoryBaseY(m, 1)).toBeCloseTo(4.05, 2);
-    // Floor 2 exterior brick walls sit flush on Floor 2 deck (4.45m) with height 3.60m -> 8.05m
+    // Floor 2 exterior brick walls finish cleanly at 8.05m — including North stairwell wall (4.05 + 4.0 = 8.05m)
+    const northF2 = m.walls.find((w) => w.id === 'wall_mxcgtv4u_rjh0')!;
+    expect(getWallWorldBaseY(m, northF2)).toBeCloseTo(4.05, 2);
+    expect(northF2.heightM).toBeCloseTo(4.0, 2);
     expect(getStoryBaseY(m, 2)).toBeCloseTo(8.05, 2);
+    // Overhead door lintel of North rear door detects the stacked Floor 2 wall so its coping cap is suppressed
+    expect(
+      hasStackedUpperWall(m, {
+        id: 'item_mxcfno0y_g0yc_lintel',
+        x1: 8083,
+        y1: 7744,
+        x2: 8149,
+        y2: 7744,
+        thickness: 19,
+        level: 0,
+        material: 'brick',
+      }),
+    ).toBe(true);
 
     // 2. Top of final U-turn stair flight (0.45 + 3.0 + 1.0 = 4.45m) yields exact +0.40m offset above 4.05m ceiling
     expect(getStairTopElevOffsetForStory(m, 1)).toBeCloseTo(0.4, 2);
@@ -3928,7 +3944,16 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(kitchenCeilings.length).toBe(2);
     expect(kitchenCeilings[0].heightM).toBeCloseTo(3.16, 2);
 
-    // 4. All 4 chained stair flights + turning landing stayed untouched & climb smoothly 0.45 -> 4.45m -> Floor 2 deck!
+    // 4. Landing seals flush against North wall (7744), East wall (8320) & West apron skirt (8000..8088)
+    const landing = m.furniture.find((it) => it.id === 'item_mxd5a1bg_mhjr')!;
+    expect(landing).toMatchObject({ x: 8080, y: 7744, w: 240, h: 160, baseElevM: 2 });
+    const skirt = m.furniture.find((it) => it.id === 'plat_f2_west_skirt')!;
+    expect(skirt).toMatchObject({ x: 8000, y: 7744, w: 88, h: 225, baseElevM: 2.6, heightM: 0.88 });
+    expect(getFloorElevation(m, 8160, 7760, 3.45)).toBeCloseTo(3.45, 2); // walkable all the way to North window wall
+    expect(getFloorElevation(m, 8044, 7850, 0.45)).toBeCloseTo(0.45, 2); // kitchen floor under apron unaffected
+    expect(getFloorElevation(m, 8044, 7850, 4.45)).toBeCloseTo(4.45, 2); // Floor 2 west strip above apron unaffected
+
+    // 5. All 4 chained stair flights + turning landing climb smoothly 0.45 -> 4.45m -> Floor 2 deck!
     expect(getFloorElevation(m, 8100, 7850, 0.45)).toBeCloseTo(0.45, 2); // clear kitchen floor under dropped ceiling
     expect(getFloorElevation(m, 8256, 8064, 0.9)).toBeCloseTo(0.95, 2); // mid flight 1 (rot PI: climbs -Y)
     expect(getFloorElevation(m, 8256, 8000, 1.9)).toBeCloseTo(1.95, 2); // mid flight 2
@@ -3940,13 +3965,13 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(getFloorElevation(m, 8144, 7980, 4.42)).toBeCloseTo(4.45, 2);
     expect(getFloorElevation(m, 7800, 8500, 4.45)).toBeCloseTo(4.45, 2); // Floor 2 west wing
     expect(getFloorElevation(m, 8500, 8900, 4.45)).toBeCloseTo(4.45, 2); // Floor 2 east wing
-    // Stairwell opening directly above landing & flight 3 has NO Floor 2 slab blocking headroom
+    // Stairwell opening directly above landing & North window wall has NO Floor 2 slab blocking headroom/windows
     const f2Slabs = m.floors.filter((fl) => fl.level === 1);
-    expect(f2Slabs.length).toBe(6);
+    expect(f2Slabs.length).toBe(5);
     for (const fl of f2Slabs) {
       const overlapsStairwell =
-        Math.min(fl.x + fl.w, 8312) > Math.max(fl.x, 8088) &&
-        Math.min(fl.y + fl.h, 7968) > Math.max(fl.y, 7792);
+        Math.min(fl.x + fl.w, 8320) > Math.max(fl.x, 8088) &&
+        Math.min(fl.y + fl.h, 7968) > Math.max(fl.y, 7744);
       expect(overlapsStairwell).toBe(false);
     }
     // 12 wall-top classroom/hall ceilings (4.05m) + 2 flat dropped kitchen ceilings (3.16m) = 14

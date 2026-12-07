@@ -1876,6 +1876,20 @@ export class World3DEngine {
           const lCx = lintel.centerOffsetPx * this.s;
           const lCz = lintel.perpOffsetPx * this.s;
           const lCy = lintel.botYRelM + lH / 2;
+          const dRot = item.rotation ?? 0;
+          const halfSpanPx = Math.max(8, lintel.spanPx / 2);
+          const suppressLintelCap =
+            itemLvl < 2 &&
+            hasStackedUpperWall(map, {
+              id: `${item.id}_lintel`,
+              x1: itemCx - Math.cos(dRot) * halfSpanPx,
+              y1: itemCy - Math.sin(dRot) * halfSpanPx,
+              x2: itemCx + Math.cos(dRot) * halfSpanPx,
+              y2: itemCy + Math.sin(dRot) * halfSpanPx,
+              thickness: lintel.thicknessPx,
+              level: itemLvl,
+              material: lintel.material,
+            });
 
           if (lintel.material === 'brick') {
             const brickHex =
@@ -1891,15 +1905,18 @@ export class World3DEngine {
             lBody.position.set(lCx, lCy, lCz);
             lBody.castShadow = true;
             lBody.receiveShadow = true;
-            // Matching cast-stone coping cap bridging seamlessly across the doorway top
-            const lCoping = new THREE.Mesh(
-              new RoundedBoxGeometry(lLen + 0.014, 0.094, lThick + 0.074, 2, 0.014),
-              new THREE.MeshStandardMaterial({ color: '#CFC7BA', roughness: 0.78 }),
-            );
-            lCoping.position.set(lCx, lintel.topYRelM + 0.0432, lCz);
-            lCoping.castShadow = true;
-            lCoping.receiveShadow = true;
-            obj.add(lBody, lCoping);
+            obj.add(lBody);
+            if (!suppressLintelCap) {
+              // Matching cast-stone coping cap bridging across the doorway top (suppressed when an upper wall stacks on top!)
+              const lCoping = new THREE.Mesh(
+                new RoundedBoxGeometry(lLen + 0.014, 0.094, lThick + 0.074, 2, 0.014),
+                new THREE.MeshStandardMaterial({ color: '#CFC7BA', roughness: 0.78 }),
+              );
+              lCoping.position.set(lCx, lintel.topYRelM + 0.0432, lCz);
+              lCoping.castShadow = true;
+              lCoping.receiveShadow = true;
+              obj.add(lCoping);
+            }
           } else if (lintel.material === 'cement') {
             const cementHex =
               lintel.color && /^#[0-9a-fA-F]{6}$/.test(lintel.color) ? lintel.color : '#8B9094';
@@ -1914,14 +1931,17 @@ export class World3DEngine {
             lBody.position.set(lCx, lCy, lCz);
             lBody.castShadow = true;
             lBody.receiveShadow = true;
-            const lCoping = new THREE.Mesh(
-              new RoundedBoxGeometry(lLen + 0.012, 0.075, lThick + 0.056, 2, 0.012),
-              new THREE.MeshStandardMaterial({ color: '#70767B', roughness: 0.85 }),
-            );
-            lCoping.position.set(lCx, lintel.topYRelM + 0.035, lCz);
-            lCoping.castShadow = true;
-            lCoping.receiveShadow = true;
-            obj.add(lBody, lCoping);
+            obj.add(lBody);
+            if (!suppressLintelCap) {
+              const lCoping = new THREE.Mesh(
+                new RoundedBoxGeometry(lLen + 0.012, 0.075, lThick + 0.056, 2, 0.012),
+                new THREE.MeshStandardMaterial({ color: '#70767B', roughness: 0.85 }),
+              );
+              lCoping.position.set(lCx, lintel.topYRelM + 0.035, lCz);
+              lCoping.castShadow = true;
+              lCoping.receiveShadow = true;
+              obj.add(lCoping);
+            }
           } else {
             const wallHex =
               lintel.color && /^#[0-9a-fA-F]{6}$/.test(lintel.color)
@@ -1938,15 +1958,18 @@ export class World3DEngine {
             lBody.position.set(lCx, lCy, lCz);
             lBody.castShadow = true;
             lBody.receiveShadow = true;
-            const lCap = new THREE.Mesh(
-              new THREE.BoxGeometry(lLen + 0.014, 0.089, lThick + 0.039),
-              new THREE.MeshStandardMaterial({
-                color: lintel.isOuter ? '#403831' : '#3A312A',
-                roughness: 0.5,
-              }),
-            );
-            lCap.position.set(lCx, lintel.topYRelM + 0.0392, lCz);
-            obj.add(lBody, lCap);
+            obj.add(lBody);
+            if (!suppressLintelCap) {
+              const lCap = new THREE.Mesh(
+                new THREE.BoxGeometry(lLen + 0.014, 0.089, lThick + 0.039),
+                new THREE.MeshStandardMaterial({
+                  color: lintel.isOuter ? '#403831' : '#3A312A',
+                  roughness: 0.5,
+                }),
+              );
+              lCap.position.set(lCx, lintel.topYRelM + 0.0392, lCz);
+              obj.add(lCap);
+            }
           }
 
           // Bridge any matching one-sided plaster or brick face coats across the overhead header!
@@ -2262,11 +2285,12 @@ export class World3DEngine {
       const isRoof = region.level === 2;
       const group = new THREE.Group();
       const baseSlabT = isStage ? 0.36 : isRoof ? 0.22 : 0.18;
+      const idxBias = (index % 28) * 0.004;
       // When an upper floor sits above the lower wall top (e.g. +0.40m to start flush at the top
-      // stair step), thicken its underside structural core down to `storyBaseY` with zero air gap!
-      const slabT = customElevM > 0.01 ? Math.max(baseSlabT, customElevM) : baseSlabT;
+      // stair step), thicken its underside structural core all the way down to `storyBaseY` with zero air gap!
+      const slabT = customElevM > 0.01 ? Math.max(baseSlabT, customElevM + idxBias + 0.004) : baseSlabT;
       const topY =
-        this.getStoryY(region.level) + customElevM + (isStage ? 0.22 : 0) + (index % 28) * 0.004;
+        this.getStoryY(region.level) + customElevM + (isStage ? 0.22 : 0) + idxBias;
       const topMesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
       topMesh.rotation.x = -Math.PI / 2;
       topMesh.position.set(cx, topY, cz);
@@ -2717,18 +2741,9 @@ export class World3DEngine {
           group.add(coping);
         }
 
-        if (stackedOnLower) {
-          // Sleek flush concrete floor-line tie-beam reveal connecting Floor 1 & Floor 2 brick courses cleanly
-          const bandT = trimSpan(0.008, 0.008);
-          const tieBand = new THREE.Mesh(
-            new THREE.BoxGeometry(bandT.tLen, 0.06, thick + 0.02),
-            new THREE.MeshStandardMaterial({ color: '#BEB6A9', roughness: 0.86 }),
-          );
-          tieBand.position.set(bandT.tX, 0.0, 0);
-          tieBand.receiveShadow = true;
-          group.add(tieBand);
-        } else {
-          // Weathered cement plinth / foundation skirt — flush wrap at corners with zero notch or Z-fighting!
+        if (!stackedOnLower) {
+          // Weathered cement plinth / foundation skirt — omitted when stacked directly on a lower brick wall
+          // so Floor 1 & Floor 2 brick walls merge into one clean continuous masonry surface (ideal for stairwell windows!).
           const plinthH = Math.min(0.22, h * 0.22);
           const plT = trimSpan(0.0225, 0.0225);
           const plinth = new THREE.Mesh(
@@ -2801,18 +2816,9 @@ export class World3DEngine {
           group.add(coping);
         }
 
-        if (stackedOnLower) {
-          // Flush architectural reveal band joining stacked cement walls cleanly across stories
-          const bandT = trimSpan(0.006, 0.006);
-          const tieBand = new THREE.Mesh(
-            new THREE.BoxGeometry(bandT.tLen, 0.055, thick + 0.018),
-            new THREE.MeshStandardMaterial({ color: '#696F74', roughness: 0.9 }),
-          );
-          tieBand.position.set(bandT.tX, 0.0, 0);
-          tieBand.receiveShadow = true;
-          group.add(tieBand);
-        } else {
-          // Clean dark-gray cement plinth / moisture skirt along the floor contact line
+        if (!stackedOnLower) {
+          // Clean dark-gray cement plinth / moisture skirt — omitted when stacked atop a lower cement wall
+          // so multi-story cement walls read as one continuous seamless surface!
           const plinthH = Math.min(0.18, h * 0.2);
           const plT = trimSpan(0.016, 0.016);
           const plinth = new THREE.Mesh(
@@ -8408,6 +8414,25 @@ export class World3DEngine {
         const pd = Math.max(1.1, h);
         const ph = STAIR_FLIGHT_RISE_M;
         const baseElev = typeof item.baseElevM === 'number' && item.baseElevM > 0.05 ? item.baseElevM : 0;
+        const customThick =
+          typeof item.heightM === 'number' && Number.isFinite(item.heightM) && item.heightM >= 0.15
+            ? Math.min(3.5, item.heightM)
+            : null;
+        if (customThick !== null && baseElev >= 0.5) {
+          // Flush vertical fascia / stairwell apron block (seals voids cleanly under an upper-story slab beside a landing!)
+          const apronMat = new THREE.MeshStandardMaterial({
+            color: item.color ?? '#EAE5DC',
+            roughness: 0.86,
+            transparent: ghost,
+            opacity: ghost ? 0.45 : 1,
+          });
+          const apron = new THREE.Mesh(new THREE.BoxGeometry(pw, customThick, pd), apronMat);
+          apron.position.set(0, ph - customThick / 2, 0);
+          apron.castShadow = !ghost;
+          apron.receiveShadow = !ghost;
+          group.add(apron);
+          break;
+        }
         const topMat = this.makeStoneMaterial(item.color ?? '#CEC8BE', ghost, 0.72);
         const trimMat = std(item.accent ?? '#7C7468', 0.64);
         const coreMat = this.makeStoneMaterial('#B8B1A5', ghost, 0.86);
