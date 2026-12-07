@@ -52,12 +52,15 @@ export interface JoinConfig {
   initialScratch?: ScratchMapOptions;
   initialCustomPatch?: CustomMapPatch;
   initialMapTitle?: string;
+  /** Ultra-minimal online play-only mode: no world builder, locked custom map, mobile joystick & landscape guard. */
+  playOnly?: boolean;
 }
 
 interface LobbyProps {
   locale: Locale;
   t: Translations;
   onToggleLocale: () => void;
+  onEnterPlayMode?: () => void;
   initialRoomId: string;
   joining: boolean;
   errorMsg: string | null;
@@ -76,6 +79,7 @@ export const Lobby: React.FC<LobbyProps> = ({
   locale,
   t,
   onToggleLocale,
+  onEnterPlayMode,
   initialRoomId,
   joining,
   errorMsg,
@@ -383,14 +387,26 @@ export const Lobby: React.FC<LobbyProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onToggleLocale}
-          className="glass-panel rounded-full px-3 py-1.5 text-xs font-medium text-[#1c1917] hover:bg-white/95 transition flex items-center gap-1.5 cursor-pointer"
-        >
-          <Languages className="w-3.5 h-3.5 text-[#6b655d]" />
-          <span>{locale === 'fa' ? 'English' : 'فارسی'}</span>
-        </button>
+        <div className="flex items-center gap-2">
+          {onEnterPlayMode && (
+            <button
+              type="button"
+              onClick={onEnterPlayMode}
+              className="rounded-full bg-[#1c1917] px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-[#2f2a26] transition flex items-center gap-1.5 cursor-pointer"
+            >
+              <Users className="w-3.5 h-3.5 text-[#e88a68]" />
+              <span>{locale === 'fa' ? 'نسخه آنلاین (فقط بازی)' : 'Play Online (Locked)'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onToggleLocale}
+            className="glass-panel rounded-full px-3 py-1.5 text-xs font-medium text-[#1c1917] hover:bg-white/95 transition flex items-center gap-1.5 cursor-pointer"
+          >
+            <Languages className="w-3.5 h-3.5 text-[#6b655d]" />
+            <span>{locale === 'fa' ? 'English' : 'فارسی'}</span>
+          </button>
+        </div>
       </header>
 
       {/* Main centered content */}

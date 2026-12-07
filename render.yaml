@@ -9,3 +9,7 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: PLAY_ONLY
+        value: "true"
+      - key: DEFAULT_ROOM
+        value: school

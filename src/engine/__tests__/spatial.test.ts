@@ -4587,4 +4587,109 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(restored.furniture.some((f) => f.id === 'fp_yard_1' && f.kind === 'flag_pole')).toBe(true);
     expect(restored.furniture.some((f) => f.id === 'wf_wall_1' && f.kind === 'wall_flag')).toBe(true);
   });
+
+  it('50. locks server rooms in playOnly mode: blocks map changes/edits while syncing doors & pride_car', async () => {
+    const { applyRuntimeOnlyPatch } = await import('../../../server/rooms');
+    const base = cloneMap(getMap('blank'));
+    base.nameFa = 'مدرسه من';
+    base.nameEn = 'My School';
+    base.walls.push({
+      id: 'w_orig',
+      x1: 300,
+      y1: 300,
+      x2: 600,
+      y2: 300,
+      thickness: 14,
+      material: 'brick',
+      occlusionHz: 500,
+      attenuation: 0.72,
+    });
+    base.furniture.push(
+      {
+        id: 'door_main',
+        kind: 'iron_glass_door',
+        x: 420,
+        y: 289,
+        w: 74,
+        h: 22,
+        solid: false,
+        doorOpen: false,
+      },
+      {
+        id: 'car_131',
+        kind: 'pride_car',
+        x: 500,
+        y: 520,
+        w: 174,
+        h: 72,
+        rotation: 0,
+        solid: true,
+        color: '#F4F4F0',
+      },
+    );
+    const lockedPatch = toCustomMapPatch(base);
+
+    // Direct helper check: structural vandalism returns null
+    const vandalized = JSON.parse(JSON.stringify(lockedPatch)) as typeof lockedPatch;
+    vandalized.walls.push({ ...vandalized.walls[0], id: 'w_hack', y1: 500, y2: 500 });
+    vandalized.furniture.push({
+      id: 'desk_hack',
+      kind: 'desk',
+      x: 100,
+      y: 100,
+      w: 80,
+      h: 40,
+      solid: true,
+      level: 0,
+    });
+    expect(applyRuntimeOnlyPatch(lockedPatch, vandalized)).toBeNull();
+
+    // Server RoomManager check with two peers
+    const rm = new RoomManager({ playOnly: true, lockedMap: lockedPatch });
+    const makeMockWs = () => {
+      const sent: Array<Record<string, unknown>> = [];
+      const ws = {
+        readyState: 1,
+        send: (data: string) => sent.push(JSON.parse(data) as Record<string, unknown>),
+      } as unknown as import('ws').WebSocket;
+      return { ws, sent };
+    };
+
+    const a = makeMockWs();
+    const b = makeMockWs();
+    rm.handleMessage(a.ws, JSON.stringify({ type: 'join', roomId: 'school', mapId: 'studio', name: 'Ali', color: '#d97757', emoji: '', x: 400, y: 400, micOn: false, camOn: false }));
+    rm.handleMessage(b.ws, JSON.stringify({ type: 'join', roomId: 'school', mapId: 'garden', name: 'Sara', color: '#4a7c59', emoji: '', x: 420, y: 420, micOn: false, camOn: false }));
+
+    const welcomeA = a.sent.find((m) => m.type === 'welcome') as { customMap?: typeof lockedPatch } | undefined;
+    expect(welcomeA?.customMap?.nameFa).toBe('مدرسه من');
+    expect(welcomeA?.customMap?.walls.length).toBe(lockedPatch.walls.length);
+
+    // Attempted change_map is silently rejected
+    b.sent.length = 0;
+    rm.handleMessage(a.ws, JSON.stringify({ type: 'change_map', mapId: 'garden' }));
+    expect(b.sent.some((m) => m.type === 'map_changed')).toBe(false);
+
+    // Attempted add-wall + add-furniture update_map is silently rejected
+    rm.handleMessage(a.ws, JSON.stringify({ type: 'update_map', customMap: vandalized }));
+    expect(b.sent.some((m) => m.type === 'map_updated')).toBe(false);
+
+    // Mixed payload containing vandalism + real door toggle & Pride drive strips vandalism and broadcasts ONLY runtime changes!
+    const runtimePayload = JSON.parse(JSON.stringify(vandalized)) as typeof lockedPatch;
+    const dItem = runtimePayload.furniture.find((f) => f.id === 'door_main');
+    const cItem = runtimePayload.furniture.find((f) => f.id === 'car_131');
+    if (dItem) dItem.doorOpen = true;
+    if (cItem) {
+      cItem.x = 610;
+      cItem.y = 540;
+      cItem.rotation = 0.45;
+    }
+    rm.handleMessage(a.ws, JSON.stringify({ type: 'update_map', customMap: runtimePayload }));
+    const updateMsg = b.sent.find((m) => m.type === 'map_updated') as { customMap?: typeof lockedPatch } | undefined;
+    expect(updateMsg?.customMap).toBeDefined();
+    expect(updateMsg?.customMap?.walls.some((w) => w.id === 'w_hack')).toBe(false);
+    expect(updateMsg?.customMap?.furniture.some((f) => f.id === 'desk_hack')).toBe(false);
+    expect(updateMsg?.customMap?.furniture.find((f) => f.id === 'door_main')?.doorOpen).toBe(true);
+    expect(updateMsg?.customMap?.furniture.find((f) => f.id === 'car_131')?.x).toBe(610);
+    expect(updateMsg?.customMap?.furniture.find((f) => f.id === 'car_131')?.rotation).toBeCloseTo(0.45, 3);
+  });
 });

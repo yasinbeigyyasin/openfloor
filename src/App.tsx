@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { translations, type Locale } from './i18n/translations';
 import { SpatialAudioEngine } from './engine/spatialAudio';
 import { Lobby, type JoinConfig } from './components/Lobby';
+import { PlayLobby } from './components/PlayLobby';
+import { unlockLandscape } from './components/MobilePlayControls';
 import { SpaceView } from './components/SpaceView';
 
 class AppErrorBoundary extends React.Component<
@@ -66,17 +68,42 @@ class AppErrorBoundary extends React.Component<
   }
 }
 
-function readInitialRoom(): string {
+function readUrlRoom(): string | null {
   try {
     const params = new URLSearchParams(window.location.search);
     const r = params.get('room');
     if (r && r.trim()) return r.trim();
     const match = /^\/r\/([^/]+)/.exec(window.location.pathname);
     if (match?.[1]) return decodeURIComponent(match[1]);
+    const playMatch = /^\/play\/([^/]+)/.exec(window.location.pathname);
+    if (playMatch?.[1]) return decodeURIComponent(playMatch[1]);
   } catch {
     // ignore
   }
-  return 'main-studio';
+  return null;
+}
+
+function readUrlPlayOnly(): boolean {
+  if (import.meta.env.VITE_PLAY_ONLY === 'true') return true;
+  try {
+    const p = window.location.pathname;
+    if (p === '/play' || p.startsWith('/play/')) return true;
+    const params = new URLSearchParams(window.location.search);
+    const play = params.get('play');
+    const mode = params.get('mode');
+    if (play === '1' || play === 'true' || mode === 'play') return true;
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+interface ServerAppConfig {
+  playOnly: boolean;
+  defaultRoomId: string;
+  mapTitle: string;
+  mapUrl: string;
+  hasLockedMap: boolean;
 }
 
 export const App: React.FC = () => {
@@ -91,16 +118,63 @@ export const App: React.FC = () => {
   });
 
   const [session, setSession] = useState<JoinConfig | null>(null);
+  const [playOnlyMode, setPlayOnlyMode] = useState<boolean>(() => readUrlPlayOnly());
+  const [appCfg, setAppCfg] = useState<ServerAppConfig>({
+    playOnly: readUrlPlayOnly(),
+    defaultRoomId: 'school',
+    mapTitle: 'مدرسه سفارشی من',
+    mapUrl: '/api/default-map',
+    hasLockedMap: true,
+  });
+  const [cfgChecked, setCfgChecked] = useState<boolean>(
+    () => readUrlPlayOnly() || import.meta.env.VITE_STATIC_PAGES === 'true',
+  );
   const audioEngineRef = useRef<SpatialAudioEngine | null>(null);
-  const initialRoom = useMemo(() => readInitialRoom(), []);
+  const urlRoom = useMemo(() => readUrlRoom(), []);
 
   const t = translations[locale];
+
+  // Check server runtime config (PLAY_ONLY=true locks the entire site into minimal play-only mode)
+  useEffect(() => {
+    if (import.meta.env.VITE_STATIC_PAGES === 'true') {
+      setCfgChecked(true);
+      return;
+    }
+    const controller = new AbortController();
+    fetch('/api/app-config', { signal: controller.signal, cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: Partial<ServerAppConfig> | null) => {
+        if (!data) return;
+        const locked = Boolean(data.playOnly);
+        setAppCfg((prev) => ({
+          playOnly: locked,
+          defaultRoomId:
+            typeof data.defaultRoomId === 'string' && data.defaultRoomId.trim()
+              ? data.defaultRoomId.trim()
+              : prev.defaultRoomId,
+          mapTitle:
+            typeof data.mapTitle === 'string' && data.mapTitle.trim()
+              ? data.mapTitle.trim()
+              : prev.mapTitle,
+          mapUrl:
+            typeof data.mapUrl === 'string' && data.mapUrl.trim() ? data.mapUrl.trim() : prev.mapUrl,
+          hasLockedMap: Boolean(data.hasLockedMap ?? prev.hasLockedMap),
+        }));
+        if (locked) {
+          setPlayOnlyMode(true);
+        }
+      })
+      .catch(() => {})
+      .finally(() => setCfgChecked(true));
+    return () => controller.abort();
+  }, []);
 
   useEffect(() => {
     document.documentElement.lang = locale;
     document.documentElement.dir = t.dir;
-    document.title =
-      locale === 'fa'
+    document.title = playOnlyMode
+      ? appCfg.mapTitle || (locale === 'fa' ? 'مدرسه سفارشی من' : 'OpenFloor Play')
+      : locale === 'fa'
         ? 'OpenFloor — فضای میتینگ با صدای سه‌بعدی'
         : 'OpenFloor — Spatial Audio Meeting Space';
     try {
@@ -108,7 +182,7 @@ export const App: React.FC = () => {
     } catch {
       // ignore
     }
-  }, [locale, t.dir]);
+  }, [locale, t.dir, playOnlyMode, appCfg.mapTitle]);
 
   useEffect(() => {
     return () => {
@@ -121,33 +195,66 @@ export const App: React.FC = () => {
     setLocale((prev) => (prev === 'fa' ? 'en' : 'fa'));
   };
 
+  const handleSwitchToPlayMode = () => {
+    setPlayOnlyMode(true);
+    try {
+      const u = new URL(window.location.href);
+      u.pathname = '/play';
+      if (!u.searchParams.get('room')) {
+        u.searchParams.set('room', appCfg.defaultRoomId || 'school');
+      }
+      window.history.pushState({}, '', u.toString());
+    } catch {
+      // ignore
+    }
+  };
+
   const handleJoin = (cfg: JoinConfig) => {
     // Create & unlock Web Audio directly inside the user click gesture!
     if (!audioEngineRef.current) {
       audioEngineRef.current = new SpatialAudioEngine();
     }
     void audioEngineRef.current.resume();
-    setSession(cfg);
+    setSession(playOnlyMode || appCfg.playOnly ? { ...cfg, playOnly: true } : cfg);
   };
 
   const handleLeave = () => {
+    unlockLandscape();
     audioEngineRef.current?.dispose();
     audioEngineRef.current = null;
     setSession(null);
   };
 
+  const activePlayOnly = playOnlyMode || appCfg.playOnly;
+  const playRoomId = urlRoom || appCfg.defaultRoomId || 'school';
+  const builderRoomId = urlRoom || 'main-studio';
+
   return (
     <AppErrorBoundary locale={locale} onReset={handleLeave}>
       {!session || !audioEngineRef.current ? (
-        <Lobby
-          locale={locale}
-          t={t}
-          onToggleLocale={handleToggleLocale}
-          initialRoomId={initialRoom}
-          joining={false}
-          errorMsg={null}
-          onJoin={handleJoin}
-        />
+        !cfgChecked ? (
+          <div className="h-full w-full bg-[#ebe4d8]" />
+        ) : activePlayOnly ? (
+          <PlayLobby
+            locale={locale}
+            t={t}
+            roomId={playRoomId}
+            mapTitle={appCfg.mapTitle}
+            mapUrl={appCfg.mapUrl}
+            onJoin={handleJoin}
+          />
+        ) : (
+          <Lobby
+            locale={locale}
+            t={t}
+            onToggleLocale={handleToggleLocale}
+            onEnterPlayMode={handleSwitchToPlayMode}
+            initialRoomId={builderRoomId}
+            joining={false}
+            errorMsg={null}
+            onJoin={handleJoin}
+          />
+        )
       ) : (
         <SpaceView
           config={session}

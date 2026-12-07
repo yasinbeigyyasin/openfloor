@@ -20,6 +20,81 @@ const MAX_COORD_Y = 20000;
 const VALID_MAPS = new Set<MapId>(['studio', 'classroom', 'garden', 'blank']);
 const VALID_STATUSES = new Set<UserStatus>(['available', 'busy', 'away']);
 const VALID_SCOPES = new Set<ChatScope>(['nearby', 'zone', 'all']);
+const HINGED_DOOR_KINDS = new Set<string>([
+  'doorway',
+  'door_single',
+  'iron_door',
+  'iron_glass_door',
+  'double_door',
+  'classroom_door',
+]);
+
+export interface RoomManagerOptions {
+  /** When true, clients cannot switch maps or add/remove/edit walls, floors, or furniture; only runtime door toggles & Pride 131 driving sync. */
+  playOnly?: boolean;
+  /** Pre-loaded custom map automatically seeded into every newly created room. */
+  lockedMap?: CustomMapPatch | null;
+}
+
+function clonePatch(patch: CustomMapPatch): CustomMapPatch {
+  return JSON.parse(JSON.stringify(patch)) as CustomMapPatch;
+}
+
+/**
+ * Extracts ONLY permitted live runtime deltas from `incoming` onto `base`:
+ * - `doorOpen` toggles on existing hinged doors
+ * - `x`, `y`, `rotation` updates on existing `pride_car` vehicles
+ * Everything else (walls, floors, zones, seats, adding/removing/recoloring items) stays strictly locked to `base`.
+ * Returns `null` if no valid runtime change occurred.
+ */
+export function applyRuntimeOnlyPatch(
+  base: CustomMapPatch,
+  incoming: CustomMapPatch,
+): CustomMapPatch | null {
+  const byId = new Map<string, CustomMapPatch['furniture'][number]>();
+  for (const it of incoming.furniture) {
+    byId.set(it.id, it);
+  }
+
+  let changed = false;
+  const nextFurniture = base.furniture.map((cur) => {
+    const inc = byId.get(cur.id);
+    if (!inc || inc.kind !== cur.kind) return cur;
+
+    if (HINGED_DOOR_KINDS.has(cur.kind)) {
+      const curOpen = cur.doorOpen !== false;
+      const incOpen = inc.doorOpen !== false;
+      if (curOpen !== incOpen) {
+        changed = true;
+        return { ...cur, doorOpen: incOpen };
+      }
+      return cur;
+    }
+
+    if (cur.kind === 'pride_car') {
+      const nx = clampFinite(inc.x, 0, MAX_COORD_X, cur.x);
+      const ny = clampFinite(inc.y, 0, MAX_COORD_Y, cur.y);
+      const nr =
+        typeof inc.rotation === 'number' && Number.isFinite(inc.rotation)
+          ? inc.rotation
+          : cur.rotation ?? 0;
+      const curRot = cur.rotation ?? 0;
+      if (Math.abs(nx - cur.x) > 0.05 || Math.abs(ny - cur.y) > 0.05 || Math.abs(nr - curRot) > 0.002) {
+        changed = true;
+        return { ...cur, x: nx, y: ny, rotation: nr };
+      }
+      return cur;
+    }
+
+    return cur;
+  });
+
+  if (!changed) return null;
+  return {
+    ...base,
+    furniture: nextFurniture,
+  };
+}
 
 interface ClientRecord {
   ws: WebSocket;
@@ -42,6 +117,17 @@ interface RoomRecord {
 export class RoomManager {
   private rooms = new Map<string, RoomRecord>();
   private socketToClient = new Map<WebSocket, ClientRecord>();
+  private readonly playOnly: boolean;
+  private readonly lockedMap: CustomMapPatch | null;
+
+  constructor(opts?: RoomManagerOptions) {
+    this.playOnly = Boolean(opts?.playOnly);
+    this.lockedMap = opts?.lockedMap ? clonePatch(opts.lockedMap) : null;
+  }
+
+  public isPlayOnly(): boolean {
+    return this.playOnly;
+  }
 
   public getStats() {
     let totalPeers = 0;
@@ -273,6 +359,7 @@ export class RoomManager {
       }
 
       case 'change_map': {
+        if (this.playOnly) return;
         if (!VALID_MAPS.has(msg.mapId)) return;
         if (room.mapId === msg.mapId && !room.customMap) return;
         room.mapId = msg.mapId;
@@ -287,11 +374,28 @@ export class RoomManager {
 
       case 'update_map': {
         const now = Date.now();
-        if (now - client.lastMapUpdateAt < 180) return;
-        client.lastMapUpdateAt = now;
+        const minGap = this.playOnly ? 80 : 90;
+        if (now - client.lastMapUpdateAt < minGap) return;
 
         const clean = sanitizeCustomMap(msg.customMap);
         if (!clean) return;
+
+        if (this.playOnly) {
+          if (!room.customMap) return;
+          const runtimePatched = applyRuntimeOnlyPatch(room.customMap, clean);
+          if (!runtimePatched) return;
+          client.lastMapUpdateAt = now;
+          room.customMap = runtimePatched;
+          this.broadcastExcept(room, client.peer.id, {
+            type: 'map_updated',
+            customMap: runtimePatched,
+            byId: client.peer.id,
+            byName: client.peer.name,
+          });
+          break;
+        }
+
+        client.lastMapUpdateAt = now;
         room.mapId = clean.baseMapId;
         room.customMap = clean;
         this.broadcastExcept(room, client.peer.id, {
@@ -350,8 +454,8 @@ export class RoomManager {
     if (!room) {
       room = {
         id: roomId,
-        mapId: requestedMap,
-        customMap: null,
+        mapId: this.lockedMap ? this.lockedMap.baseMapId : requestedMap,
+        customMap: this.lockedMap ? clonePatch(this.lockedMap) : null,
         clients: new Map(),
         recentChat: [],
       };
@@ -473,7 +577,7 @@ function clampFinite(val: number, min: number, max: number, fallback: number): n
   return Math.max(min, Math.min(max, val));
 }
 
-function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
+export function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Partial<CustomMapPatch>;
   const baseMapId: MapId = r.baseMapId && VALID_MAPS.has(r.baseMapId) ? r.baseMapId : 'studio';
@@ -624,7 +728,7 @@ function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
         ...(typeof it?.mountY === 'number' && Number.isFinite(it.mountY) && it.mountY >= 0
           ? { mountY: Number(clampFinite(it.mountY, 0, 5.0, 0.95).toFixed(2)) }
           : {}),
-        ...(it?.doorOpen === false ? { doorOpen: false } : {}),
+        ...(typeof it?.doorOpen === 'boolean' ? { doorOpen: it.doorOpen } : {}),
       }))
     : [];
 

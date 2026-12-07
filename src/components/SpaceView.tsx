@@ -168,7 +168,13 @@ import { VideoStage, type ScreenShareItem, type VideoTileItem } from './VideoSta
 import { SidePanel, type DemoListItem, type PeerListItem } from './SidePanel';
 import { SettingsModal, type SpaceSettings } from './SettingsModal';
 import { MiniMap } from './MiniMap';
-import { TouchJoystick } from './TouchJoystick';
+import {
+  LandscapeGuard,
+  MinimalPlayHud,
+  MobileTouchHud,
+  useTouchAndOrientation,
+  type TouchDriveState,
+} from './MobilePlayControls';
 import { WorldBuilderPanel, type BuilderConfig } from './WorldBuilderPanel';
 import { ScratchMapModal } from './ScratchMapModal';
 
@@ -251,7 +257,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   const [is3D, setIs3D] = useState<boolean>(() =>
     typeof window !== 'undefined' ? isWebGLAvailable() : false,
   );
-  const startsBuilding = Boolean(config.startInBuildMode || config.mapId === 'blank');
+  const isPlayOnly = Boolean(config.playOnly);
+  const { isTouch, isPortrait } = useTouchAndOrientation();
+  const startsBuilding =
+    !isPlayOnly && Boolean(config.startInBuildMode || (config.mapId === 'blank' && !config.initialCustomPatch));
   const [cameraMode, setCameraMode] = useState<CameraMode>(() =>
     startsBuilding ? 'orbit' : 'first_person',
   );
@@ -461,7 +470,13 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   mapTitleRef.current = mapTitle;
 
   const keysRef = useRef<Set<string>>(new Set());
-  const joyVecRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const joyVecRef = useRef<{ x: number; y: number; sprint: boolean }>({ x: 0, y: 0, sprint: false });
+  const touchDriveRef = useRef<TouchDriveState>({
+    throttle: 0,
+    brake: 0,
+    steer: 0,
+    handbrake: false,
+  });
   const pathRef = useRef<Waypoint[]>([]);
   const pendingSeatRef = useRef<SeatPoint | null>(null);
   const nearestSeatRef = useRef<SeatPoint | null>(null);
@@ -1142,6 +1157,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   );
 
   const toggleBuildMode = useCallback(() => {
+    if (isPlayOnly) return;
     setBuildMode((prev) => {
       const next = !prev;
       if (next) {
@@ -1696,8 +1712,17 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
     const connect = () => {
       if (closedByUser) return;
+      const envWs = (import.meta.env.VITE_WS_URL as string | undefined)?.trim();
+      const paramWs = (() => {
+        try {
+          const s = new URLSearchParams(window.location.search).get('server')?.trim();
+          return s || '';
+        } catch {
+          return '';
+        }
+      })();
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const url = `${proto}//${window.location.host}/ws`;
+      const url = paramWs || envWs || `${proto}//${window.location.host}/ws`;
       let ws: WebSocket;
       try {
         ws = new WebSocket(url);
@@ -2171,9 +2196,15 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   }, [audioEngine, pushToast]);
 
   const sitNearest = useCallback(() => {
+    const s = selfRef.current;
+    // Allow tapping the Sit/Stand button or pressing E while seated to stand back up cleanly
+    if (s.sittingSeatId && s.sittingSeatId !== '__car_driver') {
+      s.sittingSeatId = null;
+      pendingSeatRef.current = null;
+      return;
+    }
     const seat = nearestSeatRef.current;
     if (!seat) return;
-    const s = selfRef.current;
     s.x = seat.x;
     s.y = seat.y;
     s.facing = seat.facing;
@@ -2187,12 +2218,13 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   }, []);
 
   const handleCopyInvite = useCallback(() => {
-    const url = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(roomId)}`;
+    const basePath = isPlayOnly ? '/play' : window.location.pathname;
+    const url = `${window.location.origin}${basePath}?room=${encodeURIComponent(roomId)}`;
     if (navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(url).catch(() => {});
     }
     pushToast(tRef.current.toasts.copiedLink);
-  }, [pushToast, roomId]);
+  }, [isPlayOnly, pushToast, roomId]);
 
   const handleTogglePanel = useCallback((tab: 'people' | 'chat') => {
     setPanelTab((prev) => {
@@ -2319,13 +2351,13 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           void toggleMic();
           break;
         case 'KeyV':
-          void toggleCam();
+          if (!isPlayOnly) void toggleCam();
           break;
         case 'KeyH':
-          toggleHand();
+          if (!isPlayOnly) toggleHand();
           break;
         case 'KeyB':
-          toggleBuildMode();
+          if (!isPlayOnly) toggleBuildMode();
           break;
         case 'KeyC':
           toggleCameraMode();
@@ -2374,6 +2406,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           }
           break;
         case 'KeyT':
+          if (isPlayOnly) break;
           e.preventDefault();
           if (buildModeRef.current && is3DRef.current) {
             toggleTopDownView();
@@ -2384,6 +2417,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           }
           break;
         case 'Slash':
+          if (isPlayOnly) break;
           e.preventDefault();
           setPanelTab('chat');
           setUnreadChat(0);
@@ -2556,16 +2590,21 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       if (activeCar) {
         const joyX = joyVecRef.current.x;
         const joyY = joyVecRef.current.y;
-        const throttle =
-          keys.has('KeyW') || keys.has('ArrowUp') ? 1 : joyY < -0.1 ? Math.min(1, -joyY) : 0;
-        const brake =
-          keys.has('KeyS') || keys.has('ArrowDown') ? 1 : joyY > 0.1 ? Math.min(1, joyY) : 0;
-        let steer = Math.abs(joyX) > 0.08 ? joyX : 0;
+        const td = touchDriveRef.current;
+        const throttle = Math.max(
+          td.throttle,
+          keys.has('KeyW') || keys.has('ArrowUp') ? 1 : joyY < -0.1 ? Math.min(1, -joyY) : 0,
+        );
+        const brake = Math.max(
+          td.brake,
+          keys.has('KeyS') || keys.has('ArrowDown') ? 1 : joyY > 0.1 ? Math.min(1, joyY) : 0,
+        );
+        let steer = Math.abs(td.steer) > 0.05 ? td.steer : Math.abs(joyX) > 0.08 ? joyX : 0;
         if (keys.has('KeyA') || keys.has('ArrowLeft')) steer -= 1;
         if (keys.has('KeyD') || keys.has('ArrowRight')) steer += 1;
         steer = Math.max(-1, Math.min(1, steer));
         const handbrake =
-          keys.has('Space') || keys.has('ShiftLeft') || keys.has('ShiftRight');
+          td.handbrake || keys.has('Space') || keys.has('ShiftLeft') || keys.has('ShiftRight');
 
         stepCarPhysics(activeCar, { throttle, brake, steer, handbrake }, curMap, dt);
 
@@ -2618,8 +2657,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           }
         }
 
-        // Lightly sync moving car position to remote peers (~3.5Hz while moving)
-        if (activeCar.speedMps > 0.15 && now - lastCarSyncAtRef.current >= 280) {
+        // Smoothly sync moving car position to remote peers (~8Hz while moving)
+        if (activeCar.speedMps > 0.15 && now - lastCarSyncAtRef.current >= 120) {
           lastCarSyncAtRef.current = now;
           broadcastMapPatch(curMap, false);
         }
@@ -2631,7 +2670,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       if (keys.has('KeyA') || (!inFirstPerson && keys.has('ArrowLeft'))) ix -= 1;
       if (keys.has('KeyD') || (!inFirstPerson && keys.has('ArrowRight'))) ix += 1;
 
-      const sprinting = keys.has('ShiftLeft') || keys.has('ShiftRight');
+      const sprinting = joyVecRef.current.sprint || keys.has('ShiftLeft') || keys.has('ShiftRight');
       const isCompactIndoor = curMap.id === 'classroom' && inFirstPerson;
       const moveSpeed = isCompactIndoor ? (sprinting ? 245 : 155) : sprinting ? 330 : 235;
 
@@ -3580,6 +3619,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       void audioEngine.resume();
     }
     if (typeof document !== 'undefined' && document.pointerLockElement === e.currentTarget) {
+      return;
+    }
+    // Preserve clean multi-touch camera drag when a second stray finger taps the canvas
+    if (e.pointerType === 'touch' && dragRef.current.active && !buildModeRef.current) {
       return;
     }
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -6776,28 +6819,30 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         </>
       )}
 
-      {/* Top HUD Bar */}
-      <TopBar
-        locale={locale}
-        t={t}
-        roomId={roomId}
-        currentZone={currentZone}
-        totalOnline={hud.peerItems.length + 1}
-        connectionStatus={connectionStatus}
-        demoEnabled={demoEnabled}
-        buildMode={buildMode}
-        is3D={is3D}
-        webglSupported={webglSupported}
-        onToggleBuildMode={toggleBuildMode}
-        onToggle3D={() => setIs3D((v) => !v)}
-        onCopyInvite={handleCopyInvite}
-        onToggleLocale={onToggleLocale}
-        onOpenPeople={() => handleTogglePanel('people')}
-        onToggleDemo={toggleDemo}
-      />
+      {/* Top HUD Bar (hidden in minimal online play-only mode) */}
+      {!isPlayOnly && (
+        <TopBar
+          locale={locale}
+          t={t}
+          roomId={roomId}
+          currentZone={currentZone}
+          totalOnline={hud.peerItems.length + 1}
+          connectionStatus={connectionStatus}
+          demoEnabled={demoEnabled}
+          buildMode={buildMode}
+          is3D={is3D}
+          webglSupported={webglSupported}
+          onToggleBuildMode={toggleBuildMode}
+          onToggle3D={() => setIs3D((v) => !v)}
+          onCopyInvite={handleCopyInvite}
+          onToggleLocale={onToggleLocale}
+          onOpenPeople={() => handleTogglePanel('people')}
+          onToggleDemo={toggleDemo}
+        />
+      )}
 
-      {/* Interactive 3D World Builder Studio Panel */}
-      {buildMode && (() => {
+      {/* Interactive 3D World Builder Studio Panel (strictly disabled in play-only mode) */}
+      {!isPlayOnly && buildMode && (() => {
         const selWall =
           selectedTarget?.kind === 'wall'
             ? map.walls.find((w) => w.id === selectedTarget.id)
@@ -7557,7 +7602,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       )}
 
       {/* Slide-over People / Scoped Chat Panel */}
-      {panelTab && (
+      {!isPlayOnly && panelTab && (
         <SidePanel
           locale={locale}
           t={t}
@@ -7612,8 +7657,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         />
       )}
 
-      {/* Interactive Architectural Mini-Map (hidden when Build panel occupies corner on smaller screens) */}
-      {settings.showMiniMap && !buildMode && (
+      {/* Interactive Architectural Mini-Map (hidden in minimal play-only & build modes) */}
+      {!isPlayOnly && settings.showMiniMap && !buildMode && (
         <MiniMap
           map={map}
           self={{ x: hud.selfX, y: hud.selfY, color: config.color }}
@@ -7623,15 +7668,31 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         />
       )}
 
-      {/* Mobile virtual joystick */}
-      <TouchJoystick
-        onVector={(vx, vy) => {
-          joyVecRef.current = { x: vx, y: vy };
-        }}
-      />
+      {/* Mobile landscape multi-touch controls: joystick + door/sit/drive buttons + Pride 131 pedals */}
+      {isTouch && !buildMode && (
+        <MobileTouchHud
+          locale={locale}
+          canSit={hud.canSit}
+          isSitting={hud.isSitting}
+          nearDoor={hud.nearDoor}
+          nearCarId={hud.nearCarId}
+          drivingCar={hud.drivingCar}
+          playOnly={isPlayOnly}
+          onWalkVector={(vx, vy, sprint) => {
+            joyVecRef.current = { x: vx, y: vy, sprint };
+          }}
+          onDriveChange={(patch) => {
+            touchDriveRef.current = { ...touchDriveRef.current, ...patch };
+          }}
+          onToggleDoor={(doorId) => toggleDoorOpen(doorId, false)}
+          onSitToggle={sitNearest}
+          onEnterCar={(carId) => enterCar(carId)}
+          onExitCar={() => exitCar()}
+        />
+      )}
 
-      {/* Quiet 3D Camera Orbit, 1st-Person, Zoom & Recenter cluster */}
-      {!panelTab && (
+      {/* Quiet 3D Camera Orbit, 1st-Person, Zoom & Recenter cluster (desktop builder/meeting mode only) */}
+      {!isPlayOnly && !panelTab && !isTouch && (
         <div className="hidden md:flex fixed bottom-4 end-4 z-25 flex-col items-end gap-1.5">
           <div className="glass-panel rounded-2xl p-1 flex flex-col gap-0.5">
             {is3D && (
@@ -7709,8 +7770,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         </div>
       )}
 
-      {/* Live compact speedometer & drift badge while driving Pride 131 */}
-      {!buildMode && hud.drivingCar && (
+      {/* Live compact speedometer & drift badge while driving Pride 131 (desktop only; mobile shows dedicated touch cockpit) */}
+      {!buildMode && !isTouch && hud.drivingCar && (
         <div className="pointer-events-none fixed bottom-22 left-1/2 z-30 flex -translate-x-1/2 flex-col items-center gap-1.5">
           {(hud.drivingCar.driftIntensity > 0.22 || hud.drivingCar.driftScore > 0) && (
             <div
@@ -7766,8 +7827,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         </div>
       )}
 
-      {/* Interactive proximity prompt to enter nearest Pride 131 car or open/close nearest door */}
-      {!buildMode && !hud.drivingCar && hud.nearCarId && (
+      {/* Interactive proximity prompt (desktop only; mobile uses right-thumb action buttons in MobileTouchHud) */}
+      {!buildMode && !isTouch && !hud.drivingCar && hud.nearCarId && (
         <div className="pointer-events-none fixed bottom-22 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2">
           <button
             type="button"
@@ -7807,7 +7868,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         </div>
       )}
 
-      {!buildMode && !hud.drivingCar && !hud.nearCarId && hud.nearDoor && (
+      {!buildMode && !isTouch && !hud.drivingCar && !hud.nearCarId && hud.nearDoor && (
         <div className="pointer-events-none fixed bottom-22 left-1/2 z-30 -translate-x-1/2">
           <button
             type="button"
@@ -7834,48 +7895,98 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         </div>
       )}
 
-      {/* Bottom Meeting Dock */}
-      <BottomDock
-        t={t}
-        micOn={micOn}
-        pttActive={pttActive}
-        micLevel={hud.micLevel}
-        camOn={camOn}
-        screenOn={screenOn}
-        handRaised={handRaised}
-        demoEnabled={demoEnabled}
-        buildMode={buildMode}
-        panelTab={panelTab}
-        unreadChat={unreadChat}
-        peerCount={hud.peerItems.length}
-        canSit={hud.canSit && !buildMode}
-        isSitting={hud.isSitting}
-        onToggleMic={() => void toggleMic()}
-        onToggleCam={() => void toggleCam()}
-        onToggleScreen={() => void toggleScreen()}
-        onReaction={triggerReaction}
-        onToggleHand={toggleHand}
-        onToggleDemo={toggleDemo}
-        onToggleBuildMode={toggleBuildMode}
-        onTogglePanel={handleTogglePanel}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onSit={sitNearest}
-        onLeave={onLeave}
-      />
+      {/* Desktop sit / stand proximity pill in minimal play-only mode (since BottomDock is hidden) */}
+      {isPlayOnly &&
+        !isTouch &&
+        !hud.drivingCar &&
+        !hud.nearCarId &&
+        !hud.nearDoor &&
+        (hud.canSit || hud.isSitting) && (
+          <div className="pointer-events-none fixed bottom-20 left-1/2 z-30 -translate-x-1/2">
+            <button
+              type="button"
+              onClick={sitNearest}
+              className="pointer-events-auto inline-flex items-center gap-2 rounded-full border border-white/22 bg-[#181512]/82 px-4 py-1.5 text-xs font-semibold text-white shadow-lg backdrop-blur-md hover:scale-[1.03] transition cursor-pointer"
+            >
+              <span>🪑</span>
+              <span>
+                {hud.isSitting
+                  ? locale === 'fa'
+                    ? 'بلند شدن'
+                    : 'Stand up'
+                  : locale === 'fa'
+                    ? 'نشستن'
+                    : 'Sit down'}
+              </span>
+              <kbd dir="ltr" className="rounded bg-white/18 px-1.5 py-0.5 text-[10px] font-bold">
+                E
+              </kbd>
+            </button>
+          </div>
+        )}
 
-      {/* Audio & Map Settings Modal */}
-      <SettingsModal
-        locale={locale}
-        t={t}
-        open={settingsOpen}
-        settings={settings}
-        currentMapId={mapId}
-        hasTurn={hasTurn}
-        onChange={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
-        onSelectMic={(id) => void selectMicDevice(id)}
-        onSwitchMap={handleSwitchMap}
-        onClose={() => setSettingsOpen(false)}
-      />
+      {/* Minimal online play HUD (mic + leave + online pill) OR full Bottom Meeting Dock */}
+      {isPlayOnly ? (
+        <MinimalPlayHud
+          locale={locale}
+          isTouch={isTouch}
+          micOn={micOn}
+          pttActive={pttActive}
+          micLevel={hud.micLevel}
+          totalOnline={hud.peerItems.length + 1}
+          connectionStatus={connectionStatus}
+          onToggleMic={() => void toggleMic()}
+          onCopyInvite={handleCopyInvite}
+          onLeave={onLeave}
+        />
+      ) : (
+        <BottomDock
+          t={t}
+          micOn={micOn}
+          pttActive={pttActive}
+          micLevel={hud.micLevel}
+          camOn={camOn}
+          screenOn={screenOn}
+          handRaised={handRaised}
+          demoEnabled={demoEnabled}
+          buildMode={buildMode}
+          panelTab={panelTab}
+          unreadChat={unreadChat}
+          peerCount={hud.peerItems.length}
+          canSit={hud.canSit && !buildMode}
+          isSitting={hud.isSitting}
+          onToggleMic={() => void toggleMic()}
+          onToggleCam={() => void toggleCam()}
+          onToggleScreen={() => void toggleScreen()}
+          onReaction={triggerReaction}
+          onToggleHand={toggleHand}
+          onToggleDemo={toggleDemo}
+          onToggleBuildMode={toggleBuildMode}
+          onTogglePanel={handleTogglePanel}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onSit={sitNearest}
+          onLeave={onLeave}
+        />
+      )}
+
+      {/* Enforce horizontal (landscape) phone holding after entering on mobile */}
+      {isTouch && isPortrait && <LandscapeGuard locale={locale} onLeave={onLeave} />}
+
+      {/* Audio & Map Settings Modal (disabled in minimal play-only mode) */}
+      {!isPlayOnly && (
+        <SettingsModal
+          locale={locale}
+          t={t}
+          open={settingsOpen}
+          settings={settings}
+          currentMapId={mapId}
+          hasTurn={hasTurn}
+          onChange={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
+          onSelectMic={(id) => void selectMicDevice(id)}
+          onSwitchMap={handleSwitchMap}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
     </div>
   );
 };

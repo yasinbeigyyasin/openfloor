@@ -4,13 +4,52 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { RoomManager } from './rooms.js';
+import { RoomManager, sanitizeCustomMap, sanitizeRoomId } from './rooms.js';
+import type { CustomMapPatch } from '../shared/protocol.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3001);
 const HOST = process.env.HOST || '0.0.0.0';
+const PLAY_ONLY = process.env.PLAY_ONLY === 'true' || process.env.PLAY_ONLY === '1';
+const DEFAULT_ROOM_ID = sanitizeRoomId(process.env.DEFAULT_ROOM || 'school');
+const DEFAULT_MAP_FILE = 'school-stairs-f2-fixed.openfloor.json';
+
+function loadBundledCustomMap(): { patch: CustomMapPatch; title: string; source: string } | null {
+  const candidates: string[] = [];
+  if (process.env.CUSTOM_MAP_PATH && process.env.CUSTOM_MAP_PATH.trim()) {
+    candidates.push(path.resolve(process.cwd(), process.env.CUSTOM_MAP_PATH.trim()));
+  }
+  candidates.push(
+    path.resolve(process.cwd(), 'public', DEFAULT_MAP_FILE),
+    path.resolve(__dirname, '../../public', DEFAULT_MAP_FILE),
+    path.resolve(__dirname, '../../dist', DEFAULT_MAP_FILE),
+    path.resolve(process.cwd(), 'dist', DEFAULT_MAP_FILE),
+  );
+
+  for (const filePath of candidates) {
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as {
+        title?: string;
+        patch?: unknown;
+      };
+      const candidatePatch = raw && typeof raw === 'object' && 'patch' in raw ? raw.patch : raw;
+      const clean = sanitizeCustomMap(candidatePatch);
+      if (!clean) continue;
+      const title =
+        (typeof raw?.title === 'string' && raw.title.trim()) ||
+        clean.nameFa ||
+        clean.nameEn ||
+        'مدرسه سفارشی من';
+      return { patch: clean, title, source: filePath };
+    } catch {
+      // Try next candidate
+    }
+  }
+  return null;
+}
 
 const DEFAULT_STUN = [
   'stun:stun.l.google.com:19302',
@@ -55,13 +94,42 @@ const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '16kb' }));
 
-const roomManager = new RoomManager();
+const bundledMap = loadBundledCustomMap();
+const roomManager = new RoomManager({
+  playOnly: PLAY_ONLY,
+  lockedMap: PLAY_ONLY ? bundledMap?.patch ?? null : null,
+});
 
 app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
+    playOnly: PLAY_ONLY,
     uptimeSec: Math.round(process.uptime()),
     ...roomManager.getStats(),
+  });
+});
+
+app.get('/api/app-config', (_req, res) => {
+  res.json({
+    playOnly: PLAY_ONLY,
+    defaultRoomId: DEFAULT_ROOM_ID,
+    mapTitle: bundledMap?.title ?? 'مدرسه سفارشی من',
+    mapUrl: bundledMap ? '/api/default-map' : `/${DEFAULT_MAP_FILE}`,
+    hasLockedMap: Boolean(bundledMap),
+  });
+});
+
+app.get('/api/default-map', (_req, res) => {
+  if (!bundledMap) {
+    res.status(404).json({ error: 'No bundled custom map configured' });
+    return;
+  }
+  res.setHeader('Cache-Control', 'no-cache');
+  res.json({
+    format: 'openfloor-map',
+    version: 2,
+    title: bundledMap.title,
+    patch: bundledMap.patch,
   });
 });
 
