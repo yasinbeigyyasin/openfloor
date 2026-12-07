@@ -5042,4 +5042,65 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     const clampedMsg = watcher.sent.find((m) => m.type === 'peer_moved') as { elevM?: number };
     expect(clampedMsg.elevM).toBe(20);
   });
+
+  it('56. Saipa Pride 131 SE 3D model is lightweight, grounded at y=0, and exposes full animated CarRig3D handles', async () => {
+    const THREE = await import('three');
+    const { buildPride131Model } = await import('../pride131Model');
+
+    const rig = buildPride131Model({
+      lengthM: 3.95,
+      widthM: 1.61,
+      color: '#F4F6F9',
+      mood: 'day',
+    });
+    rig.group.updateMatrixWorld(true);
+
+    // Full animated rig contract
+    expect(rig.frontSteerPivots).toHaveLength(2);
+    expect(rig.wheelSpinGroups).toHaveLength(4);
+    expect(rig.steeringWheelPivot).toBeDefined();
+    expect(rig.steeringWheelPivot.parent).not.toBe(rig.bodyGroup); // nested inside column tilt holder
+    expect(rig.brakeLightMat).not.toBe(rig.reverseLightMat);
+    expect(rig.wheelRadius).toBeCloseTo(0.278, 3);
+    expect(rig.rearAxleX).toBeLessThan(-1.0);
+    expect(rig.halfTrackZ).toBeGreaterThan(0.6);
+
+    // Lightweight triangle & draw-call budget + finite vertex positions/normals
+    let tris = 0;
+    let meshes = 0;
+    let bodyMeshes = 0;
+    rig.group.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      meshes++;
+      if (obj.parent === rig.bodyGroup) bodyMeshes++;
+      const g = obj.geometry;
+      const pos = g.attributes.position;
+      for (let i = 0; i < pos.array.length; i++) {
+        expect(Number.isFinite(pos.array[i])).toBe(true);
+      }
+      tris += (g.index ? g.index.count : pos.count) / 3;
+    });
+    expect(tris).toBeGreaterThan(2500);
+    expect(tris).toBeLessThan(7500);
+    expect(bodyMeshes).toBeLessThan(40); // static body meshes batched by material
+    expect(meshes).toBeLessThan(95);
+
+    // Grounded flush at y=0 (no wheel-well backing poking underground) & realistic Pride 131 dimensions
+    const box = new THREE.Box3().setFromObject(rig.group);
+    expect(box.min.y).toBeGreaterThanOrEqual(-0.002);
+    expect(box.min.y).toBeLessThanOrEqual(0.002);
+    const size = box.getSize(new THREE.Vector3());
+    expect(size.x).toBeGreaterThan(3.85);
+    expect(size.x).toBeLessThan(4.15);
+    expect(size.y).toBeGreaterThan(1.42);
+    expect(size.y).toBeLessThan(1.65);
+    expect(size.z).toBeGreaterThan(1.6);
+    expect(size.z).toBeLessThan(1.98);
+
+    // Night mood boosts idle tail lamp glow; ghost mode enables translucent materials
+    const nightRig = buildPride131Model({ lengthM: 3.95, widthM: 1.61, mood: 'night' });
+    expect(nightRig.brakeLightMat.emissiveIntensity).toBeGreaterThan(rig.brakeLightMat.emissiveIntensity);
+    const ghostRig = buildPride131Model({ lengthM: 3.95, widthM: 1.61, ghost: true });
+    expect(ghostRig.brakeLightMat.transparent).toBe(true);
+  });
 });
