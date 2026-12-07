@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -119,18 +120,37 @@ app.get('/api/app-config', (_req, res) => {
   });
 });
 
-app.get('/api/default-map', (_req, res) => {
-  if (!bundledMap) {
-    res.status(404).json({ error: 'No bundled custom map configured' });
-    return;
-  }
-  res.setHeader('Cache-Control', 'no-cache');
-  res.json({
+// Pre-serialize & pre-gzip the bundled default map once at startup for instant ~14KB mobile downloads
+let cachedDefaultMapRaw: Buffer | null = null;
+let cachedDefaultMapGz: Buffer | null = null;
+if (bundledMap) {
+  const payload = JSON.stringify({
     format: 'openfloor-map',
     version: 2,
     title: bundledMap.title,
     patch: bundledMap.patch,
   });
+  cachedDefaultMapRaw = Buffer.from(payload, 'utf8');
+  cachedDefaultMapGz = zlib.gzipSync(cachedDefaultMapRaw, { level: 6 });
+}
+
+app.get('/api/default-map', (req, res) => {
+  if (!cachedDefaultMapRaw || !cachedDefaultMapGz) {
+    res.status(404).json({ error: 'No bundled custom map configured' });
+    return;
+  }
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Vary', 'Accept-Encoding');
+  const ae = req.headers['accept-encoding'] || '';
+  if (typeof ae === 'string' && ae.includes('gzip')) {
+    res.setHeader('Content-Encoding', 'gzip');
+    res.setHeader('Content-Length', String(cachedDefaultMapGz.length));
+    res.send(cachedDefaultMapGz);
+    return;
+  }
+  res.setHeader('Content-Length', String(cachedDefaultMapRaw.length));
+  res.send(cachedDefaultMapRaw);
 });
 
 app.get('/api/ice-config', (_req, res) => {
@@ -153,9 +173,77 @@ const candidateDistDirs = [
 const distDir = candidateDistDirs.find((dir) => fs.existsSync(path.join(dir, 'index.html')));
 
 if (distDir) {
+  // Lightweight cached gzip responder for text/JS/CSS/JSON/SVG static assets (~70-75% smaller over network!)
+  const gzipAssetCache = new Map<string, { gz: Buffer; mime: string; mtimeMs: number }>();
+  const COMPRESSIBLE_MIME: Record<string, string> = {
+    '.js': 'application/javascript; charset=utf-8',
+    '.mjs': 'application/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.svg': 'image/svg+xml',
+    '.html': 'text/html; charset=utf-8',
+  };
+  const resolvedDist = path.resolve(distDir);
+
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' || req.path.startsWith('/api') || req.path.startsWith('/ws')) {
+      return next();
+    }
+    const ae = req.headers['accept-encoding'];
+    if (typeof ae !== 'string' || !ae.includes('gzip')) return next();
+    const ext = path.extname(req.path).toLowerCase();
+    const mime = COMPRESSIBLE_MIME[ext];
+    if (!mime) return next();
+
+    const rel = req.path.replace(/^\/+/, '');
+    const filePath = path.resolve(resolvedDist, rel);
+    if (!filePath.startsWith(resolvedDist + path.sep)) return next();
+
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(filePath);
+      if (!stat.isFile() || stat.size < 1024) return next();
+    } catch {
+      return next();
+    }
+
+    let entry = gzipAssetCache.get(filePath);
+    if (!entry || entry.mtimeMs !== stat.mtimeMs) {
+      const raw = fs.readFileSync(filePath);
+      const gz = zlib.gzipSync(raw, { level: 6 });
+      if (gzipAssetCache.size > 120) gzipAssetCache.clear();
+      entry = { gz, mime, mtimeMs: stat.mtimeMs };
+      gzipAssetCache.set(filePath, entry);
+    }
+
+    const isHashedAsset = req.path.startsWith('/assets/');
+    res.setHeader(
+      'Cache-Control',
+      isHashedAsset
+        ? 'public, max-age=31536000, immutable'
+        : ext === '.html'
+          ? 'no-store, no-cache, must-revalidate'
+          : 'public, max-age=3600',
+    );
+    res.setHeader('Content-Type', entry.mime);
+    res.setHeader('Content-Encoding', 'gzip');
+    res.setHeader('Vary', 'Accept-Encoding');
+    res.setHeader('Content-Length', String(entry.gz.length));
+    res.send(entry.gz);
+  });
+
+  app.use(
+    '/assets',
+    express.static(path.join(distDir, 'assets'), {
+      maxAge: '1y',
+      immutable: true,
+      index: false,
+    }),
+  );
+
   app.use(
     express.static(distDir, {
-      maxAge: '1d',
+      maxAge: '1h',
       index: false,
     }),
   );

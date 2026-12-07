@@ -5103,4 +5103,181 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     const ghostRig = buildPride131Model({ lengthM: 3.95, widthM: 1.61, ghost: true });
     expect(ghostRig.brakeLightMat.transparent).toBe(true);
   });
+
+  it('57. Indoor lighting dims hallways & classrooms on L0 and L1 while keeping school courtyard sunny', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const { detectEnclosedRooms } = await import('../roomCulling');
+    const {
+      buildIndoorLightingIndex,
+      computeLightingRigTargets,
+      sampleIndoorLighting,
+    } = await import('../indoorLighting');
+
+    const raw = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'public/online-map.openfloor.json'), 'utf8'),
+    );
+    const map = applyCustomMapPatch(raw.patch);
+    const roomIndex = detectEnclosedRooms(map);
+    const idx = buildIndoorLightingIndex(map, roomIndex);
+
+    // Procedural fluorescent ceiling fixtures & glass window floor pools generated automatically
+    expect(idx.ceilingLights.length).toBeGreaterThanOrEqual(12);
+    expect(idx.roofRects.length).toBe(14);
+    expect(idx.glassWindows.length).toBeGreaterThan(0);
+
+    // 1. Outdoor east courtyard & west soccer grass stay bright (indoor === 0)
+    const yard = sampleIndoorLighting(idx, 9400, 8800, 0);
+    expect(yard.roomKind).toBe('outdoor');
+    expect(yard.indoor).toBe(0);
+    expect(yard.isCovered).toBe(false);
+
+    const grass = sampleIndoorLighting(idx, 6600, 8900, 0);
+    expect(grass.roomKind).toBe('outdoor');
+    expect(grass.indoor).toBe(0);
+
+    // 2. Ground-floor central hallway (covered by roof_f1_hall_main + upper deck) is dim
+    const hallL0 = sampleIndoorLighting(idx, 8160, 8800, 0);
+    expect(hallL0.roomKind).toBe('hallway');
+    expect(hallL0.isCovered).toBe(true);
+    expect(hallL0.indoor).toBeGreaterThanOrEqual(0.65);
+
+    // 3. Enclosed L0 classroom is dimmer with door closed than with door opened
+    const l0Room = roomIndex.rooms.find((r) => r.level === 0 && r.doorIds.length > 0)!;
+    expect(l0Room).toBeDefined();
+    const rx = (l0Room.minX + l0Room.maxX) * 0.5;
+    const ry = (l0Room.minY + l0Room.maxY) * 0.5;
+    const closedSample = sampleIndoorLighting(idx, rx, ry, 0, () => false);
+    const openSample = sampleIndoorLighting(idx, rx, ry, 0, () => true);
+    expect(closedSample.roomKind).toBe('classroom');
+    expect(closedSample.inClosedRoom).toBe(true);
+    expect(closedSample.indoor).toBeGreaterThan(openSample.indoor);
+    expect(closedSample.indoor).toBeGreaterThanOrEqual(0.75);
+
+    // 4. Upper-story (L1) classroom & hallway also dim cleanly even without L1 roof_slabs
+    const l1Room = roomIndex.rooms.find((r) => r.level === 1)!;
+    const l1RoomSample = sampleIndoorLighting(
+      idx,
+      (l1Room.minX + l1Room.maxX) * 0.5,
+      (l1Room.minY + l1Room.maxY) * 0.5,
+      1,
+      () => false,
+    );
+    expect(l1RoomSample.roomKind).toBe('classroom');
+    expect(l1RoomSample.indoor).toBeGreaterThanOrEqual(0.65);
+
+    const hallL1 = sampleIndoorLighting(idx, 8160, 8800, 1);
+    expect(hallL1.roomKind).toBe('hallway');
+    expect(hallL1.indoor).toBeGreaterThanOrEqual(0.55);
+
+    // 5. Rig targets clearly lower ambient/IBL/exposure indoors, drop IBL/fill to 0 in eco, and keep buildMode bright
+    const baseOpts = {
+      mood: 'day' as const,
+      nearWindow: 0,
+      inClosedRoom: true,
+      isCovered: true,
+      isOpenWorld: true,
+      isGarden: false,
+      isClassroom: false,
+      shadowsEnabled: true,
+      quality: 'balanced' as const,
+      mode: 'dim' as const,
+      buildMode: false,
+    };
+    const outRig = computeLightingRigTargets({ ...baseOpts, indoor: 0, inClosedRoom: false, isCovered: false });
+    const inRig = computeLightingRigTargets({ ...baseOpts, indoor: 0.92 });
+    const moodyRig = computeLightingRigTargets({ ...baseOpts, indoor: 0.92, mode: 'moody' });
+    const buildRig = computeLightingRigTargets({ ...baseOpts, indoor: 0.92, buildMode: true });
+    const ecoNoShadow = computeLightingRigTargets({
+      ...baseOpts,
+      indoor: 0.92,
+      shadowsEnabled: false,
+      quality: 'eco',
+    });
+
+    expect(inRig.hemiIntensity).toBeLessThan(outRig.hemiIntensity * 0.55);
+    expect(inRig.envIntensity).toBeLessThan(outRig.envIntensity * 0.4);
+    expect(inRig.exposure).toBeLessThan(outRig.exposure - 0.14);
+    expect(inRig.cameraFar).toBeLessThan(outRig.cameraFar * 0.3); // tight frustum clipping in closed room
+    expect(inRig.playerFillIntensity).toBeGreaterThan(0.5);
+    expect(outRig.playerFillIntensity).toBe(0);
+    expect(moodyRig.exposure).toBeLessThan(inRig.exposure);
+    expect(buildRig.hemiIntensity).toBeCloseTo(outRig.hemiIntensity, 4);
+    expect(ecoNoShadow.envIntensity).toBe(0);
+    expect(ecoNoShadow.fillIntensity).toBe(0);
+    expect(ecoNoShadow.sunIntensity).toBeLessThan(outRig.sunIntensity * 0.38);
+  });
+
+  it('58. Device quality auto-detection & hysteresis adaptive DPR controller protect FPS across devices', async () => {
+    const {
+      createAdaptiveDprState,
+      detectRecommendedDeviceQuality,
+      stepAdaptiveDpr,
+    } = await import('../indoorLighting');
+
+    // Low-end mobile & software GPUs pick eco + no MSAA
+    const weakPhone = detectRecommendedDeviceQuality({
+      hardwareConcurrency: 4,
+      deviceMemory: 3,
+      devicePixelRatio: 3,
+      isCoarsePointer: true,
+    });
+    expect(weakPhone.quality).toBe('eco');
+    expect(weakPhone.preferAntialias).toBe(false);
+    expect(weakPhone.recommendedFpsCap).toBe(60);
+
+    const swiftShader = detectRecommendedDeviceQuality({
+      hardwareConcurrency: 8,
+      deviceMemory: 16,
+      devicePixelRatio: 1,
+      isCoarsePointer: false,
+      rendererName: 'Google SwiftShader',
+    });
+    expect(swiftShader.quality).toBe('eco');
+    expect(swiftShader.preferAntialias).toBe(false);
+
+    // Midrange high-DPI phone disables MSAA for tile-memory speed
+    const midPhone = detectRecommendedDeviceQuality({
+      hardwareConcurrency: 8,
+      deviceMemory: 6,
+      devicePixelRatio: 3,
+      isCoarsePointer: true,
+    });
+    expect(midPhone.quality).toBe('balanced');
+    expect(midPhone.preferAntialias).toBe(false);
+
+    // Strong desktop selects high + MSAA + uncapped FPS
+    const desktop = detectRecommendedDeviceQuality({
+      hardwareConcurrency: 12,
+      deviceMemory: 16,
+      devicePixelRatio: 1.5,
+      isCoarsePointer: false,
+    });
+    expect(desktop.quality).toBe('high');
+    expect(desktop.preferAntialias).toBe(true);
+    expect(desktop.recommendedFpsCap).toBe(0);
+
+    // Adaptive DPR steps down smoothly during sustained 28 FPS (~11s) and recovers during sustained 60 FPS
+    const st = createAdaptiveDprState(1.25);
+    let dropped = false;
+    for (let i = 0; i < 320; i++) {
+      const next = stepAdaptiveDpr(st, 1 / 28, 1.25, 0.62, true);
+      if (next !== null) dropped = true;
+    }
+    expect(dropped).toBe(true);
+    expect(st.currentDpr).toBeLessThan(1.1);
+    expect(st.currentDpr).toBeGreaterThanOrEqual(0.62);
+
+    const lowDpr = st.currentDpr;
+    for (let i = 0; i < 600; i++) {
+      stepAdaptiveDpr(st, 1 / 60, 1.25, 0.62, true);
+    }
+    expect(st.currentDpr).toBeGreaterThan(lowDpr);
+    expect(st.currentDpr).toBeLessThanOrEqual(1.25);
+
+    // Disabling adaptive DPR restores baseDpr cleanly
+    st.currentDpr = 0.75;
+    const restored = stepAdaptiveDpr(st, 1 / 30, 1.25, 0.62, false);
+    expect(restored).toBe(1.25);
+  });
 });

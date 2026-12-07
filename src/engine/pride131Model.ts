@@ -993,26 +993,25 @@ export function buildPride131Model(opts: Pride131BuildOptions): Pride131BuildRes
   const seatSideMat = makeMat({ color: '#8F8776', roughness: 0.9, metalness: 0.02 });
   const headlinerMat = makeMat({ color: '#D8D3C6', roughness: 0.92, metalness: 0.0 });
 
-  // Authentic light factory green-tinted automotive glass (clear enough to see beige seats & dash!)
-  const glassMat = new THREE.MeshPhysicalMaterial({
+  // Authentic light factory green-tinted automotive glass (lightweight MeshStandardMaterial)
+  const glassMat = new THREE.MeshStandardMaterial({
     color: '#5F847A',
     transparent: true,
     opacity: ghost ? 0.24 : 0.38,
-    roughness: 0.07,
-    metalness: 0.08,
-    reflectivity: 0.88,
+    roughness: 0.08,
+    metalness: 0.14,
     depthWrite: false,
     side: THREE.DoubleSide,
   });
 
   const rearDefrostTex = !ghost ? getRearGlassDefrostTex() : null;
   const rearGlassMat = rearDefrostTex
-    ? new THREE.MeshPhysicalMaterial({
+    ? new THREE.MeshStandardMaterial({
         map: rearDefrostTex,
         transparent: true,
         opacity: 0.62,
-        roughness: 0.08,
-        metalness: 0.08,
+        roughness: 0.09,
+        metalness: 0.12,
         depthWrite: false,
         side: THREE.DoubleSide,
       })

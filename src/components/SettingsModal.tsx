@@ -3,22 +3,33 @@ import { Building2, Globe, GraduationCap, Hammer, Keyboard, Radio, Trees, X } fr
 import type { MapId } from '../../shared/protocol';
 import { MAP_LIST } from '../maps';
 import { PX_PER_METER } from '../engine/geometry';
+import {
+  detectRecommendedDeviceQuality,
+  type IndoorLightingMode,
+} from '../engine/indoorLighting';
 import { toFaDigits, type Locale, type Translations } from '../i18n/translations';
 
 export type GraphicsQuality = 'eco' | 'balanced' | 'high';
 
 export type ResolutionScale = 0.7 | 0.85 | 1 | 1.25 | 1.5;
 
+export type FpsCapOption = 0 | 30 | 60;
+
 export interface GraphicsOptions {
   graphicsQuality: GraphicsQuality;
   shadowsEnabled: boolean;
   resolutionScale: ResolutionScale;
   showFps: boolean;
+  adaptiveDpr: boolean;
+  fpsCap: FpsCapOption;
+  indoorLightingMode: IndoorLightingMode;
 }
 
 const GRAPHICS_STORAGE_KEY = 'openfloor:graphics_v1';
 
-export function getPresetGraphics(quality: GraphicsQuality): Omit<GraphicsOptions, 'showFps'> {
+export function getPresetGraphics(
+  quality: GraphicsQuality,
+): Pick<GraphicsOptions, 'graphicsQuality' | 'shadowsEnabled' | 'resolutionScale'> {
   if (quality === 'eco') {
     return { graphicsQuality: 'eco', shadowsEnabled: false, resolutionScale: 0.85 };
   }
@@ -29,9 +40,14 @@ export function getPresetGraphics(quality: GraphicsQuality): Omit<GraphicsOption
 }
 
 export function loadSavedGraphics(): GraphicsOptions {
+  const auto = detectRecommendedDeviceQuality();
+  const autoPreset = getPresetGraphics(auto.quality);
   const fallback: GraphicsOptions = {
-    ...getPresetGraphics('balanced'),
+    ...autoPreset,
     showFps: false,
+    adaptiveDpr: true,
+    fpsCap: auto.recommendedFpsCap,
+    indoorLightingMode: 'dim',
   };
   if (typeof window === 'undefined') return fallback;
   try {
@@ -41,17 +57,27 @@ export function loadSavedGraphics(): GraphicsOptions {
     const q: GraphicsQuality =
       p.graphicsQuality === 'eco' || p.graphicsQuality === 'high' || p.graphicsQuality === 'balanced'
         ? p.graphicsQuality
-        : 'balanced';
+        : auto.quality;
     const preset = getPresetGraphics(q);
     const validRes = [0.7, 0.85, 1, 1.25, 1.5] as const;
     const res = validRes.includes(p.resolutionScale as ResolutionScale)
       ? (p.resolutionScale as ResolutionScale)
       : preset.resolutionScale;
+    const fpsCap: FpsCapOption = p.fpsCap === 30 || p.fpsCap === 60 || p.fpsCap === 0 ? p.fpsCap : auto.recommendedFpsCap;
+    const indoorLightingMode: IndoorLightingMode =
+      p.indoorLightingMode === 'dim' ||
+      p.indoorLightingMode === 'moody' ||
+      p.indoorLightingMode === 'bright'
+        ? p.indoorLightingMode
+        : 'dim';
     return {
       graphicsQuality: q,
       shadowsEnabled: typeof p.shadowsEnabled === 'boolean' ? p.shadowsEnabled : preset.shadowsEnabled,
       resolutionScale: res,
       showFps: Boolean(p.showFps),
+      adaptiveDpr: typeof p.adaptiveDpr === 'boolean' ? p.adaptiveDpr : true,
+      fpsCap,
+      indoorLightingMode,
     };
   } catch {
     return fallback;
@@ -315,6 +341,69 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   ))}
                 </div>
               </div>
+              <div className="pt-1 flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-[#57514a]">
+                  {locale === 'fa' ? 'نور راهرو و کلاس‌ها' : 'Indoor lighting'}
+                </span>
+                <div className="flex items-center gap-1">
+                  {(
+                    [
+                      { id: 'moody', fa: 'تاریک‌تر', en: 'Moody' },
+                      { id: 'dim', fa: 'کم‌نور طبیعی', en: 'Dim' },
+                      { id: 'bright', fa: 'روشن', en: 'Bright' },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => onChange({ indoorLightingMode: m.id })}
+                      className={`rounded-lg px-2 py-1 text-[10px] font-bold border transition cursor-pointer ${
+                        settings.indoorLightingMode === m.id
+                          ? 'bg-[#1c1917] text-white border-[#1c1917]'
+                          : 'bg-white/75 text-[#3a342e] border-[#1c1917]/10 hover:bg-white'
+                      }`}
+                    >
+                      {locale === 'fa' ? m.fa : m.en}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="pt-0.5 flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-[#57514a]">
+                  {locale === 'fa' ? 'سقف FPS (باتری/دما)' : 'FPS cap'}
+                </span>
+                <div dir="ltr" className="flex items-center gap-1">
+                  {(
+                    [
+                      { v: 0, label: locale === 'fa' ? 'آزاد' : 'Max' },
+                      { v: 60, label: '60' },
+                      { v: 30, label: '30' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.v}
+                      type="button"
+                      onClick={() => onChange({ fpsCap: opt.v })}
+                      className={`rounded-lg px-2 py-1 text-[10px] font-bold border transition cursor-pointer ${
+                        settings.fpsCap === opt.v
+                          ? 'bg-[#1c1917] text-white border-[#1c1917]'
+                          : 'bg-white/75 text-[#3a342e] border-[#1c1917]/10 hover:bg-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <ToggleRow
+                label={
+                  locale === 'fa'
+                    ? 'تنظیم خودکار وضوح برای حفظ FPS'
+                    : 'Auto adaptive resolution (FPS guard)'
+                }
+                checked={settings.adaptiveDpr}
+                onChange={(v) => onChange({ adaptiveDpr: v })}
+              />
               <ToggleRow
                 label={locale === 'fa' ? 'سایه‌های زنده خورشید' : 'Live sun shadows'}
                 checked={settings.shadowsEnabled}

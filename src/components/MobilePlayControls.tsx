@@ -298,8 +298,85 @@ const GraphicsPopoverCard: React.FC<{
         </div>
       </div>
 
-      {/* Shadows + FPS toggles */}
+      {/* Indoor lighting mode + FPS cap */}
+      <div className="mt-2.5 flex flex-col gap-2 border-t border-white/10 pt-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[10.5px] text-white/75">
+            {fa ? 'نور راهرو/کلاس' : 'Indoor light'}
+          </span>
+          <div className="flex items-center gap-1">
+            {(
+              [
+                { id: 'moody', fa: 'تاریک‌تر', en: 'Moody' },
+                { id: 'dim', fa: 'کم‌نور', en: 'Dim' },
+                { id: 'bright', fa: 'روشن', en: 'Bright' },
+              ] as const
+            ).map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => onChange({ indoorLightingMode: m.id })}
+                className={`rounded-lg border px-1.5 py-0.5 text-[9.5px] font-bold transition active:scale-95 cursor-pointer ${
+                  graphics.indoorLightingMode === m.id
+                    ? 'border-white bg-white text-[#181512]'
+                    : 'border-white/12 bg-white/8 text-white/80 hover:bg-white/15'
+                }`}
+              >
+                {fa ? m.fa : m.en}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[10.5px] text-white/75">{fa ? 'سقف FPS' : 'FPS cap'}</span>
+          <div dir="ltr" className="flex items-center gap-1">
+            {(
+              [
+                { v: 0, label: fa ? 'آزاد' : 'Max' },
+                { v: 60, label: '60' },
+                { v: 30, label: '30' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.v}
+                type="button"
+                onClick={() => onChange({ fpsCap: opt.v })}
+                className={`rounded-lg border px-2 py-0.5 text-[9.5px] font-bold transition active:scale-95 cursor-pointer ${
+                  graphics.fpsCap === opt.v
+                    ? 'border-white bg-white text-[#181512]'
+                    : 'border-white/12 bg-white/8 text-white/80 hover:bg-white/15'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Shadows + Adaptive DPR + FPS toggles */}
       <div className="mt-2.5 flex flex-col gap-1.5 border-t border-white/10 pt-2.5">
+        <button
+          type="button"
+          onClick={() => onChange({ adaptiveDpr: !graphics.adaptiveDpr })}
+          className="flex items-center justify-between rounded-xl px-1.5 py-1 hover:bg-white/8 transition cursor-pointer"
+        >
+          <span className="text-[11px] font-medium text-white/90">
+            {fa ? 'وضوح خودکار (حفظ FPS)' : 'Auto adaptive DPR'}
+          </span>
+          <span
+            className={`relative h-5 w-9 rounded-full transition-colors ${
+              graphics.adaptiveDpr ? 'bg-[#d97757]' : 'bg-white/20'
+            }`}
+          >
+            <span
+              className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                graphics.adaptiveDpr ? 'translate-x-4' : 'translate-x-0'
+              }`}
+            />
+          </span>
+        </button>
+
         <button
           type="button"
           onClick={() => onChange({ shadowsEnabled: !graphics.shadowsEnabled })}

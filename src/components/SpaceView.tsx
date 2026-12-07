@@ -235,6 +235,9 @@ const DEFAULT_SETTINGS: SpaceSettings = {
   shadowsEnabled: true,
   resolutionScale: 1,
   showFps: false,
+  adaptiveDpr: true,
+  fpsCap: 0,
+  indoorLightingMode: 'dim',
 };
 
 export const SpaceView: React.FC<SpaceViewProps> = ({
@@ -366,13 +369,19 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         patch.graphicsQuality !== undefined ||
         patch.shadowsEnabled !== undefined ||
         patch.resolutionScale !== undefined ||
-        patch.showFps !== undefined
+        patch.showFps !== undefined ||
+        patch.adaptiveDpr !== undefined ||
+        patch.fpsCap !== undefined ||
+        patch.indoorLightingMode !== undefined
       ) {
         saveGraphicsOptions({
           graphicsQuality: next.graphicsQuality,
           shadowsEnabled: next.shadowsEnabled,
           resolutionScale: next.resolutionScale,
           showFps: next.showFps,
+          adaptiveDpr: next.adaptiveDpr,
+          fpsCap: next.fpsCap,
+          indoorLightingMode: next.indoorLightingMode,
         });
       }
       return next;
@@ -2842,7 +2851,29 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     let fpsWindowStart = lastFrame;
     const demoLinkCache = new Map<string, ReturnType<typeof computeAcousticLink>>();
 
+    let lastRenderedAt = lastFrame;
     const frame = (now: number) => {
+      // Pause heavy 3D rendering when the browser tab is hidden to prevent GPU heat & battery drain
+      if (typeof document !== 'undefined' && document.hidden) {
+        lastFrame = now;
+        lastRenderedAt = now;
+        fpsFrames = 0;
+        fpsWindowStart = now;
+        rafId = window.requestAnimationFrame(frame);
+        return;
+      }
+
+      // Optional 30 / 60 FPS cap (helps prevent mobile thermal throttling over long sessions)
+      const cap = settingsRef.current.fpsCap;
+      if (cap > 0) {
+        const minIntervalMs = 1000 / cap - 1.2;
+        if (now - lastRenderedAt < minIntervalMs) {
+          rafId = window.requestAnimationFrame(frame);
+          return;
+        }
+      }
+      lastRenderedAt = now;
+
       const dt = Math.min(0.05, Math.max(0.001, (now - lastFrame) / 1000));
       lastFrame = now;
       const timeSec = now / 1000;
@@ -3538,6 +3569,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
               world3dRef.current.setGraphicsQuality(curSettings.graphicsQuality, {
                 shadowsEnabled: curSettings.shadowsEnabled,
                 resolutionScale: curSettings.resolutionScale,
+                adaptiveDpr: curSettings.adaptiveDpr,
+                indoorLightingMode: curSettings.indoorLightingMode,
               });
               world3dRef.current.resize(vw, vh);
               world3dRef.current.render({
@@ -8458,6 +8491,9 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             shadowsEnabled: settings.shadowsEnabled,
             resolutionScale: settings.resolutionScale,
             showFps: settings.showFps,
+            adaptiveDpr: settings.adaptiveDpr,
+            fpsCap: settings.fpsCap,
+            indoorLightingMode: settings.indoorLightingMode,
           }}
           fps={liveFps}
           onChangeGraphics={(patch) => updateSettings(patch)}

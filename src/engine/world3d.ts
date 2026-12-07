@@ -7,6 +7,17 @@ import type { CarDriveState } from './carPhysics';
 import { isDrivableCarKind } from './carPhysics';
 import { buildPride131Model } from './pride131Model';
 import {
+  buildIndoorLightingIndex,
+  computeLightingRigTargets,
+  createAdaptiveDprState,
+  detectRecommendedDeviceQuality,
+  sampleIndoorLighting,
+  stepAdaptiveDpr,
+  type AdaptiveDprState,
+  type IndoorLightingIndex,
+  type IndoorLightingMode,
+} from './indoorLighting';
+import {
   detectEnclosedRooms,
   findEnclosedRoomAt,
   findRoomForFurniture,
@@ -338,6 +349,41 @@ export class World3DEngine {
   private readonly sunLight: THREE.DirectionalLight;
   private readonly fillLight: THREE.DirectionalLight;
   private readonly lampLights: THREE.PointLight[] = [];
+  /** Pooled shadow-free indoor ceiling lights moved smoothly to the 2 nearest hallway/classroom troffers */
+  private readonly indoorLightPool: THREE.PointLight[] = [];
+  /** Subtle short-range fill attached near player only while indoors so dim classrooms remain readable */
+  private readonly playerFillLight: THREE.PointLight;
+  /** Batched InstancedMesh indoor FX: ceiling troffers, glow halos, window light pools, wall-floor AO & contact shadows */
+  private readonly indoorFxGroup = new THREE.Group();
+  private windowPoolMat: THREE.MeshBasicMaterial | null = null;
+  private trofferGlowMat: THREE.MeshBasicMaterial | null = null;
+  private trofferLedMat: THREE.MeshStandardMaterial | null = null;
+  private indoorIndex: IndoorLightingIndex | null = null;
+  private indoorLightingMode: IndoorLightingMode = 'dim';
+  private adaptiveDprEnabled = true;
+  private adaptiveDprState: AdaptiveDprState = createAdaptiveDprState(1);
+  private smoothedIndoor = 0;
+  private smoothedNearWin = 0;
+  private readonly tmpColSky = new THREE.Color();
+  private readonly tmpColGnd = new THREE.Color();
+  private readonly tmpColFog = new THREE.Color();
+  private readonly tmpColFill = new THREE.Color();
+  private readonly tmpCullBox = new THREE.Box3();
+  private readonly tmpCullSize = new THREE.Vector3();
+  private readonly staticChunks: Array<{
+    group: THREE.Group;
+    cx: number;
+    cz: number;
+    level: StoryLevel;
+  }> = [];
+  private lastSkyUpdateSec = -10;
+  private lastLightCullSec = -10;
+  private lastChunkCullSec = -10;
+  private shadersCompiledOnce = false;
+  private ecoLambertActive = false;
+  private readonly originalPbrMats = new WeakMap<THREE.Mesh, THREE.Material | THREE.Material[]>();
+  private readonly ecoLambertCache = new Map<string, THREE.MeshLambertMaterial>();
+  private readonly closedRoomIds = new Set<string>();
 
   // Scene groups
   private readonly envRT: THREE.WebGLRenderTarget | null = null;
@@ -399,7 +445,7 @@ export class World3DEngine {
   private readonly textureCache = new Map<string, THREE.CanvasTexture>();
   private readonly pbrCache = new Map<string, PBRTextureSet>();
   private readonly labelTexCache = new Map<string, THREE.CanvasTexture>();
-  private readonly maxAniso: number;
+  private maxAniso: number;
   private readonly avatarRigs = new Map<string, AvatarRig>();
   private readonly reactionSprites = new Map<string, ReactionSpriteEntry>();
   private readonly beaconLabels = new Map<string, THREE.Group>();
@@ -521,23 +567,28 @@ export class World3DEngine {
   private rayMeshes: THREE.Object3D[] = [];
 
   constructor(canvas: HTMLCanvasElement) {
+    const devCap = detectRecommendedDeviceQuality();
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: true,
+      antialias: devCap.preferAntialias,
       powerPreference: 'high-performance',
       alpha: false,
     });
-    const initialDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const initialDpr = Math.min(window.devicePixelRatio || 1, devCap.quality === 'eco' ? 1 : 1.5);
     this.renderer.setPixelRatio(initialDpr);
     this.lastDpr = initialDpr;
+    this.adaptiveDprState = createAdaptiveDprState(initialDpr);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.needsUpdate = true;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
-    this.maxAniso = Math.min(4, this.renderer.capabilities.getMaxAnisotropy() || 1);
+    this.renderer.toneMappingExposure = 1.06;
+    this.maxAniso = Math.min(
+      devCap.quality === 'eco' ? 1 : 2,
+      this.renderer.capabilities.getMaxAnisotropy() || 1,
+    );
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#DCE9F2');
@@ -549,15 +600,15 @@ export class World3DEngine {
       const roomEnv = new RoomEnvironment();
       this.envRT = pmrem.fromScene(roomEnv, 0.045);
       this.scene.environment = this.envRT.texture;
-      (this.scene as THREE.Scene & { environmentIntensity?: number }).environmentIntensity = 0.56;
+      (this.scene as THREE.Scene & { environmentIntensity?: number }).environmentIntensity = 0.52;
       roomEnv.dispose();
       pmrem.dispose();
     } catch {
       this.envRT = null;
     }
 
-    // Photorealistic procedural Rayleigh/Mie atmospheric sky dome (sun corona, FBM clouds, moon & twinkling stars!)
-    const skyGeo = new THREE.SphereGeometry(520, 48, 28);
+    // Photorealistic procedural Rayleigh/Mie atmospheric sky dome (20x12 keeps smooth gradient with 82% fewer tris!)
+    const skyGeo = new THREE.SphereGeometry(520, 20, 12);
     this.skyShaderMat = buildRealisticSkyShaderMaterial();
     this.skyDomeMesh = new THREE.Mesh(skyGeo, this.skyShaderMat);
     this.skyDomeMesh.position.set(20, 0, 14);
@@ -650,19 +701,34 @@ export class World3DEngine {
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(1024, 1024);
     this.sunLight.shadow.camera.near = 4;
-    this.sunLight.shadow.camera.far = 115;
-    this.sunLight.shadow.camera.left = -32;
-    this.sunLight.shadow.camera.right = 32;
-    this.sunLight.shadow.camera.top = 26;
-    this.sunLight.shadow.camera.bottom = -26;
-    this.sunLight.shadow.bias = -0.0004;
-    this.sunLight.shadow.normalBias = 0.028;
-    this.sunLight.shadow.radius = 2.0;
+    this.sunLight.shadow.camera.far = 104;
+    this.sunLight.shadow.camera.left = -26;
+    this.sunLight.shadow.camera.right = 26;
+    this.sunLight.shadow.camera.top = 24;
+    this.sunLight.shadow.camera.bottom = -24;
+    this.sunLight.shadow.bias = -0.00035;
+    this.sunLight.shadow.normalBias = 0.022;
+    this.sunLight.shadow.radius = 1.8;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    this.fillLight = new THREE.DirectionalLight('#C2DAF4', 0.48);
+    this.fillLight = new THREE.DirectionalLight('#C2DAF4', 0.42);
     this.fillLight.position.set(-22, 18, 26);
+
+    // 2 pooled shadow-free PointLights moved automatically to the nearest indoor ceiling fluorescent fixtures
+    for (let i = 0; i < 2; i++) {
+      const pl = new THREE.PointLight('#F4EFE2', 0, 12.5, 1.75);
+      pl.castShadow = false;
+      pl.visible = false;
+      this.indoorLightPool.push(pl);
+      this.scene.add(pl);
+    }
+
+    // Gentle short-range personal fill active ONLY inside dim classrooms/hallways so avatars & desks stay legible
+    this.playerFillLight = new THREE.PointLight('#EFEBE0', 0, 7.2, 1.85);
+    this.playerFillLight.castShadow = false;
+    this.playerFillLight.visible = false;
+    this.scene.add(this.playerFillLight);
     this.scene.add(this.fillLight);
 
     // Infinite soft architectural ground surround
@@ -732,6 +798,7 @@ export class World3DEngine {
       this.upperFloorGroup,
       this.rooftopGroup,
       this.fpCeilingGroup,
+      this.indoorFxGroup,
       this.dimBracketGroup,
       this.zoneHighlightGroup,
       this.gridGroup,
@@ -1188,27 +1255,53 @@ export class World3DEngine {
     this.selectionGroup.position.set(0, 0, 0);
   }
 
-  /** Adjusts runtime GPU quality preset (pixel ratio + shadow toggle + shadow map resolution) without rebuilding meshes. */
+  /** Returns the current live GPU pixel ratio (including any dynamic adaptive DPR adjustment). */
+  public getEffectiveDpr(): number {
+    return this.lastDpr || 1;
+  }
+
+  /** Returns the current smoothed indoor dimming factor (0 = sunny outdoor, 1 = dim indoor room/hall). */
+  public getIndoorFactor(): number {
+    return this.smoothedIndoor;
+  }
+
+  /** Adjusts runtime GPU quality preset, lighting mode & adaptive DPR cleanly without rebuilding meshes. */
   public setGraphicsQuality(
     quality: 'eco' | 'balanced' | 'high',
-    opts?: { shadowsEnabled?: boolean; resolutionScale?: number },
+    opts?: {
+      shadowsEnabled?: boolean;
+      resolutionScale?: number;
+      adaptiveDpr?: boolean;
+      indoorLightingMode?: IndoorLightingMode;
+    },
   ) {
     if (this.disposed) return;
     const wantShadows = opts?.shadowsEnabled !== undefined ? opts.shadowsEnabled : quality !== 'eco';
     const nextRes = opts?.resolutionScale;
+    const nextAdaptive = opts?.adaptiveDpr !== undefined ? opts.adaptiveDpr : this.adaptiveDprEnabled;
+    const nextIndoorMode =
+      opts?.indoorLightingMode !== undefined ? opts.indoorLightingMode : this.indoorLightingMode;
     if (
       this.graphicsQuality === quality &&
       this.shadowsEnabled === wantShadows &&
-      this.resolutionScale === nextRes
+      this.resolutionScale === nextRes &&
+      this.adaptiveDprEnabled === nextAdaptive &&
+      this.indoorLightingMode === nextIndoorMode
     ) {
       return;
     }
     this.graphicsQuality = quality;
     this.shadowsEnabled = wantShadows;
     this.resolutionScale = nextRes;
+    this.adaptiveDprEnabled = nextAdaptive;
+    this.indoorLightingMode = nextIndoorMode;
 
     const rawDpr = window.devicePixelRatio || 1;
     const nextDpr = this.resolveTargetDpr(rawDpr);
+    this.adaptiveDprState.currentDpr = nextDpr;
+    this.adaptiveDprState.lowFpsSec = 0;
+    this.adaptiveDprState.highFpsSec = 0;
+    this.adaptiveDprState.cooldownSec = 1.5;
     if (Math.abs(nextDpr - this.lastDpr) > 0.005) {
       this.lastDpr = nextDpr;
       this.renderer.setPixelRatio(nextDpr);
@@ -1216,17 +1309,46 @@ export class World3DEngine {
         this.renderer.setSize(this.lastWidth, this.lastHeight, false);
       }
     }
+
+    const isEco = quality === 'eco';
+    // Toggle PMREM IBL cubemap reflections & secondary fill light (huge GPU win on mobile/integrated GPUs!)
+    this.scene.environment = isEco ? null : (this.envRT?.texture ?? null);
+    this.fillLight.visible = !isEco;
+
+    // Scale texture anisotropy to tier (1 / 2 / 4)
+    const capAniso = this.renderer.capabilities.getMaxAnisotropy() || 1;
+    const nextAniso = Math.min(isEco ? 1 : quality === 'high' ? 4 : 2, capAniso);
+    if (nextAniso !== this.maxAniso) {
+      this.maxAniso = nextAniso;
+      for (const t of this.textureCache.values()) {
+        if (t.anisotropy !== nextAniso) {
+          t.anisotropy = nextAniso;
+          t.needsUpdate = true;
+        }
+      }
+    }
+
+    // Halve drifting cloud sprite count in eco tier to save alpha overdraw
+    for (let i = 0; i < this.cloudSprites.length; i++) {
+      this.cloudSprites[i].sprite.visible = !isEco || i % 2 === 0;
+    }
+
+    // Swap matte non-metallic PBR materials to fast MeshLambertMaterial in eco mode (2–3x lighter fragment shader!)
+    this.applyEcoLambertMode(isEco);
+
     const wantSize = quality === 'high' ? 2048 : 1024;
     this.renderer.shadowMap.enabled = wantShadows;
     this.sunLight.castShadow = wantShadows;
     if (wantShadows && this.sunLight.shadow.mapSize.x !== wantSize) {
       this.sunLight.shadow.mapSize.set(wantSize, wantSize);
-      this.sunLight.shadow.radius = quality === 'high' ? 2.4 : 1.8;
+      this.sunLight.shadow.radius = quality === 'high' ? 2.2 : 1.6;
       if (this.sunLight.shadow.map) {
         this.sunLight.shadow.map.dispose();
         this.sunLight.shadow.map = null;
       }
     }
+    this.lastLightCullSec = -10;
+    this.lastChunkCullSec = -10;
     this.forceShadowNow = true;
     this.shadowDirty = true;
   }
@@ -1498,59 +1620,92 @@ export class World3DEngine {
       }
     }
 
-    // Animate procedural realistic sky clouds/twinkling stars & 3D cumulus billboard ring
-    this.skyShaderMat.uniforms.uTime.value = timeSec;
-    for (let i = 0; i < this.cloudSprites.length; i++) {
-      const c = this.cloudSprites[i];
-      const a = c.angle + timeSec * c.speed;
-      c.sprite.position.set(
-        Math.cos(a) * c.radius,
-        c.baseY + Math.sin(timeSec * 0.14 + i) * 0.7,
-        Math.sin(a) * c.radius,
-      );
+    // 2a. Compute current story level & indoor lighting sample (zero-allocation spatial check)
+    const isFirstPerson = cameraState.mode === 'first_person' && !buildMode;
+    const curSelfElevForLight =
+      typeof selfElevM === 'number'
+        ? selfElevM
+        : getFloorElevation(map, self.renderX, self.renderY);
+    const selfLvlNow = elevationToStoryLevel(curSelfElevForLight, map);
+    const isDoorOpenFast = (did: string): boolean => {
+      const anim = this.doorAnimById.get(did);
+      if (anim) return anim.targetOpen;
+      const df = map.furniture.find((f) => f.id === did);
+      return Boolean(df && df.doorOpen !== false);
+    };
+    const indoorSample = this.indoorIndex
+      ? sampleIndoorLighting(this.indoorIndex, self.renderX, self.renderY, selfLvlNow, isDoorOpenFast)
+      : { indoor: 0, isCovered: false, inClosedRoom: false, nearWindow: 0, roomKind: 'outdoor' as const, roomId: null };
+
+    // Hide sky dome, 28 drifting clouds & distant horizon hills when fully enclosed in a closed 1st-person room (saves 100% FBM sky shader cost!)
+    const hideSkyIndoors =
+      isFirstPerson && !buildMode && indoorSample.inClosedRoom && indoorSample.isCovered;
+    this.skyDomeMesh.visible = !hideSkyIndoors;
+    this.cloudGroup.visible = !hideSkyIndoors;
+
+    // Animate procedural realistic sky clouds/twinkling stars (throttled in eco mode when visible)
+    const skyInterval = this.graphicsQuality === 'eco' ? 0.085 : 0;
+    if (!hideSkyIndoors && timeSec - this.lastSkyUpdateSec >= skyInterval) {
+      this.lastSkyUpdateSec = timeSec;
+      this.skyShaderMat.uniforms.uTime.value = timeSec;
+      const isEcoClouds = this.graphicsQuality === 'eco';
+      for (let i = 0; i < this.cloudSprites.length; i++) {
+        if (isEcoClouds && i % 2 !== 0) continue;
+        const c = this.cloudSprites[i];
+        const a = c.angle + timeSec * c.speed;
+        c.sprite.position.set(
+          Math.cos(a) * c.radius,
+          c.baseY + Math.sin(timeSec * 0.14 + i) * 0.7,
+          Math.sin(a) * c.radius,
+        );
+      }
     }
 
-    // 2b. Room/Door lazy loading & occlusion culling: closed classrooms stay unbuilt/hidden until opened or entered!
+    // 2b. Room/Door lazy loading & occlusion + story culling: closed classrooms stay unbuilt/hidden until opened or entered!
+    this.closedRoomIds.clear();
     if (!buildMode && this.lazyRooms.length > 0 && this.roomCullingIndex) {
-      const curSelfElev =
-        typeof selfElevM === 'number'
-          ? selfElevM
-          : getFloorElevation(map, self.renderX, self.renderY);
-      const selfLvl = elevationToStoryLevel(curSelfElev, map);
       const selfRoom = findEnclosedRoomAt(
         this.roomCullingIndex,
-        selfLvl,
+        selfLvlNow,
         self.renderX,
         self.renderY,
         1,
       );
       let visibilityChanged = false;
+      const cullOtherStories = isFirstPerson && indoorSample.isCovered;
       for (let i = 0; i < this.lazyRooms.length; i++) {
         const lr = this.lazyRooms[i];
         if (!lr.built && lr.pendingCount === 0) continue;
+        // Skip interior rooms on other stories when player is inside under a solid ceiling slab
+        if (cullOtherStories && lr.room.level !== selfLvlNow) {
+          this.closedRoomIds.add(lr.room.id);
+          if (lr.visible) {
+            lr.group.visible = false;
+            lr.visible = false;
+            visibilityChanged = true;
+          }
+          continue;
+        }
         let anyDoorOpen = false;
         for (let d = 0; d < lr.room.doorIds.length; d++) {
-          const did = lr.room.doorIds[d];
-          const anim = this.doorAnimById.get(did);
-          if (anim) {
-            if (anim.targetOpen) {
-              anyDoorOpen = true;
-              break;
-            }
-          } else {
-            const df = map.furniture.find((f) => f.id === did);
-            if (df && df.doorOpen !== false) {
-              anyDoorOpen = true;
-              break;
-            }
+          if (isDoorOpenFast(lr.room.doorIds[d])) {
+            anyDoorOpen = true;
+            break;
           }
         }
         const playerInside = selfRoom !== null && selfRoom.id === lr.room.id;
-        const shouldShow = anyDoorOpen || playerInside;
+        // Portal distance check: even an open room on the opposite wing (>46m in eco / >65m in balanced) can hide
+        const rCx = (lr.room.minX + lr.room.maxX) * 0.5 * this.s;
+        const rCz = (lr.room.minY + lr.room.maxY) * 0.5 * this.s;
+        const distRoom = Math.hypot(rCx - self.renderX * this.s, rCz - self.renderY * this.s);
+        const maxRoomDist =
+          this.graphicsQuality === 'eco' ? 40 : this.graphicsQuality === 'high' ? 88 : 58;
+        const shouldShow = playerInside || (anyDoorOpen && distRoom <= maxRoomDist);
         if (shouldShow) {
           lr.closeAfterSec = Number.POSITIVE_INFINITY;
           if (!lr.built) {
             lr.materialize();
+            if (this.ecoLambertActive) this.applyEcoLambertToSubtree(lr.group, true);
             lr.built = true;
             visibilityChanged = true;
           }
@@ -1559,15 +1714,18 @@ export class World3DEngine {
             lr.visible = true;
             visibilityChanged = true;
           }
-        } else if (lr.visible) {
-          if (!Number.isFinite(lr.closeAfterSec)) {
-            // Wait for hinged door swing-close animation (~0.38s) before hiding interior props
-            lr.closeAfterSec = timeSec + 0.42;
-          } else if (timeSec >= lr.closeAfterSec) {
-            lr.group.visible = false;
-            lr.visible = false;
-            lr.closeAfterSec = Number.POSITIVE_INFINITY;
-            visibilityChanged = true;
+        } else {
+          this.closedRoomIds.add(lr.room.id);
+          if (lr.visible) {
+            if (!Number.isFinite(lr.closeAfterSec)) {
+              // Wait for hinged door swing-close animation (~0.38s) before hiding interior props
+              lr.closeAfterSec = timeSec + 0.42;
+            } else if (timeSec >= lr.closeAfterSec) {
+              lr.group.visible = false;
+              lr.visible = false;
+              lr.closeAfterSec = Number.POSITIVE_INFINITY;
+              visibilityChanged = true;
+            }
           }
         }
       }
@@ -1582,7 +1740,187 @@ export class World3DEngine {
       : 1 / 60;
     this.lastRenderSec = timeSec;
 
-    const isFirstPerson = cameraState.mode === 'first_person' && !buildMode;
+    // 3a. Dynamic adaptive DPR (silently steps pixelRatio down under 42 FPS and restores above 55 FPS)
+    if (this.lastWidth > 0 && this.lastHeight > 0) {
+      const baseDpr = this.resolveTargetDpr(window.devicePixelRatio || 1);
+      const nextAdaptiveDpr = stepAdaptiveDpr(
+        this.adaptiveDprState,
+        rDt,
+        baseDpr,
+        0.62,
+        this.adaptiveDprEnabled,
+      );
+      if (nextAdaptiveDpr !== null && Math.abs(nextAdaptiveDpr - this.lastDpr) >= 0.03) {
+        this.lastDpr = nextAdaptiveDpr;
+        this.renderer.setPixelRatio(nextAdaptiveDpr);
+        this.renderer.setSize(this.lastWidth, this.lastHeight, false);
+      }
+    }
+
+    // 3a2. Smooth indoor/outdoor lighting adaptation (dim, atmospheric hallways & classrooms with ZERO extra FPS cost!)
+    const lightLerp = 1 - Math.exp(-4.6 * rDt);
+    this.smoothedIndoor += (indoorSample.indoor - this.smoothedIndoor) * lightLerp;
+    this.smoothedNearWin += (indoorSample.nearWindow - this.smoothedNearWin) * lightLerp;
+    const isEcoNow = this.graphicsQuality === 'eco';
+    const rigTargets = computeLightingRigTargets({
+      mood: this.currentMood,
+      indoor: this.smoothedIndoor,
+      nearWindow: this.smoothedNearWin,
+      inClosedRoom: indoorSample.inClosedRoom,
+      isCovered: indoorSample.isCovered,
+      isOpenWorld: this.isOpenWorld,
+      isGarden: map.id === 'garden',
+      isClassroom: map.id === 'classroom',
+      shadowsEnabled: this.renderer.shadowMap.enabled,
+      quality: this.graphicsQuality,
+      mode: this.indoorLightingMode,
+      buildMode,
+    });
+    this.hemiLight.intensity += (rigTargets.hemiIntensity - this.hemiLight.intensity) * lightLerp;
+    this.tmpColSky.set(rigTargets.hemiSkyHex);
+    this.tmpColGnd.set(rigTargets.hemiGroundHex);
+    this.hemiLight.color.lerp(this.tmpColSky, lightLerp);
+    this.hemiLight.groundColor.lerp(this.tmpColGnd, lightLerp);
+    this.sunLight.intensity += (rigTargets.sunIntensity - this.sunLight.intensity) * lightLerp;
+    if (!isEcoNow) {
+      this.fillLight.intensity += (rigTargets.fillIntensity - this.fillLight.intensity) * lightLerp;
+      const sceneWithEnv = this.scene as THREE.Scene & { environmentIntensity?: number };
+      const curEnv = sceneWithEnv.environmentIntensity ?? 0.5;
+      sceneWithEnv.environmentIntensity = curEnv + (rigTargets.envIntensity - curEnv) * lightLerp;
+    }
+    this.renderer.toneMappingExposure +=
+      (rigTargets.exposure - this.renderer.toneMappingExposure) * lightLerp;
+    if (this.scene.fog instanceof THREE.Fog) {
+      this.scene.fog.near += (rigTargets.fogNear - this.scene.fog.near) * lightLerp;
+      this.scene.fog.far += (rigTargets.fogFar - this.scene.fog.far) * lightLerp;
+      this.tmpColFog.set(rigTargets.fogHex);
+      this.scene.fog.color.lerp(this.tmpColFog, lightLerp);
+    }
+    if (Math.abs(this.camera.far - rigTargets.cameraFar) > 25) {
+      this.camera.far = rigTargets.cameraFar;
+      this.camera.updateProjectionMatrix();
+    }
+    // Gentle short-range personal fill only when inside dim rooms/hallways
+    const wantPlayerFill = rigTargets.playerFillIntensity;
+    if (wantPlayerFill > 0.03) {
+      this.playerFillLight.visible = true;
+      this.playerFillLight.intensity += (wantPlayerFill - this.playerFillLight.intensity) * lightLerp;
+      this.tmpColFill.set(rigTargets.playerFillHex);
+      this.playerFillLight.color.lerp(this.tmpColFill, lightLerp);
+      this.playerFillLight.position.set(
+        self.renderX * this.s,
+        curSelfElevForLight + 2.05,
+        self.renderY * this.s,
+      );
+    } else if (this.playerFillLight.visible) {
+      this.playerFillLight.intensity *= Math.exp(-8 * rDt);
+      if (this.playerFillLight.intensity < 0.02) {
+        this.playerFillLight.intensity = 0;
+        this.playerFillLight.visible = false;
+      }
+    }
+    if (this.windowPoolMat) {
+      const targetWinOp = buildMode ? 0.08 : rigTargets.windowPoolOpacity * (0.55 + this.smoothedIndoor * 0.7);
+      this.windowPoolMat.opacity += (targetWinOp - this.windowPoolMat.opacity) * lightLerp;
+    }
+    if (this.trofferGlowMat) {
+      const dimBoost = this.currentMood === 'night' ? 0.42 : this.indoorLightingMode === 'moody' ? 0.22 : 0.28;
+      this.trofferGlowMat.opacity = buildMode ? 0.08 : dimBoost;
+    }
+
+    // 3a3. Pooled indoor ceiling PointLights + dynamic PointLight distance culling (~8Hz)
+    if (timeSec - this.lastLightCullSec >= 0.125) {
+      this.lastLightCullSec = timeSec;
+      const pxM = self.renderX * this.s;
+      const pzM = self.renderY * this.s;
+      const maxPool = isEcoNow ? 1 : 2;
+      const anchors = this.indoorIndex?.ceilingLights;
+      if (anchors && anchors.length > 0 && !buildMode && this.smoothedIndoor > 0.18 && this.indoorLightingMode !== 'bright') {
+        let bestIdx0 = -1;
+        let bestD0 = 14 * 14;
+        let bestIdx1 = -1;
+        let bestD1 = 14 * 14;
+        for (let i = 0; i < anchors.length; i++) {
+          const a = anchors[i];
+          if (a.level !== selfLvlNow) continue;
+          if (a.roomId && this.closedRoomIds.has(a.roomId)) continue;
+          const dx = a.xPx * this.s - pxM;
+          const dz = a.yPx * this.s - pzM;
+          const dSq = dx * dx + dz * dz;
+          if (dSq < bestD0) {
+            bestD1 = bestD0;
+            bestIdx1 = bestIdx0;
+            bestD0 = dSq;
+            bestIdx0 = i;
+          } else if (dSq < bestD1) {
+            bestD1 = dSq;
+            bestIdx1 = i;
+          }
+        }
+        const picks = [bestIdx0, bestIdx1];
+        for (let slot = 0; slot < this.indoorLightPool.length; slot++) {
+          const pl = this.indoorLightPool[slot];
+          const idx = slot < maxPool ? picks[slot] : -1;
+          if (idx >= 0) {
+            const a = anchors[idx];
+            pl.position.set(a.xPx * this.s, a.ceilYM - 0.18, a.yPx * this.s);
+            const distFade = Math.max(0.25, 1 - Math.sqrt(slot === 0 ? bestD0 : bestD1) / 14);
+            pl.intensity = rigTargets.ceilingPoolIntensity * distFade * Math.min(1, this.smoothedIndoor * 1.25);
+            pl.color.set(a.kind === 'hallway' ? '#ECE8DC' : '#F4EFE2');
+            pl.visible = pl.intensity > 0.08;
+          } else {
+            pl.visible = false;
+            pl.intensity = 0;
+          }
+        }
+      } else {
+        for (let slot = 0; slot < this.indoorLightPool.length; slot++) {
+          this.indoorLightPool[slot].visible = false;
+          this.indoorLightPool[slot].intensity = 0;
+        }
+      }
+
+      // Cull decorative map PointLights beyond active tier radius
+      const maxLampCount = isEcoNow ? 2 : this.graphicsQuality === 'high' ? 6 : 4;
+      const maxLampDistSq = (isEcoNow ? 18 : this.graphicsQuality === 'high' ? 38 : 26) ** 2;
+      let enabledLamps = 0;
+      for (let i = 0; i < this.lampLights.length; i++) {
+        const l = this.lampLights[i];
+        const dSq = (l.position.x - pxM) ** 2 + (l.position.z - pzM) ** 2;
+        if (dSq <= maxLampDistSq && enabledLamps < maxLampCount) {
+          l.visible = true;
+          enabledLamps++;
+        } else {
+          l.visible = false;
+        }
+      }
+    }
+
+    // 3a4. Distance + Story/Floor culling on 16m×16m static furniture chunks (~10Hz)
+    if (this.staticChunks.length > 0 && timeSec - this.lastChunkCullSec >= 0.1) {
+      this.lastChunkCullSec = timeSec;
+      const pxM = self.renderX * this.s;
+      const pzM = self.renderY * this.s;
+      const maxChunkDist =
+        isEcoNow ? 36 : this.graphicsQuality === 'high' ? 80 : 54;
+      const maxChunkDistSq = maxChunkDist * maxChunkDist;
+      const hideOtherStory = !buildMode && isFirstPerson && indoorSample.isCovered && indoorSample.inClosedRoom;
+      for (let i = 0; i < this.staticChunks.length; i++) {
+        const ch = this.staticChunks[i];
+        if (buildMode) {
+          ch.group.visible = true;
+          continue;
+        }
+        if (hideOtherStory && ch.level !== selfLvlNow) {
+          ch.group.visible = false;
+          continue;
+        }
+        const dx = ch.cx - pxM;
+        const dz = ch.cz - pzM;
+        ch.group.visible = dx * dx + dz * dz <= maxChunkDistSq;
+      }
+    }
+
     this.fpCeilingGroup.visible = isFirstPerson;
     this.dimBracketGroup.visible = !isFirstPerson;
 
@@ -1678,7 +2016,7 @@ export class World3DEngine {
     const activeGridY = buildMode
       ? activeBuildPlaneY + (buildLevel >= 1 ? 0.015 : 0)
       : 0;
-    this.horizonHillsGroup.visible = this.isOpenWorld;
+    this.horizonHillsGroup.visible = this.isOpenWorld && !hideSkyIndoors;
     if (this.isOpenWorld) {
       const focusX = isFirstPerson ? self.renderX * this.s : this.smoothTargetX;
       const focusZ = isFirstPerson ? self.renderY * this.s : this.smoothTargetZ;
@@ -1694,7 +2032,8 @@ export class World3DEngine {
         Math.round(focusZ / majorStep) * majorStep,
       );
 
-      const shadowSnap = 4;
+      // Snap directional shadow frustum cleanly around player (tighter indoors to stop edge light leaks!)
+      const shadowSnap = 3;
       const sx = Math.round(focusX / shadowSnap) * shadowSnap;
       const sz = Math.round(focusZ / shadowSnap) * shadowSnap;
       if (sx !== this.lastShadowSnapX || sz !== this.lastShadowSnapZ) {
@@ -1869,6 +2208,24 @@ export class World3DEngine {
         peerFloorLift = getFloorElevation(map, p.renderX, p.renderY, this.peerLastElev.get(p.id));
       }
       this.peerLastElev.set(p.id, peerFloorLift);
+      // Skip rendering remote avatars sealed inside closed rooms or beyond active fog range
+      let peerVisible = true;
+      if (!buildMode) {
+        const peerDistM = Math.hypot(
+          (p.renderX - self.renderX) * this.s,
+          (p.renderY - self.renderY) * this.s,
+        );
+        const maxPeerDist = this.scene.fog instanceof THREE.Fog ? this.scene.fog.far + 8 : 140;
+        if (peerDistM > maxPeerDist) {
+          peerVisible = false;
+        } else if (this.roomCullingIndex && this.closedRoomIds.size > 0) {
+          const pLvl = elevationToStoryLevel(peerFloorLift, map);
+          const pRoom = findEnclosedRoomAt(this.roomCullingIndex, pLvl, p.renderX, p.renderY, 1);
+          if (pRoom && this.closedRoomIds.has(pRoom.id)) {
+            peerVisible = false;
+          }
+        }
+      }
       this.syncAvatarRig(p.id, {
         x: p.renderX,
         y: p.renderY,
@@ -1885,9 +2242,9 @@ export class World3DEngine {
         status: p.status,
         sitting: Boolean(p.sittingSeatId),
         link: p.link,
-        videoEl: p.camOn ? p.videoEl ?? null : null,
+        videoEl: p.camOn && peerVisible ? p.videoEl ?? null : null,
         hovered: hoveredPeerId === p.id,
-        visible: true,
+        visible: peerVisible,
         floorLift: peerFloorLift,
         locale,
         timeSec,
@@ -1980,7 +2337,7 @@ export class World3DEngine {
         this.lastShadowActorHash = actorHash;
         this.shadowDirty = true;
       }
-      const shadowInterval = this.graphicsQuality === 'high' ? 0.045 : 0.115;
+      const shadowInterval = this.graphicsQuality === 'high' ? 0.06 : 0.16;
       if (this.forceShadowNow || (this.shadowDirty && timeSec - this.lastShadowUpdateSec >= shadowInterval)) {
         this.renderer.shadowMap.needsUpdate = true;
         this.shadowDirty = false;
@@ -2136,8 +2493,15 @@ export class World3DEngine {
     this.clearGroup(this.upperFloorGroup);
     this.clearGroup(this.rooftopGroup);
     this.clearGroup(this.fpCeilingGroup);
+    this.clearGroup(this.indoorFxGroup);
     this.clearGroup(this.dimBracketGroup);
     this.clearGroup(this.gridGroup);
+    this.windowPoolMat = null;
+    this.trofferGlowMat = null;
+    this.trofferLedMat = null;
+    this.indoorIndex = null;
+    this.staticChunks.length = 0;
+    this.closedRoomIds.clear();
     this.roofMaterials.length = 0;
     this.doorAnimEntries.length = 0;
     this.roomCullingIndex = null;
@@ -2764,7 +3128,7 @@ export class World3DEngine {
             }
             pendingSeats.length = 0;
             pendingFurn.length = 0;
-            this.bakeStaticLayerBatch(roomGroup);
+            this.bakeStaticLayerBatch(roomGroup, room.level, false);
             roomGroup.updateMatrixWorld(true);
             roomGroup.traverse((node) => {
               node.matrixAutoUpdate = false;
@@ -2871,12 +3235,28 @@ export class World3DEngine {
       this.gridGroup.add(gridLines);
     }
 
+    // Strip expensive castShadow from tiny decorative props (< 0.52m) before static batching
+    // so notebooks, bottles, vases, knobs & tiny molding pieces never bloat the shadow pass!
+    this.pruneSmallShadowCasters(this.mapGroup);
+    this.pruneSmallShadowCasters(this.upperFloorGroup);
+    this.pruneSmallShadowCasters(this.rooftopGroup);
+
     // Cross-item static batching in walk/play mode merges all repeated chairs, desks,
-    // shelves & static props per story into shared single draw calls per material!
+    // shelves & static props per story into 16m×16m frustum & distance-culled chunks!
     if (batchStaticForWalk) {
-      this.bakeStaticLayerBatch(this.mapGroup);
-      this.bakeStaticLayerBatch(this.upperFloorGroup);
-      this.bakeStaticLayerBatch(this.rooftopGroup);
+      this.bakeStaticLayerBatch(this.mapGroup, 0);
+      this.bakeStaticLayerBatch(this.upperFloorGroup, 1);
+      this.bakeStaticLayerBatch(this.rooftopGroup, 2);
+    }
+
+    // Build ultra-light InstancedMesh indoor atmosphere: fluorescent troffers, glow halos,
+    // daylight window floor pools, soft wall-floor AO strips & contact shadows (~5 draw calls total!)
+    this.buildIndoorLightingFx(map);
+
+    // If user is currently in eco quality mode, apply lightweight MeshLambertMaterial substitution now
+    if (this.graphicsQuality === 'eco') {
+      this.ecoLambertActive = false;
+      this.applyEcoLambertMode(true);
     }
 
     // Freeze matrix auto-updates across all static architectural meshes (animated doors & props stay dynamic)
@@ -2906,6 +3286,19 @@ export class World3DEngine {
     this.freezeStaticSubtree(this.upperFloorGroup, dynamicNodes);
     this.freezeStaticSubtree(this.rooftopGroup, dynamicNodes);
     this.freezeStaticSubtree(this.fpCeilingGroup, dynamicNodes);
+    this.freezeStaticSubtree(this.indoorFxGroup, dynamicNodes);
+
+    // Pre-compile WebGL shaders once on initial map build to prevent first-turn stutter
+    if (!this.shadersCompiledOnce) {
+      this.shadersCompiledOnce = true;
+      try {
+        this.renderer.compile(this.scene, this.camera);
+      } catch {
+        // Ignore headless/mock WebGL contexts
+      }
+    }
+    this.lastLightCullSec = -10;
+    this.lastChunkCullSec = -10;
   }
 
   private buildFloorMesh(region: FloorRegion, index: number): THREE.Object3D {
@@ -3836,15 +4229,12 @@ export class World3DEngine {
         }
       }
 
-      const glassMat = new THREE.MeshPhysicalMaterial({
+      const glassMat = new THREE.MeshStandardMaterial({
         color: isFramedWindow ? '#D6EFFA' : '#B5DCE6',
         transparent: true,
         opacity: ghost ? 0.42 : isFramedWindow ? 0.22 : 0.3,
         roughness: 0.05,
         metalness: 0.06,
-        clearcoat: 0.9,
-        clearcoatRoughness: 0.06,
-        reflectivity: 0.85,
         envMapIntensity: 1.45,
         depthWrite: false,
       });
@@ -5090,7 +5480,7 @@ export class World3DEngine {
           group.add(chrome);
           const pastry = new THREE.Mesh(
             new THREE.BoxGeometry(0.58, 0.38, 0.92),
-            new THREE.MeshPhysicalMaterial({ color: '#CBE4EB', transparent: true, opacity: 0.42, roughness: 0.1 }),
+            new THREE.MeshStandardMaterial({ color: '#CBE4EB', transparent: true, opacity: 0.42, roughness: 0.1 }),
           );
           pastry.position.set(0, 1.22, h * 0.25);
           group.add(pastry);
@@ -5885,7 +6275,7 @@ export class World3DEngine {
           });
           const glass = new THREE.Mesh(
             new THREE.CylinderGeometry(0.035, 0.028, 0.1, 12),
-            new THREE.MeshPhysicalMaterial({ color: '#CBE6F0', transparent: true, opacity: 0.65, roughness: 0.08 }),
+            new THREE.MeshStandardMaterial({ color: '#CBE6F0', transparent: true, opacity: 0.65, roughness: 0.08 }),
           );
           glass.position.set(-w * 0.33, deskY + 0.08, -0.02);
           group.add(glass);
@@ -6802,7 +7192,7 @@ export class World3DEngine {
         const bodyMat = std(item.color ?? '#F0EEE9', 0.32, 0.22);
         const ironMat = std(item.accent ?? '#24282D', 0.56, 0.58);
         const steelMat = std('#CFD6DD', 0.2, 0.86);
-        const glassMat = new THREE.MeshPhysicalMaterial({
+        const glassMat = new THREE.MeshStandardMaterial({
           color: '#1C2228',
           roughness: 0.08,
           metalness: 0.15,
@@ -7612,13 +8002,10 @@ export class World3DEngine {
               transparent: ghost,
               opacity: ghost ? 0.65 : 1,
             })
-          : new THREE.MeshPhysicalMaterial({
+          : new THREE.MeshStandardMaterial({
               color: boardColor,
               roughness: isLight ? 0.11 : 0.14,
               metalness: 0.03,
-              clearcoat: ghost ? 0 : 0.78,
-              clearcoatRoughness: 0.08,
-              reflectivity: 0.8,
               envMapIntensity: 1.1,
               transparent: ghost,
               opacity: ghost ? 0.68 : 1,
@@ -8026,7 +8413,7 @@ export class World3DEngine {
           liqColors.forEach((lc, i) => {
             const flask = new THREE.Mesh(
               new THREE.ConeGeometry(0.11, 0.28, 12),
-              new THREE.MeshPhysicalMaterial({ color: lc, transparent: true, opacity: 0.75, roughness: 0.1 }),
+              new THREE.MeshStandardMaterial({ color: lc, transparent: true, opacity: 0.75, roughness: 0.1 }),
             );
             flask.position.set(-0.2 + i * 0.36, 1.02, 0.05 * (i % 2 ? 1 : -1));
             group.add(flask);
@@ -8070,21 +8457,18 @@ export class World3DEngine {
         collar.position.y = 1.04;
         const jug = new THREE.Mesh(
           new THREE.CylinderGeometry(0.22, 0.21, 0.54, 24),
-          new THREE.MeshPhysicalMaterial({
+          new THREE.MeshStandardMaterial({
             color: item.accent ?? '#72C2E6',
             transparent: true,
             opacity: ghost ? 0.42 : 0.58,
             roughness: 0.06,
-            clearcoat: 1,
-            clearcoatRoughness: 0.05,
-            reflectivity: 0.9,
           }),
         );
         jug.position.y = 1.32;
         jug.castShadow = !ghost;
         const waterFill = new THREE.Mesh(
           new THREE.CylinderGeometry(0.2, 0.195, 0.36, 20),
-          new THREE.MeshPhysicalMaterial({
+          new THREE.MeshStandardMaterial({
             color: '#4CAED8',
             transparent: true,
             opacity: 0.5,
@@ -8145,7 +8529,7 @@ export class World3DEngine {
           const transomH = 0.24;
           const transomGlass = new THREE.Mesh(
             new THREE.BoxGeometry(dw - postT * 1.4, transomH, 0.08),
-            new THREE.MeshPhysicalMaterial({
+            new THREE.MeshStandardMaterial({
               color: '#DFEEF5',
               transparent: true,
               opacity: 0.42,
@@ -8324,7 +8708,7 @@ export class World3DEngine {
         const leafMat = std(steelHex, 0.34, 0.64);
         const ribMat = std(ribHex, 0.38, 0.7);
         const chrome = std('#D6DCE2', 0.2, 0.9);
-        const glassMat = new THREE.MeshPhysicalMaterial({
+        const glassMat = new THREE.MeshStandardMaterial({
           color: item.accent ?? '#9FB6C3',
           transparent: true,
           opacity: ghost ? 0.25 : 0.48,
@@ -8582,7 +8966,7 @@ export class World3DEngine {
         const leafMat = std(steelHex, 0.34, 0.66);
         const trimMat = std(trimHex, 0.32, 0.62);
         const chrome = std('#D6DCE2', 0.2, 0.9);
-        const glassMat = new THREE.MeshPhysicalMaterial({
+        const glassMat = new THREE.MeshStandardMaterial({
           color: '#A9C4D1',
           transparent: true,
           opacity: ghost ? 0.2 : 0.36,
@@ -8838,12 +9222,10 @@ export class World3DEngine {
         // Classic Iranian sculpted finned aluminum/steel radiator (شوفاژ پره‌ای · fits right beneath window sills!)
         const bodyHex = item.color ?? '#F1F2F4';
         const isDark = !isLightHex(bodyHex);
-        const enamelMat = new THREE.MeshPhysicalMaterial({
+        const enamelMat = new THREE.MeshStandardMaterial({
           color: bodyHex,
           roughness: isDark ? 0.34 : 0.22,
           metalness: isDark ? 0.35 : 0.16,
-          clearcoat: ghost ? 0 : 0.52,
-          clearcoatRoughness: 0.18,
           transparent: ghost,
           opacity: ghost ? 0.6 : 1,
         });
@@ -9469,12 +9851,11 @@ export class World3DEngine {
           curb.position.set(0, roofY + 0.07, 0);
           const glass = new THREE.Mesh(
             new THREE.BoxGeometry(skyW, 0.04, skyD),
-            new THREE.MeshPhysicalMaterial({
+            new THREE.MeshStandardMaterial({
               color: '#CFE8F7',
               transparent: true,
               opacity: ghost ? 0.22 : 0.44,
               roughness: 0.08,
-              clearcoat: ghost ? 0 : 0.8,
             }),
           );
           glass.position.set(0, roofY + 0.14, 0);
@@ -10879,12 +11260,11 @@ export class World3DEngine {
         roughness: 0.22,
         metalness: 0.82,
       });
-      const lensMat = new THREE.MeshPhysicalMaterial({
+      const lensMat = new THREE.MeshStandardMaterial({
         color: '#E4F3FA',
         transparent: true,
         opacity: 0.22,
         roughness: 0.04,
-        clearcoat: 1,
       });
       const gw = 0.112;
       const gh = 0.098;
@@ -13723,7 +14103,7 @@ export class World3DEngine {
    * and merges meshes per shared material inside each chunk. This keeps draw calls very low while
    * allowing Three.js frustum culling to skip ~65-75% of triangles behind/outside the camera!
    */
-  private bakeStaticLayerBatch(layerGroup: THREE.Group) {
+  private bakeStaticLayerBatch(layerGroup: THREE.Group, level: StoryLevel, registerForDistanceCull = true) {
     const batchTargets: THREE.Object3D[] = [];
     for (let i = 0; i < layerGroup.children.length; i++) {
       const ch = layerGroup.children[i];
@@ -13746,6 +14126,9 @@ export class World3DEngine {
     }
 
     for (const [key, items] of chunks.entries()) {
+      const [gxStr, gzStr] = key.split(':');
+      const gx = Number(gxStr) || 0;
+      const gz = Number(gzStr) || 0;
       const batchContainer = new THREE.Group();
       batchContainer.name = `static_furniture_chunk_${key}`;
       for (const t of items) {
@@ -13764,7 +14147,440 @@ export class World3DEngine {
           batchContainer.remove(ch);
         }
       }
+      if (registerForDistanceCull) {
+        this.staticChunks.push({
+          group: batchContainer,
+          cx: (gx + 0.5) * CHUNK_M,
+          cz: (gz + 0.5) * CHUNK_M,
+          level,
+        });
+      }
     }
+  }
+
+  /** Strips `castShadow` from tiny static props (< 0.52m) while keeping walls, roofs, cars, doors & large furniture intact. */
+  private pruneSmallShadowCasters(layerGroup: THREE.Group) {
+    layerGroup.updateMatrixWorld(true);
+    const carRoots = new Set<THREE.Object3D>();
+    for (const rig of this.carRigMap.values()) carRoots.add(rig.root);
+
+    const walk = (node: THREE.Object3D, inDynamicProp: boolean) => {
+      const isCar = carRoots.has(node);
+      if (node instanceof THREE.Mesh && node.castShadow && !inDynamicProp && !isCar) {
+        if (node.geometry) {
+          if (!node.geometry.boundingBox) node.geometry.computeBoundingBox();
+          const bb = node.geometry.boundingBox;
+          if (bb) {
+            this.tmpCullBox.copy(bb).applyMatrix4(node.matrixWorld);
+            this.tmpCullBox.getSize(this.tmpCullSize);
+            const maxDim = Math.max(this.tmpCullSize.x, this.tmpCullSize.y, this.tmpCullSize.z);
+            const minArea =
+              this.tmpCullSize.x * this.tmpCullSize.y +
+              this.tmpCullSize.y * this.tmpCullSize.z +
+              this.tmpCullSize.x * this.tmpCullSize.z;
+            if (maxDim < 0.52 || (maxDim < 0.85 && minArea < 0.14)) {
+              node.castShadow = false;
+            }
+          }
+        }
+      }
+      for (let i = 0; i < node.children.length; i++) {
+        walk(node.children[i], inDynamicProp || isCar);
+      }
+    };
+    walk(layerGroup, false);
+  }
+
+  /** Builds or fetches a cached procedural soft-gradient CanvasTexture for zero-cost baked indoor lighting/AO. */
+  private getSoftFxTexture(kind: 'ao_strip' | 'window_pool' | 'contact_blob' | 'ceiling_halo'): THREE.CanvasTexture | null {
+    const key = `fx:${kind}`;
+    const existing = this.textureCache.get(key);
+    if (existing) return existing;
+    if (typeof document === 'undefined') return null;
+
+    const canvas = document.createElement('canvas');
+    const size = kind === 'ao_strip' ? 64 : 128;
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    if (kind === 'ao_strip') {
+      // Dark contact shadow right against the wall base (v=0) fading smoothly to transparent into the floor (v=1)
+      const g = ctx.createLinearGradient(0, 0, 0, size);
+      g.addColorStop(0, 'rgba(14, 16, 20, 0.72)');
+      g.addColorStop(0.28, 'rgba(14, 16, 20, 0.34)');
+      g.addColorStop(0.68, 'rgba(14, 16, 20, 0.09)');
+      g.addColorStop(1, 'rgba(14, 16, 20, 0.0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, size, size);
+    } else if (kind === 'window_pool') {
+      // Soft trapezoidal daylight falloff projecting inward across classroom/hallway floor from glass window
+      const g = ctx.createLinearGradient(0, 0, 0, size);
+      g.addColorStop(0, 'rgba(255, 248, 232, 0.88)');
+      g.addColorStop(0.35, 'rgba(244, 244, 236, 0.48)');
+      g.addColorStop(0.75, 'rgba(225, 234, 242, 0.14)');
+      g.addColorStop(1, 'rgba(225, 234, 242, 0.0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, size, size);
+      // Soft left/right feathered edges
+      ctx.globalCompositeOperation = 'destination-in';
+      const gx = ctx.createLinearGradient(0, 0, size, 0);
+      gx.addColorStop(0, 'rgba(0,0,0,0)');
+      gx.addColorStop(0.16, 'rgba(0,0,0,1)');
+      gx.addColorStop(0.84, 'rgba(0,0,0,1)');
+      gx.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = gx;
+      ctx.fillRect(0, 0, size, size);
+    } else if (kind === 'contact_blob') {
+      const r = size / 2;
+      const g = ctx.createRadialGradient(r, r, r * 0.12, r, r, r);
+      g.addColorStop(0, 'rgba(12, 14, 18, 0.56)');
+      g.addColorStop(0.55, 'rgba(12, 14, 18, 0.24)');
+      g.addColorStop(1, 'rgba(12, 14, 18, 0.0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, size, size);
+    } else {
+      const r = size / 2;
+      const g = ctx.createRadialGradient(r, r, r * 0.06, r, r, r);
+      g.addColorStop(0, 'rgba(255, 249, 235, 0.85)');
+      g.addColorStop(0.38, 'rgba(246, 240, 224, 0.34)');
+      g.addColorStop(0.76, 'rgba(235, 230, 218, 0.08)');
+      g.addColorStop(1, 'rgba(235, 230, 218, 0.0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, size, size);
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.generateMipmaps = false;
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.userData = { shared: true };
+    tex.needsUpdate = true;
+    this.textureCache.set(key, tex);
+    return tex;
+  }
+
+  /**
+   * Builds batched InstancedMesh architectural lighting & depth cues (~5 draw calls for the whole school!):
+   * 1) Fluorescent ceiling troffers + soft emissive glow halos under roof_slabs
+   * 2) Soft daylight floor pools inward from glass windows
+   * 3) Baked wall-base Ambient Occlusion shadow strips along interior walls
+   * 4) Soft contact shadow blobs under chairs/desks (keeps objects grounded even in dim rooms & eco shadow-off mode!)
+   */
+  private buildIndoorLightingFx(map: MapDefinition) {
+    const idx = buildIndoorLightingIndex(map, this.roomCullingIndex);
+    this.indoorIndex = idx;
+    const dummy = this.fxDummy;
+
+    // 1. Ceiling fluorescent light troffers & soft downward glow halos (only 3 InstancedMeshes total!)
+    if (idx.ceilingLights.length > 0 && map.id !== 'classroom') {
+      const count = idx.ceilingLights.length;
+      const frameMat = new THREE.MeshLambertMaterial({ color: '#8A8F96' });
+      const ledMat = new THREE.MeshStandardMaterial({
+        color: '#F7F4EA',
+        emissive: '#FFF4DC',
+        emissiveIntensity: this.currentMood === 'night' ? 1.35 : 0.72,
+        roughness: 0.35,
+      });
+      this.trofferLedMat = ledMat;
+
+      const frameInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.026, 1), frameMat, count);
+      const ledInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.018, 1), ledMat, count);
+      frameInst.castShadow = false;
+      frameInst.receiveShadow = false;
+      ledInst.castShadow = false;
+      ledInst.receiveShadow = false;
+
+      const haloTex = this.getSoftFxTexture('ceiling_halo');
+      let haloInst: THREE.InstancedMesh | null = null;
+      if (haloTex) {
+        this.trofferGlowMat = new THREE.MeshBasicMaterial({
+          map: haloTex,
+          transparent: true,
+          opacity: this.currentMood === 'night' ? 0.42 : 0.26,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        });
+        const haloGeo = new THREE.PlaneGeometry(1, 1);
+        haloGeo.rotateX(Math.PI / 2); // Faces downward (-Y) right below ceiling
+        haloInst = new THREE.InstancedMesh(haloGeo, this.trofferGlowMat, count);
+      }
+
+      for (let i = 0; i < count; i++) {
+        const a = idx.ceilingLights[i];
+        const wm = Math.max(0.32, a.wPx * this.s);
+        const dm = Math.max(0.32, a.dPx * this.s);
+        const xm = a.xPx * this.s;
+        const zm = a.yPx * this.s;
+        dummy.rotation.set(0, 0, 0);
+        dummy.position.set(xm, a.ceilYM, zm);
+        dummy.scale.set(wm + 0.08, 1, dm + 0.08);
+        dummy.updateMatrix();
+        frameInst.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(xm, a.ceilYM - 0.01, zm);
+        dummy.scale.set(wm, 1, dm);
+        dummy.updateMatrix();
+        ledInst.setMatrixAt(i, dummy.matrix);
+
+        if (haloInst) {
+          dummy.position.set(xm, a.ceilYM - 0.024, zm);
+          dummy.scale.set(Math.max(2.6, wm * 2.8), 1, Math.max(2.6, dm * 2.8));
+          dummy.updateMatrix();
+          haloInst.setMatrixAt(i, dummy.matrix);
+        }
+      }
+      frameInst.instanceMatrix.needsUpdate = true;
+      ledInst.instanceMatrix.needsUpdate = true;
+      frameInst.frustumCulled = false;
+      ledInst.frustumCulled = false;
+      this.indoorFxGroup.add(frameInst, ledInst);
+      if (haloInst) {
+        haloInst.instanceMatrix.needsUpdate = true;
+        haloInst.frustumCulled = false;
+        this.indoorFxGroup.add(haloInst);
+      }
+    }
+
+    // 2. Soft daylight floor pools projecting inward from glass windows (1 InstancedMesh)
+    const winTex = this.getSoftFxTexture('window_pool');
+    if (winTex && idx.windowPools.length > 0) {
+      this.windowPoolMat = new THREE.MeshBasicMaterial({
+        map: winTex,
+        color: this.currentMood === 'sunset' ? '#FFD7AA' : this.currentMood === 'night' ? '#8CA8D4' : '#FFFDF4',
+        transparent: true,
+        opacity: this.currentMood === 'night' ? 0.08 : 0.28,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+      });
+      const poolGeo = new THREE.PlaneGeometry(1, 1);
+      poolGeo.rotateX(-Math.PI / 2);
+      const poolInst = new THREE.InstancedMesh(poolGeo, this.windowPoolMat, idx.windowPools.length);
+      for (let i = 0; i < idx.windowPools.length; i++) {
+        const wp = idx.windowPools[i];
+        dummy.position.set(wp.xPx * this.s, wp.floorYM, wp.yPx * this.s);
+        // Plane +Z aligns with gradient 0->1; rotate Y so local +Z points along (cos(angle), sin(angle))
+        dummy.rotation.set(0, Math.PI / 2 - wp.angleRad, 0);
+        dummy.scale.set(wp.widthPx * this.s, 1, wp.depthPx * this.s);
+        dummy.updateMatrix();
+        poolInst.setMatrixAt(i, dummy.matrix);
+      }
+      poolInst.instanceMatrix.needsUpdate = true;
+      poolInst.frustumCulled = false;
+      this.indoorFxGroup.add(poolInst);
+    }
+
+    // 3. Soft baked wall-base Ambient Occlusion strips inside buildings (1 InstancedMesh = instant depth!)
+    const aoTex = this.getSoftFxTexture('ao_strip');
+    if (aoTex && idx.interiorFloorRects.length > 0) {
+      const stripMatrices: THREE.Matrix4[] = [];
+      const aoDepthM = 0.42;
+      for (const w of map.walls) {
+        if (w.material === 'glass' || w.material === 'hedge' || w.material === 'half') {
+          continue;
+        }
+        const dx = w.x2 - w.x1;
+        const dy = w.y2 - w.y1;
+        const lenPx = Math.hypot(dx, dy);
+        if (lenPx < 24) continue;
+        const lvl: StoryLevel = w.level === 2 ? 2 : w.level === 1 ? 1 : 0;
+        const cx = (w.x1 + w.x2) * 0.5;
+        const cy = (w.y1 + w.y2) * 0.5;
+        const nx = -dy / lenPx;
+        const ny = dx / lenPx;
+        const thickM = Math.max(this.isCompactScale ? 0.08 : 0.14, w.thickness * this.s);
+        const lenM = lenPx * this.s;
+        const angle = Math.atan2(dy, dx);
+        const wallBaseY =
+          typeof w.baseElevM === 'number' && Number.isFinite(w.baseElevM)
+            ? w.baseElevM
+            : this.storyBaseY[lvl];
+
+        for (const side of [-1, 1]) {
+          const tx = cx + nx * side * 26;
+          const ty = cy + ny * side * 26;
+          const isInside = idx.interiorFloorRects.some(
+            (r) => r.level === lvl && tx >= r.x1 && tx <= r.x2 && ty >= r.y1 && ty <= r.y2,
+          );
+          if (!isInside) continue;
+          const offM = thickM * 0.5 + aoDepthM * 0.5 - 0.01;
+          dummy.position.set(
+            cx * this.s + nx * side * offM,
+            wallBaseY + 0.014,
+            cy * this.s + ny * side * offM,
+          );
+          dummy.rotation.set(0, side > 0 ? -angle : -angle + Math.PI, 0);
+          dummy.scale.set(lenM, 1, aoDepthM);
+          dummy.updateMatrix();
+          stripMatrices.push(dummy.matrix.clone());
+        }
+      }
+      if (stripMatrices.length > 0) {
+        const aoMat = new THREE.MeshBasicMaterial({
+          map: aoTex,
+          transparent: true,
+          opacity: 0.44,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+        });
+        const aoGeo = new THREE.PlaneGeometry(1, 1);
+        aoGeo.rotateX(-Math.PI / 2);
+        const aoInst = new THREE.InstancedMesh(aoGeo, aoMat, stripMatrices.length);
+        for (let i = 0; i < stripMatrices.length; i++) {
+          aoInst.setMatrixAt(i, stripMatrices[i]);
+        }
+        aoInst.instanceMatrix.needsUpdate = true;
+        aoInst.frustumCulled = false;
+        this.indoorFxGroup.add(aoInst);
+      }
+    }
+
+    // 4. Baked soft contact shadow blobs under outdoor/hallway furniture & desks (1 InstancedMesh)
+    const blobTex = this.getSoftFxTexture('contact_blob');
+    if (blobTex) {
+      const blobMatrices: THREE.Matrix4[] = [];
+      for (const f of map.furniture) {
+        if (
+          f.kind === 'roof_slab' ||
+          f.kind === 'stairs' ||
+          f.kind === 'step_stairs' ||
+          f.kind === 'platform' ||
+          f.kind === 'stone_dais' ||
+          f.kind === 'brick_balcony' ||
+          f.kind === 'wall_flag' ||
+          f.kind === 'noticeboard' ||
+          f.kind === 'free_whiteboard' ||
+          isDoorKind(f.kind)
+        ) {
+          continue;
+        }
+        const fLvl: StoryLevel = f.level === 2 ? 2 : f.level === 1 ? 1 : 0;
+        const cx = f.x + f.w * 0.5;
+        const cy = f.y + f.h * 0.5;
+        // Skip blobs inside currently lazy/culled enclosed rooms so shadows don't float if a room is hidden
+        if (this.roomCullingIndex && findRoomForFurniture(this.roomCullingIndex, f)) continue;
+        const wm = Math.max(0.45, f.w * this.s * 1.18);
+        const dm = Math.max(0.45, f.h * this.s * 1.18);
+        const fy = getFloorElevation(map, cx, cy, undefined, fLvl);
+        dummy.position.set(cx * this.s, fy + 0.011, cy * this.s);
+        dummy.rotation.set(0, -((f.rotation ?? 0) * Math.PI) / 180, 0);
+        dummy.scale.set(wm, 1, dm);
+        dummy.updateMatrix();
+        blobMatrices.push(dummy.matrix.clone());
+      }
+      if (blobMatrices.length > 0) {
+        const blobMat = new THREE.MeshBasicMaterial({
+          map: blobTex,
+          transparent: true,
+          opacity: 0.42,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+        });
+        const blobGeo = new THREE.PlaneGeometry(1, 1);
+        blobGeo.rotateX(-Math.PI / 2);
+        const blobInst = new THREE.InstancedMesh(blobGeo, blobMat, blobMatrices.length);
+        for (let i = 0; i < blobMatrices.length; i++) {
+          blobInst.setMatrixAt(i, blobMatrices[i]);
+        }
+        blobInst.instanceMatrix.needsUpdate = true;
+        blobInst.frustumCulled = false;
+        this.indoorFxGroup.add(blobInst);
+      }
+    }
+  }
+
+  /** Converts/restores matte non-metallic PBR materials to fast MeshLambertMaterial in eco tier (2–3x lighter shader!). */
+  private applyEcoLambertMode(enable: boolean) {
+    if (this.ecoLambertActive === enable) return;
+    this.ecoLambertActive = enable;
+    this.applyEcoLambertToSubtree(this.mapGroup, enable);
+    this.applyEcoLambertToSubtree(this.upperFloorGroup, enable);
+    this.applyEcoLambertToSubtree(this.rooftopGroup, enable);
+    this.applyEcoLambertToSubtree(this.fpCeilingGroup, enable);
+  }
+
+  private getOrCreateEcoLambert(src: THREE.MeshStandardMaterial): THREE.MeshLambertMaterial {
+    const key = [
+      src.color.getHexString(),
+      src.map?.uuid ?? '',
+      src.emissive.getHexString(),
+      src.emissiveIntensity.toFixed(2),
+      src.transparent ? src.opacity.toFixed(2) : '1',
+      src.side,
+    ].join('|');
+    let cached = this.ecoLambertCache.get(key);
+    if (!cached) {
+      const params: THREE.MeshLambertMaterialParameters = {
+        color: src.color.clone(),
+        side: src.side,
+        transparent: src.transparent,
+        opacity: src.opacity,
+        depthWrite: src.depthWrite,
+      };
+      if (src.map) params.map = src.map;
+      if (src.emissiveIntensity > 0.001) {
+        params.emissive = src.emissive.clone();
+        params.emissiveIntensity = src.emissiveIntensity;
+      }
+      cached = new THREE.MeshLambertMaterial(params);
+      this.sharedMaterialSet.add(cached);
+      this.ecoLambertCache.set(key, cached);
+    }
+    return cached;
+  }
+
+  private applyEcoLambertToSubtree(root: THREE.Object3D, enable: boolean) {
+    const dynamicMats = new Set<THREE.Material>();
+    for (const rig of this.carRigMap.values()) {
+      dynamicMats.add(rig.brakeLightMat);
+      dynamicMats.add(rig.reverseLightMat);
+    }
+    for (const rm of this.roofMaterials) dynamicMats.add(rm);
+    if (this.trofferLedMat) dynamicMats.add(this.trofferLedMat);
+
+    const canConvert = (m: THREE.Material): m is THREE.MeshStandardMaterial =>
+      m instanceof THREE.MeshStandardMaterial &&
+      !dynamicMats.has(m) &&
+      m.metalness < 0.35 &&
+      m.roughness >= 0.45 &&
+      !m.transparent &&
+      !m.onBeforeCompile.toString().includes('uTime');
+
+    root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh) || !obj.material) return;
+      if (enable) {
+        if (this.originalPbrMats.has(obj)) return;
+        if (Array.isArray(obj.material)) {
+          let changed = false;
+          const next = obj.material.map((m) => {
+            if (canConvert(m)) {
+              changed = true;
+              return this.getOrCreateEcoLambert(m);
+            }
+            return m;
+          });
+          if (changed) {
+            this.originalPbrMats.set(obj, obj.material);
+            obj.material = next;
+          }
+        } else if (canConvert(obj.material)) {
+          this.originalPbrMats.set(obj, obj.material);
+          obj.material = this.getOrCreateEcoLambert(obj.material);
+        }
+      } else {
+        const orig = this.originalPbrMats.get(obj);
+        if (orig) {
+          obj.material = orig;
+          this.originalPbrMats.delete(obj);
+        }
+      }
+    });
   }
 
   /** Disables per-frame matrix recomputation on static architectural subtrees. */
@@ -13932,14 +14748,14 @@ export class World3DEngine {
       addLightPanel(lx, 1110, 1.55, 0.44);
     }
 
-    // Balanced warm-neutral interior ceiling bounce lights (active only in 1st-person)
-    const fillIntensity = isNight ? 12 : isSunset ? 6.8 : 7.4;
-    const fillColor = isNight ? '#FFE5B8' : isSunset ? '#FFE9CC' : '#FFF8EC';
-    const roomLight1 = new THREE.PointLight(fillColor, fillIntensity, 22, 1.25);
+    // Dim, atmospheric interior ceiling bounce lights (active only in 1st-person)
+    const fillIntensity = isNight ? 6.2 : isSunset ? 3.4 : 3.2;
+    const fillColor = isNight ? '#FFE2B0' : isSunset ? '#FFE6C4' : '#F4EFE4';
+    const roomLight1 = new THREE.PointLight(fillColor, fillIntensity, 18, 1.55);
     roomLight1.position.set(820 * this.s, ceilY - 0.3, 640 * this.s);
-    const roomLight2 = new THREE.PointLight(fillColor, fillIntensity * 1.05, 22, 1.25);
+    const roomLight2 = new THREE.PointLight(fillColor, fillIntensity * 0.95, 18, 1.55);
     roomLight2.position.set(1310 * this.s, ceilY - 0.3, 640 * this.s);
-    const hallLight = new THREE.PointLight(fillColor, fillIntensity * 0.72, 18, 1.35);
+    const hallLight = new THREE.PointLight(fillColor, fillIntensity * 0.58, 15, 1.65);
     hallLight.position.set(1024 * this.s, ceilY - 0.3, 1110 * this.s);
     this.fpCeilingGroup.add(roomLight1, roomLight2, hallLight);
   }
@@ -14003,6 +14819,7 @@ export class World3DEngine {
     this.clearGroup(this.cloudGroup);
     this.clearGroup(this.horizonHillsGroup);
     this.clearGroup(this.fpCeilingGroup);
+    this.clearGroup(this.indoorFxGroup);
     this.roofMaterials.length = 0;
     this.clearGroup(this.dimBracketGroup);
     this.clearGroup(this.zoneHighlightGroup);
@@ -14033,6 +14850,8 @@ export class World3DEngine {
     this.labelTexCache.clear();
     for (const m of this.sharedMaterialPool.values()) m.dispose();
     this.sharedMaterialPool.clear();
+    for (const lm of this.ecoLambertCache.values()) lm.dispose();
+    this.ecoLambertCache.clear();
     this.sharedMaterialSet.clear();
     this.pathLineMat.dispose();
     this.skidMesh.geometry.dispose();
