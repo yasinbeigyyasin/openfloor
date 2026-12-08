@@ -4927,12 +4927,24 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     );
     const map = applyCustomMapPatch(raw.patch);
 
-    // 1. Every single hinged door starts closed (`doorOpen === false`) — 21 school + 2 football-side café doors
+    // 1. Every single hinged door starts closed (`doorOpen === false`) — 21 school + 1 rooftop penthouse door
     const doors = map.furniture.filter((f) => isDoorItemKind(f.kind));
-    expect(doors.length).toBe(23);
+    expect(doors.length).toBe(22);
     for (const d of doors) {
       expect(d.doorOpen).toBe(false);
     }
+
+    // 1b. Main online map carries all 5 drivable Iranian cars, 8 custom photo frames, and 2 flags (surviving server sanitize)
+    const { DRIVABLE_CAR_KINDS } = await import('../../../shared/carKinds');
+    const { sanitizeCustomMap } = await import('../../../server/rooms');
+    const clean = sanitizeCustomMap(raw.patch);
+    expect(clean).not.toBeNull();
+    expect(clean!.furniture.length).toBe(raw.patch.furniture.length);
+    for (const carKind of DRIVABLE_CAR_KINDS) {
+      expect(clean!.furniture.some((f) => f.kind === carKind), `missing ${carKind}`).toBe(true);
+    }
+    expect(clean!.furniture.filter((f) => f.kind === 'photo_frame' && Boolean(f.imageUrl)).length).toBe(8);
+    expect(clean!.furniture.filter((f) => f.kind === 'flag_pole' || f.kind === 'wall_flag').length).toBe(2);
 
     // 2. Sealed north west-wing floor gap (3 lockers in NW F1 classroom stay on 0.45m plinth)
     expect(getFloorElevation(map, 7810, 7774, 0.45)).toBeCloseTo(0.45, 2);
@@ -4959,9 +4971,10 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     const l1EastMid = findEnclosedRoomAt(idx, 1, 8500, 8950, 0);
     expect(l1EastMid).not.toBeNull();
     expect(l1EastMid!.doorIds.length).toBe(1);
-    // Hallway-side noticeboard stays visible outside closed classrooms
-    const hallNotice = map.furniture.find((f) => f.id === 'item_mxcci9qm_s4il')!;
-    expect(findRoomForFurniture(idx, hallNotice)).toBeNull();
+    // Courtyard flagpole stays visible outside closed classrooms
+    const yardFlag = map.furniture.find((f) => f.kind === 'flag_pole')!;
+    expect(yardFlag).toBeDefined();
+    expect(findRoomForFurniture(idx, yardFlag)).toBeNull();
     // Majority of classroom seats & furniture are culled while doors stay closed
     const culledSeats = map.seats.filter(
       (s) => findEnclosedRoomAt(idx, s.level === 2 ? 2 : s.level === 1 ? 1 : 0, s.x, s.y, 1) !== null,
@@ -5143,7 +5156,7 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
 
     // Procedural fluorescent ceiling fixtures & glass window floor pools generated automatically
     expect(idx.ceilingLights.length).toBeGreaterThanOrEqual(12);
-    expect(idx.roofRects.length).toBe(15); // 14 school roof slabs + 1 football-side café roof slab
+    expect(idx.roofRects.length).toBe(26); // F1, F2 & rooftop penthouse roof slabs
     expect(idx.glassWindows.length).toBeGreaterThan(0);
 
     // 1. Outdoor east courtyard & west soccer grass stay bright (indoor === 0)
@@ -5455,7 +5468,10 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     const { hasWallOrClosedDoorBetween } = await import('../geometry');
 
     const raw = JSON.parse(
-      fs.readFileSync(path.resolve(process.cwd(), 'public/online-map.openfloor.json'), 'utf8'),
+      fs.readFileSync(
+        path.resolve(process.cwd(), 'src/engine/__tests__/fixtures/school-cafe-map.openfloor.json'),
+        'utf8',
+      ),
     );
     const map = applyCustomMapPatch(raw.patch);
 
@@ -5587,6 +5603,10 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     const raw = JSON.parse(
       fs.readFileSync(path.resolve(process.cwd(), 'public/online-map.openfloor.json'), 'utf8'),
     );
+    const boards = raw.patch.furniture.filter((f: { kind: string }) => f.kind === 'free_whiteboard');
+    expect(boards.length).toBeGreaterThanOrEqual(2);
+    const urlBoardId = boards[0].id as string;
+    const wbId = boards[1].id as string;
     const rm = new RoomManager({ playOnly: true, lockedMap: raw.patch });
     const makeSock = () => {
       const sent: import('../../../shared/protocol').ServerMessage[] = [];
@@ -5607,16 +5627,16 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     );
     rm.handleMessage(
       host.ws,
-      JSON.stringify({ type: 'board_set', boardId: 'cafe_live_screen', mode: 'url', url: 'javascript:alert(1)' }),
+      JSON.stringify({ type: 'board_set', boardId: urlBoardId, mode: 'url', url: 'javascript:alert(1)' }),
     );
     expect(host.sent.filter((m) => m.type === 'board_updated').length).toBe(0);
 
-    // Valid URL cast on café big screen persists for late joiners even after host disconnects!
+    // Valid URL cast on a school board persists for late joiners even after host disconnects!
     rm.handleMessage(
       host.ws,
       JSON.stringify({
         type: 'board_set',
-        boardId: 'cafe_live_screen',
+        boardId: urlBoardId,
         mode: 'url',
         url: 'https://example.com/match',
         label: 'Live Match',
@@ -5625,8 +5645,7 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     const upd1 = host.sent.find((m) => m.type === 'board_updated');
     expect(upd1 && upd1.type === 'board_updated' && upd1.state?.url).toBe('https://example.com/match');
 
-    // Host also starts screen share on a classroom whiteboard + pushes a JPEG fallback frame
-    const wbId = raw.patch.furniture.find((f: { kind: string }) => f.kind === 'free_whiteboard').id;
+    // Host also starts screen share on a second classroom whiteboard + pushes a JPEG fallback frame
     rm.handleMessage(host.ws, JSON.stringify({ type: 'board_set', boardId: wbId, mode: 'screen', label: 'My Tab' }));
     const fakeFrame = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2w==';
     rm.handleMessage(host.ws, JSON.stringify({ type: 'board_frame', boardId: wbId, dataUrl: fakeFrame }));
@@ -5635,7 +5654,7 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     const guest = makeSock();
     rm.handleMessage(guest.ws, JSON.stringify({ type: 'join', roomId: 'school', name: 'Friend13', mapId: 'blank' }));
     const welcome = guest.sent.find((m) => m.type === 'welcome');
-    expect(welcome && welcome.type === 'welcome' && welcome.liveBoards?.cafe_live_screen?.url).toBe(
+    expect(welcome && welcome.type === 'welcome' && welcome.liveBoards?.[urlBoardId]?.url).toBe(
       'https://example.com/match',
     );
     expect(welcome && welcome.type === 'welcome' && welcome.liveBoards?.[wbId]?.mode).toBe('screen');
@@ -5643,11 +5662,11 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
       true,
     );
 
-    // When host leaves, live screen share auto-clears while URL board remains visible for everyone in the café!
+    // When host leaves, live screen share auto-clears while URL board remains visible for everyone!
     rm.handleDisconnect(host.ws);
     expect(guest.sent.some((m) => m.type === 'board_updated' && m.boardId === wbId && m.state === null)).toBe(true);
     expect(
-      guest.sent.some((m) => m.type === 'board_updated' && m.boardId === 'cafe_live_screen' && m.state === null),
+      guest.sent.some((m) => m.type === 'board_updated' && m.boardId === urlBoardId && m.state === null),
     ).toBe(false);
   });
 
