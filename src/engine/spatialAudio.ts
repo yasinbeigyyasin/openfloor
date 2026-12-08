@@ -431,6 +431,11 @@ export class SpatialAudioEngine {
     const audioTracks = stream.getAudioTracks();
     if (audioTracks.length === 0) return;
     const primaryTrack = audioTracks[0];
+    try {
+      primaryTrack.enabled = true;
+    } catch {
+      // ignore read-only tracks
+    }
     const existing = this.screenAudios.get(peerId);
     if (existing && existing.trackId === primaryTrack.id && primaryTrack.readyState === 'live') {
       if (existing.keepAliveAudio.paused) {
@@ -515,10 +520,21 @@ export class SpatialAudioEngine {
     }
   }
 
+  private lastScreenPlayKick = new Map<string, number>();
+
   public updateScreenAudioSpatial(peerId: string, x: number, y: number, link: AcousticLink) {
     const rec = this.screenAudios.get(peerId);
     if (!rec) return;
     const mult = this.screenVolumeOverrides.get(peerId) ?? 1;
+    // Periodically retry paused keepAliveAudio when audible (recovers cleanly after autoplay unlock)
+    if (link.audible && rec.keepAliveAudio.paused) {
+      const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const prev = this.lastScreenPlayKick.get(peerId) ?? 0;
+      if (nowMs - prev > 1400) {
+        this.lastScreenPlayKick.set(peerId, nowMs);
+        void rec.keepAliveAudio.play().catch(() => {});
+      }
+    }
     const ctxRunning = this.ctx && this.ctx.state === 'running';
     if (rec.directFallback || !ctxRunning) {
       rec.keepAliveAudio.muted = false;

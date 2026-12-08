@@ -6857,4 +6857,72 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(upd?.state?.url).toBe('https://www.aparat.com/v/abc123');
     expect(upd?.state?.label).toBe('موزیک حیاط');
   });
+
+  it('71. WebRTCMesh keeps remote tab/screen audio track even before metadata arrives or while initially muted, and drops it only on explicit null', async () => {
+    const { WebRTCMesh } = await import('../webrtc');
+
+    class FakeMediaStream {
+      tracks: MediaStreamTrack[];
+      constructor(tracks: MediaStreamTrack[] = []) {
+        this.tracks = tracks;
+      }
+      getAudioTracks() {
+        return this.tracks.filter((t) => t.kind === 'audio');
+      }
+    }
+    const prevMS = (globalThis as Record<string, unknown>).MediaStream;
+    (globalThis as Record<string, unknown>).MediaStream = FakeMediaStream;
+
+    try {
+      const bundles: Array<{ audio: number; screenAudio: number }> = [];
+      const mesh = new WebRTCMesh({
+        sendSignal: () => {},
+        onRemoteMedia: (_pid, b) => {
+          bundles.push({
+            audio: b.audioStream ? b.audioStream.getAudioTracks().length : 0,
+            screenAudio: b.screenAudioStream ? b.screenAudioStream.getAudioTracks().length : 0,
+          });
+        },
+        onPeerClosed: () => {},
+      });
+
+      const micTrack = { id: 'mic_rx_1', kind: 'audio', readyState: 'live', muted: false } as unknown as MediaStreamTrack;
+      // Chromium often marks a newly negotiated screenAudio receiver track `muted: true` before `<audio>` attaches
+      const tabTrack = { id: 'tab_rx_2', kind: 'audio', readyState: 'live', muted: true } as unknown as MediaStreamTrack;
+
+      const fakeEntry = {
+        peerId: 'peer_b',
+        pc: { connectionState: 'connected' },
+        audioTransceiver: { receiver: { track: micTrack } },
+        remoteAudioTracks: new Map<string, MediaStreamTrack>([
+          [micTrack.id, micTrack],
+          [tabTrack.id, tabTrack],
+        ]),
+        remoteAudioTrackId: null,
+        remoteAudioStream: null,
+        remoteScreenAudioTrackId: undefined as string | null | undefined,
+        remoteScreenAudioStreamTrackId: null,
+        remoteScreenAudioStream: null,
+        remoteVideoTracks: new Map(),
+        remoteScreenTrackId: null,
+      };
+
+      const emit = (mesh as unknown as { emitBundle: (e: typeof fakeEntry) => void }).emitBundle.bind(mesh);
+      // 1. Before any `screenAudioTrackId` signaling message arrives, secondary audio track MUST emit!
+      emit(fakeEntry);
+      expect(bundles.at(-1)).toEqual({ audio: 1, screenAudio: 1 });
+
+      // 2. Even if sender's track.id differs from receiver's local track.id (e.g. after replaceTrack / Safari), still emits!
+      fakeEntry.remoteScreenAudioTrackId = 'sender_uuid_different';
+      emit(fakeEntry);
+      expect(bundles.at(-1)).toEqual({ audio: 1, screenAudio: 1 });
+
+      // 3. Only when presenter explicitly sends `screenAudioTrackId: null` does secondary audio track clear
+      fakeEntry.remoteScreenAudioTrackId = null;
+      emit(fakeEntry);
+      expect(bundles.at(-1)).toEqual({ audio: 1, screenAudio: 0 });
+    } finally {
+      (globalThis as Record<string, unknown>).MediaStream = prevMS;
+    }
+  });
 });

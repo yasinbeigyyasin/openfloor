@@ -426,6 +426,11 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   const gameAudioRef = useRef<GameAudioEngine | null>(null);
   const laptopIframeGainRef = useRef<Map<string, number>>(new Map());
   const lastYtVolSentRef = useRef<Map<string, number>>(new Map());
+  const ytListeningSentRef = useRef<Set<string>>(new Set());
+  const theaterIframeSlotRef = useRef<HTMLDivElement | null>(null);
+  const [localScreenHasAudio, setLocalScreenHasAudio] = useState(false);
+  const [localScreenMonitor, setLocalScreenMonitor] = useState(false);
+  const localScreenMonitorRef = useRef(false);
   const lastFootPosRef = useRef<{ x: number; y: number }>({ x: Number.NaN, y: Number.NaN });
   const [liveFps, setLiveFps] = useState(0);
   const updateSettings = useCallback((patch: Partial<SpaceSettings>) => {
@@ -2851,6 +2856,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       localScreenAudioTrackRef.current.stop();
       localScreenAudioTrackRef.current = null;
     }
+    audioEngine.detachScreenAudio(selfRef.current.id);
+    localScreenMonitorRef.current = false;
+    setLocalScreenMonitor(false);
+    setLocalScreenHasAudio(false);
     localScreenStreamRef.current = null;
     screenOnRef.current = false;
     setScreenOn(false);
@@ -2887,6 +2896,13 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     (boardId: string, url: string, label?: string) => {
       const parsed = parseLiveBoardUrl(url);
       if (!parsed) return;
+      void audioEngine.resume();
+      if (mutedBoardsRef.current[boardId]) {
+        const nextM = { ...mutedBoardsRef.current };
+        delete nextM[boardId];
+        mutedBoardsRef.current = nextM;
+        setMutedBoards(nextM);
+      }
       if (activeCastBoardIdRef.current === boardId && screenOnRef.current) {
         activeCastBoardIdRef.current = null;
         void stopScreenShare();
@@ -2932,6 +2948,15 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         localScreenAudioTrackRef.current = null;
       }
       const dims = LIVE_BOARD_RESOLUTIONS[resolution];
+      // Unlock Web Audio right on the user's click gesture so shared tab audio plays immediately
+      void audioEngine.resume();
+      if (mutedBoardsRef.current[boardId]) {
+        const nextM = { ...mutedBoardsRef.current };
+        delete nextM[boardId];
+        mutedBoardsRef.current = nextM;
+        setMutedBoards(nextM);
+      }
+
       const videoConstraints: MediaTrackConstraints = {
         width: { ideal: dims.width },
         height: { ideal: dims.height },
@@ -2942,18 +2967,30 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         const name = err instanceof DOMException ? err.name : '';
         return name === 'NotAllowedError' || name === 'AbortError' || name === 'NotFoundError';
       };
+      const supported =
+        typeof navigator.mediaDevices.getSupportedConstraints === 'function'
+          ? (navigator.mediaDevices.getSupportedConstraints() as Record<string, boolean | undefined>)
+          : {};
+      const canSuppressRawTab = Boolean(supported.suppressLocalAudioPlayback);
       let s: MediaStream;
       try {
-        // Music-grade tab/system audio capture; keep presenter's original tab audible and mute in-game playback!
+        // Music-grade tab/system audio capture. When Chrome supports `suppressLocalAudioPlayback`,
+        // ask it to suppress raw unspatialized tab audio so the presenter hears their own cast
+        // spatially through the school's wall PA speakers / whiteboard with ZERO echo or double audio!
+        const audioOpts: Record<string, unknown> = {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+        };
+        if (canSuppressRawTab) {
+          audioOpts.suppressLocalAudioPlayback = true;
+        }
         const opts = {
           video: videoConstraints,
-          audio: {
-            echoCancellation: false,
-            noiseSuppression: false,
-            autoGainControl: false,
-            suppressLocalAudioPlayback: false,
-          } as MediaTrackConstraints,
+          audio: audioOpts as MediaTrackConstraints,
           systemAudio: 'include',
+          surfaceSwitching: 'include',
+          selfBrowserSurface: 'exclude',
         } as DisplayMediaStreamOptions;
         s = await navigator.mediaDevices.getDisplayMedia(opts);
       } catch (err1) {
@@ -2974,15 +3011,25 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       const track = s.getVideoTracks()[0];
       if (!track) throw new Error('no_track');
       const screenAudioTrack = s.getAudioTracks()[0] ?? null;
+      let suppressedRawTab = false;
       if (screenAudioTrack) {
         try {
+          screenAudioTrack.enabled = true;
           if ('contentHint' in screenAudioTrack) screenAudioTrack.contentHint = 'music';
+          const settingsObj = screenAudioTrack.getSettings?.() as
+            | (MediaTrackSettings & { suppressLocalAudioPlayback?: boolean })
+            | undefined;
+          suppressedRawTab = settingsObj?.suppressLocalAudioPlayback === true;
         } catch {
           // ignore
         }
         screenAudioTrack.onended = () => {
           if (localScreenAudioTrackRef.current?.id === screenAudioTrack.id) {
             localScreenAudioTrackRef.current = null;
+            audioEngine.detachScreenAudio(selfRef.current.id);
+            localScreenMonitorRef.current = false;
+            setLocalScreenMonitor(false);
+            setLocalScreenHasAudio(false);
             void meshRef.current?.setLocalTracks({ screenAudio: null });
             void liveKitRef.current?.setLocalTracks({ screenAudio: null });
           }
@@ -2993,7 +3040,18 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       };
       localScreenTrackRef.current = track;
       localScreenAudioTrackRef.current = screenAudioTrack;
-      // Keep local preview video-only so the presenter NEVER hears their own cast inside the game!
+      setLocalScreenHasAudio(Boolean(screenAudioTrack));
+      if (screenAudioTrack && suppressedRawTab) {
+        // Route presenter's own suppressed tab track through SpatialAudioEngine so they hear it from the board / wall speakers!
+        audioEngine.attachScreenAudio(selfRef.current.id, new MediaStream([screenAudioTrack]));
+        localScreenMonitorRef.current = true;
+        setLocalScreenMonitor(true);
+      } else {
+        audioEngine.detachScreenAudio(selfRef.current.id);
+        localScreenMonitorRef.current = false;
+        setLocalScreenMonitor(false);
+      }
+      // Keep local preview video-only so the <video> element never doubles SpatialAudioEngine
       localScreenStreamRef.current = new MediaStream([track]);
       screenOnRef.current = true;
       setScreenOn(true);
@@ -3009,15 +3067,19 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       const fa = localeRef.current === 'fa';
       if (screenAudioTrack) {
         pushToast(
-          fa
-            ? '🔊 پخش زنده با صدا برای بقیه فعال شد (برای شما از داخل بازی بی‌صداست تا اکو نشود)'
-            : '🔊 Live cast with audio active for others (muted in-game for you)',
+          suppressedRawTab
+            ? fa
+              ? '🔊 پخش زنده با صدا روی بلندگوها و تخته فعال شد (هم برای شما و هم برای بقیه!)'
+              : '🔊 Live cast with spatial audio active from the board & speakers!'
+            : fa
+              ? '🔊 پخش زنده با صدا فعال شد (برای شنیدن از بلندگوهای بازی، روی 🔊 کنار تخته/لپ‌تاپ بزنید)'
+              : '🔊 Live cast with audio active (tap 🔊 on the board bar to also route locally)',
         );
       } else {
         pushToast(
           fa
-            ? '🔇 صدای تب انتخاب نشد — برای پخش صدا، هنگام انتخاب تب تیک «Share tab audio» را بزنید'
-            : '🔇 No tab audio captured — check "Share tab audio" in the picker to share sound',
+            ? '⚠️ تب بدون صدا شیر شد! برای صدا، یک «Chrome Tab» انتخاب و تیک «Share tab audio» را روشن کنید.'
+            : '⚠️ No tab audio captured! Select a Browser Tab and enable "Share tab audio".',
         );
       }
 
@@ -4417,7 +4479,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
           if (st.mode === 'screen') {
             boardHandledPresenters.add(st.presenterId);
-            if (!isSelfPresenter && audioEngine.hasScreenAudio(st.presenterId)) {
+            const routeAudio = isSelfPresenter
+              ? localScreenMonitorRef.current && audioEngine.hasScreenAudio(self.id)
+              : audioEngine.hasScreenAudio(st.presenterId);
+            if (routeAudio) {
               const effLink = isMutedByViewer
                 ? { ...boardLink, audible: false, gain: 0 }
                 : inTheater
@@ -4440,32 +4505,58 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           } else if (st.mode === 'url' && st.url) {
             const parsed = parseLiveBoardUrl(st.url);
             if (parsed?.mediaKind === 'video' || parsed?.mediaKind === 'audio') {
-              // On media_laptop, let the presenter also hear URL music/video from the PA speakers (unless muted or in Theater)
-              const selfMute = isSelfPresenter && !isLaptop;
-              const mute3d = selfMute || isMutedByViewer || inTheater || !boardLink.audible;
+              // In URL mode no separate browser tab is playing, so BOTH presenter & viewers hear audio!
+              // (Only mute 3D texture while Theater modal plays its own <video>/<audio> element.)
+              const mute3d = isMutedByViewer || inTheater || !boardLink.audible;
               world3dRef.current?.setBoardVideoAudio(st.boardId, {
                 muted: mute3d,
                 volume: mute3d ? 0 : Math.min(1, boardLink.gain * curSettings.masterVolume),
               });
-            } else if (isLaptop && parsed?.mediaKind === 'iframe') {
-              const effGain = isMutedByViewer || inTheater || !boardLink.audible
+            } else if (parsed?.mediaKind === 'iframe') {
+              // Keep BOTH media_laptop AND whiteboard iframes audible while within range (or full volume in Theater!)
+              const effGain = isMutedByViewer
                 ? 0
-                : Math.min(1, boardLink.gain * curSettings.masterVolume);
+                : inTheater
+                  ? Math.min(1, curSettings.masterVolume)
+                  : boardLink.audible
+                    ? Math.min(1, boardLink.gain * curSettings.masterVolume)
+                    : 0;
               nextLaptopGains.set(st.boardId, effGain);
-              // Smoothly control YouTube iframe volume via official postMessage API based on speaker proximity!
+              // Smoothly control YouTube iframe volume via official postMessage API based on board / speaker proximity!
               if (parsed.host === 'youtube.com') {
                 const el = iframeOverlayElsRef.current.get(st.boardId);
                 const iframe = el?.querySelector('iframe');
                 const volInt = Math.round(effGain * 100);
-                if (iframe?.contentWindow && lastYtVolSentRef.current.get(st.boardId) !== volInt) {
-                  lastYtVolSentRef.current.set(st.boardId, volInt);
-                  try {
-                    iframe.contentWindow.postMessage(
-                      JSON.stringify({ event: 'command', func: 'setVolume', args: [volInt] }),
-                      '*',
-                    );
-                  } catch {
-                    // ignore cross-origin postMessage restriction
+                if (iframe?.contentWindow) {
+                  if (!ytListeningSentRef.current.has(st.boardId)) {
+                    ytListeningSentRef.current.add(st.boardId);
+                    try {
+                      iframe.contentWindow.postMessage(
+                        JSON.stringify({ event: 'listening', id: st.boardId }),
+                        '*',
+                      );
+                    } catch {
+                      // ignore
+                    }
+                  }
+                  if (lastYtVolSentRef.current.get(st.boardId) !== volInt) {
+                    lastYtVolSentRef.current.set(st.boardId, volInt);
+                    try {
+                      iframe.contentWindow.postMessage(
+                        JSON.stringify({
+                          event: 'command',
+                          func: volInt > 0 ? 'unMute' : 'mute',
+                          args: [],
+                        }),
+                        '*',
+                      );
+                      iframe.contentWindow.postMessage(
+                        JSON.stringify({ event: 'command', func: 'setVolume', args: [volInt] }),
+                        '*',
+                      );
+                    } catch {
+                      // ignore cross-origin postMessage restriction
+                    }
                   }
                 }
               }
@@ -4541,7 +4632,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           }
         }
 
-        // Also subscribe to any live board screen presenter when standing inside the board's room/zone or near the screen
+        // Also subscribe to any live board / media_laptop screen presenter when standing inside the board's room/zone,
+        // near the screen itself, OR within broadcast range of ANY placed wall/stand PA speaker!
+        const speakerConnectDist =
+          Math.max(disconnectDist, Math.round(2150 * scaleFactor)) + Math.round(360 * scaleFactor);
         for (const st of Object.values(liveBoardsRef.current)) {
           if (st.mode !== 'screen' || !st.presenterId || st.presenterId === self.id) continue;
           if (!peersRef.current.has(st.presenterId)) continue;
@@ -4552,7 +4646,19 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           const bZone = findZoneAt(curMap, bx, by);
           const sameBoardZone = Boolean(selfZone && bZone && selfZone.id === bZone.id);
           const nearBoardScreen = Math.hypot(bx - self.x, by - self.y) <= disconnectDist + 260;
-          if (sameBoardZone || nearBoardScreen) {
+          let nearLinkedSpeaker = false;
+          if (isMediaLaptopKind(furn.kind)) {
+            for (const sp of curMap.furniture) {
+              if (!isSpeakerKind(sp.kind)) continue;
+              const sx = sp.x + sp.w * 0.5;
+              const sy = sp.y + sp.h * 0.5;
+              if (Math.hypot(sx - self.x, sy - self.y) <= speakerConnectDist) {
+                nearLinkedSpeaker = true;
+                break;
+              }
+            }
+          }
+          if (sameBoardZone || nearBoardScreen || nearLinkedSpeaker) {
             nextSet.add(st.presenterId);
           }
         }
@@ -4682,28 +4788,62 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 locale: localeRef.current,
               });
 
-              // Zero-React-rerender 60fps CSS3D matrix3d homography alignment for live 16:9 (1920×1080 / 1280×720) iframe websites!
-              const modalOpen = Boolean(openBoardModalRef.current);
+              // Zero-React-rerender 60fps persistent iframe positioning:
+              // - In Theater view: docks flush & interactive (`pointer-events: auto`, `z-index: 125`) over the modal slot
+              // - In 3D world: CSS3D `matrix3d` homography on the board/laptop screen
+              // - Out of frustum while audible (near whiteboard OR any wall speaker): kept alive at opacity 0 (NOT display:none!)
+              //   so the browser NEVER pauses/reloads audio when closing the modal or turning around!
+              const openM = openBoardModalRef.current;
               const resDims = LIVE_BOARD_RESOLUTIONS[boardResolutionRef.current];
               for (const [bid, el] of iframeOverlayElsRef.current.entries()) {
                 const st = curBoards[bid];
-                if (!st || st.mode !== 'url' || buildModeRef.current || modalOpen) {
+                if (!st || st.mode !== 'url' || buildModeRef.current) {
                   if (el.style.display !== 'none') el.style.display = 'none';
                   continue;
                 }
-                const proj = world3dRef.current.projectBoardOverlay(
-                  bid,
-                  curMap,
-                  resDims.width,
-                  resDims.height,
-                );
+                const inTheaterNow = openM?.boardId === bid && openM.view === 'theater';
+                const slot = inTheaterNow ? theaterIframeSlotRef.current : null;
+                if (inTheaterNow && slot) {
+                  const r = slot.getBoundingClientRect();
+                  if (r.width > 16 && r.height > 16) {
+                    el.style.display = 'block';
+                    el.style.opacity = '1';
+                    el.style.zIndex = '125';
+                    el.style.pointerEvents = 'auto';
+                    el.style.left = `${r.left}px`;
+                    el.style.top = `${r.top}px`;
+                    el.style.width = `${r.width}px`;
+                    el.style.height = `${r.height}px`;
+                    el.style.borderRadius = '12px';
+                    el.style.transform = 'none';
+                    const ifr = el.firstElementChild as HTMLIFrameElement | null;
+                    if (ifr && ifr.style.pointerEvents !== 'auto') ifr.style.pointerEvents = 'auto';
+                    continue;
+                  }
+                }
+                // Restore non-interactive 3D plane dimensions/zIndex when outside Theater
+                if (el.style.pointerEvents !== 'none') el.style.pointerEvents = 'none';
+                if (el.style.zIndex !== '5') el.style.zIndex = '5';
+                if (el.style.left !== '0px') el.style.left = '0px';
+                if (el.style.top !== '0px') el.style.top = '0px';
+                const wPx = `${resDims.width}px`;
+                const hPx = `${resDims.height}px`;
+                if (el.style.width !== wPx) el.style.width = wPx;
+                if (el.style.height !== hPx) el.style.height = hPx;
+                if (el.style.borderRadius !== '4px') el.style.borderRadius = '4px';
+                const ifr = el.firstElementChild as HTMLIFrameElement | null;
+                if (ifr && ifr.style.pointerEvents !== 'none') ifr.style.pointerEvents = 'none';
+
+                const audibleGain = laptopIframeGainRef.current.get(bid) ?? 0;
+                const proj = openM
+                  ? null
+                  : world3dRef.current.projectBoardOverlay(bid, curMap, resDims.width, resDims.height);
                 if (!proj) {
-                  // Keep media_laptop iframes alive (invisible 2x2 off-screen) while standing inside PA speaker range
-                  const lapGain = laptopIframeGainRef.current.get(bid) ?? 0;
-                  if (lapGain > 0.015) {
+                  // Keep in viewport at microscopic scale + opacity 0 while audible so Chromium keeps playing audio!
+                  if (audibleGain > 0.005 || inTheaterNow) {
                     el.style.display = 'block';
                     el.style.opacity = '0';
-                    el.style.transform = 'translate3d(-9999px, -9999px, 0) scale(0.01)';
+                    el.style.transform = 'translate3d(0px, 0px, 0px) scale(0.001)';
                   } else if (el.style.display !== 'none') {
                     el.style.display = 'none';
                   }
@@ -8573,62 +8713,68 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         className={`block w-full h-full touch-none ${pointerLocked ? 'cursor-none' : canvasCursor}`}
       />
 
-      {/* Live perspective-warped CSS3D iframe overlays synced directly onto 3D screens & whiteboards (0 React rerenders/frame!) */}
-      {is3D && !buildMode && !openBoardModal && (
-        <div className="pointer-events-none fixed inset-0 z-[5] overflow-hidden">
-          {Object.values(liveBoards).map((st) => {
-            if (st.mode !== 'url' || !st.url) return null;
-            const parsed = parseLiveBoardUrl(st.url);
-            if (!parsed || parsed.mediaKind !== 'iframe') return null;
-            // If this board sits inside an enclosed private zone (e.g. Café), only mount the live iframe
-            // when the player is inside that zone so its audio doesn't bleed across the entire campus!
-            const bFurn = map.furniture.find((it) => it.id === st.boardId);
-            const isLap = Boolean(bFurn && isMediaLaptopKind(bFurn.kind));
-            const bZone = bFurn
-              ? findZoneAt(map, bFurn.x + bFurn.w * 0.5, bFurn.y + bFurn.h * 0.5)
-              : null;
-            const hasPaSpeakers = isLap && map.furniture.some((it) => isSpeakerKind(it.kind));
-            if (bZone?.kind === 'private' && hud.zoneId !== bZone.id && !hasPaSpeakers) return null;
-            const iframeMuted = (st.presenterId === selfId && !isLap) || Boolean(mutedBoards[st.boardId]);
-            const iframeSrc = buildBoardIframeUrl(parsed.embedUrl, {
-              muted: iframeMuted,
-              autoplay: true,
-            });
-            return (
-              <div
-                key={`${st.boardId}:${iframeSrc}`}
-                ref={(el) => {
-                  if (el) iframeOverlayElsRef.current.set(st.boardId, el);
-                  else iframeOverlayElsRef.current.delete(st.boardId);
-                }}
-                style={{
-                  display: 'none',
-                  position: 'absolute',
-                  top: 0,
-                  left: 0,
-                  width: LIVE_BOARD_RESOLUTIONS[boardResolution].width,
-                  height: LIVE_BOARD_RESOLUTIONS[boardResolution].height,
-                  transformOrigin: '0 0',
-                  willChange: 'transform',
-                  overflow: 'hidden',
-                  borderRadius: 4,
-                  background: '#0b0f17',
-                }}
-              >
-                <iframe
-                  src={iframeSrc}
-                  title={st.label || parsed.host}
-                  className="pointer-events-none h-full w-full border-0"
-                  allow="autoplay; picture-in-picture; encrypted-media"
-                  sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
-                  referrerPolicy="no-referrer-when-downgrade"
-                  loading="lazy"
-                />
-              </div>
-            );
-          })}
-        </div>
-      )}
+      {/* Single persistent live iframe per active board/laptop — seamlessly docks into Theater modal OR warps onto 3D screens (never reloads/cuts audio when closing!) */}
+      {is3D && !buildMode &&
+        Object.values(liveBoards).map((st) => {
+          if (st.mode !== 'url' || !st.url) return null;
+          const parsed = parseLiveBoardUrl(st.url);
+          if (!parsed || parsed.mediaKind !== 'iframe') return null;
+          // If this board sits inside an enclosed private zone (e.g. Café), only mount the live iframe
+          // when the player is inside that zone (unless linked to campus PA wall speakers)
+          const bFurn = map.furniture.find((it) => it.id === st.boardId);
+          const isLap = Boolean(bFurn && isMediaLaptopKind(bFurn.kind));
+          const bZone = bFurn
+            ? findZoneAt(map, bFurn.x + bFurn.w * 0.5, bFurn.y + bFurn.h * 0.5)
+            : null;
+          const hasPaSpeakers = isLap && map.furniture.some((it) => isSpeakerKind(it.kind));
+          const isOpenThis = openBoardModal?.boardId === st.boardId && openBoardModal.view === 'theater';
+          if (bZone?.kind === 'private' && hud.zoneId !== bZone.id && !hasPaSpeakers && !isOpenThis) return null;
+          // URL mode has NO separate browser tab, so never mute the presenter automatically!
+          const iframeMuted = Boolean(mutedBoards[st.boardId]);
+          const iframeSrc = buildBoardIframeUrl(parsed.embedUrl, {
+            muted: iframeMuted,
+            autoplay: true,
+          });
+          return (
+            <div
+              key={`${st.boardId}:${iframeSrc}`}
+              ref={(el) => {
+                if (el) {
+                  iframeOverlayElsRef.current.set(st.boardId, el);
+                } else {
+                  iframeOverlayElsRef.current.delete(st.boardId);
+                  ytListeningSentRef.current.delete(st.boardId);
+                  lastYtVolSentRef.current.delete(st.boardId);
+                }
+              }}
+              style={{
+                display: 'none',
+                position: 'fixed',
+                top: 0,
+                left: 0,
+                zIndex: 5,
+                pointerEvents: 'none',
+                width: LIVE_BOARD_RESOLUTIONS[boardResolution].width,
+                height: LIVE_BOARD_RESOLUTIONS[boardResolution].height,
+                transformOrigin: '0 0',
+                willChange: 'transform',
+                overflow: 'hidden',
+                borderRadius: 4,
+                background: '#0b0f17',
+              }}
+            >
+              <iframe
+                src={iframeSrc}
+                title={st.label || parsed.host}
+                style={{ pointerEvents: 'none' }}
+                className="h-full w-full border-0 bg-white"
+                allow="autoplay; fullscreen; picture-in-picture; encrypted-media; speaker-selection"
+                sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-presentation"
+                referrerPolicy="no-referrer-when-downgrade"
+              />
+            </div>
+          );
+        })}
 
       {/* Subtle First-Person crosshair & ESC indicator only while pointer lock is active */}
       {pointerLocked && is3D && cameraMode === 'first_person' && !buildMode && (
@@ -9945,7 +10091,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                   </kbd>
                 )}
               </button>
-              {bState && bState.presenterId !== selfId && (
+              {bState && (bState.mode === 'url' || bState.presenterId !== selfId) && (
                 <button
                   type="button"
                   onClick={() => toggleBoardMute(bId)}
@@ -9961,6 +10107,40 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                   className="inline-flex items-center justify-center rounded-full border border-white/20 bg-white/12 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/22 transition cursor-pointer"
                 >
                   {mutedBoards[bId] ? '🔇' : '🔊'}
+                </button>
+              )}
+              {bState && bState.mode === 'screen' && bState.presenterId === selfId && localScreenHasAudio && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const tr = localScreenAudioTrackRef.current;
+                    if (!tr) return;
+                    void audioEngine.resume();
+                    const next = !localScreenMonitorRef.current;
+                    localScreenMonitorRef.current = next;
+                    setLocalScreenMonitor(next);
+                    if (next) {
+                      audioEngine.attachScreenAudio(selfRef.current.id, new MediaStream([tr]));
+                    } else {
+                      audioEngine.detachScreenAudio(selfRef.current.id);
+                    }
+                  }}
+                  title={
+                    localScreenMonitor
+                      ? locale === 'fa'
+                        ? 'قطع صدای بلندگوها برای خودتان'
+                        : 'Stop in-game monitoring of your tab'
+                      : locale === 'fa'
+                        ? 'پخش صدای تب از بلندگوهای بازی برای خودتان'
+                        : 'Hear your shared tab spatially from the speakers'
+                  }
+                  className={`inline-flex items-center justify-center rounded-full border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                    localScreenMonitor
+                      ? 'border-emerald-400/45 bg-emerald-500/25 text-emerald-200 hover:bg-emerald-500/35'
+                      : 'border-white/20 bg-white/12 text-white hover:bg-white/22'
+                  }`}
+                >
+                  {localScreenMonitor ? '🔊' : '🔇'}
                 </button>
               )}
               {bState && (
@@ -10026,6 +10206,32 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             hasScreenAudio={remoteHasScreenAudio}
             isLaptop={isLap}
             speakerCount={speakerCount}
+            localScreenHasAudio={localScreenHasAudio}
+            localMonitorAudio={localScreenMonitor}
+            onToggleLocalMonitorAudio={() => {
+              const tr = localScreenAudioTrackRef.current;
+              if (!tr) return;
+              void audioEngine.resume();
+              const next = !localScreenMonitorRef.current;
+              localScreenMonitorRef.current = next;
+              setLocalScreenMonitor(next);
+              if (next) {
+                audioEngine.attachScreenAudio(selfRef.current.id, new MediaStream([tr]));
+              } else {
+                audioEngine.detachScreenAudio(selfRef.current.id);
+              }
+            }}
+            externalIframeHost={is3D && !buildMode}
+            onTheaterSlotEl={(el) => {
+              theaterIframeSlotRef.current = el;
+            }}
+            onViewChange={(nextView) => {
+              setOpenBoardModal((prev) =>
+                prev && prev.boardId === bId && prev.view !== nextView
+                  ? { ...prev, view: nextView }
+                  : prev,
+              );
+            }}
             initialView={openBoardModal.view}
             onCastUrl={castBoardUrl}
             onStartScreenCast={startBoardScreenCast}

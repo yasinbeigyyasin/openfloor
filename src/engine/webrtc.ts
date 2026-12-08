@@ -263,7 +263,8 @@ interface PeerConnEntry {
   remoteAudioTracks: Map<string, MediaStreamTrack>;
   remoteAudioTrackId: string | null;
   remoteAudioStream: MediaStream | null;
-  remoteScreenAudioTrackId: string | null;
+  /** `undefined` = not signaled yet (allow secondary audio track); `null` = explicitly stopped by presenter */
+  remoteScreenAudioTrackId: string | null | undefined;
   remoteScreenAudioStreamTrackId: string | null;
   remoteScreenAudioStream: MediaStream | null;
   remoteVideoTracks: Map<string, MediaStreamTrack>;
@@ -732,7 +733,7 @@ export class WebRTCMesh {
       remoteAudioTracks: new Map(),
       remoteAudioTrackId: null,
       remoteAudioStream: null,
-      remoteScreenAudioTrackId: null,
+      remoteScreenAudioTrackId: undefined,
       remoteScreenAudioStreamTrackId: null,
       remoteScreenAudioStream: null,
       remoteVideoTracks: new Map(),
@@ -949,7 +950,7 @@ export class WebRTCMesh {
       }
     }
 
-    // If presenter explicitly stopped tab audio (`remoteScreenAudioTrackId === null`), drop secondary audio track
+    // Only drop secondary audio track if the presenter EXPLICITLY signaled `screenAudioTrackId: null`
     if (entry.remoteScreenAudioTrackId === null) {
       scrAudioTrack = null;
     }
@@ -963,8 +964,10 @@ export class WebRTCMesh {
       audioStream = entry.remoteAudioStream;
     }
 
+    // Do NOT gate on `!scrAudioTrack.muted`: Chromium often leaves new WebRTC audio tracks
+    // flagged `muted` until attached to a live playing `<audio>` element!
     let screenAudioStream: MediaStream | null = null;
-    if (scrAudioTrack && !scrAudioTrack.muted) {
+    if (scrAudioTrack) {
       if (!entry.remoteScreenAudioStream || entry.remoteScreenAudioStreamTrackId !== scrAudioTrack.id) {
         entry.remoteScreenAudioStreamTrackId = scrAudioTrack.id;
         entry.remoteScreenAudioStream = new MediaStream([scrAudioTrack]);

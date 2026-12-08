@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ExternalLink,
   Globe,
@@ -38,8 +38,20 @@ interface LiveBoardModalProps {
   hasScreenAudio?: boolean;
   /** True when opened from a placeable `media_laptop` controlling map PA speakers. */
   isLaptop?: boolean;
-  /** Count of `pa_speaker` units currently placed on the map. */
+  /** Count of placed speakers (`wall_speaker` / `pa_speaker`) currently linked on the map. */
   speakerCount?: number;
+  /** For the local screen-cast presenter: whether the shared browser tab actually yielded an audio track. */
+  localScreenHasAudio?: boolean;
+  /** For the local screen-cast presenter: whether their own shared tab audio is playing spatially inside the game. */
+  localMonitorAudio?: boolean;
+  /** Toggle routing the presenter's own captured tab audio through the in-game spatial speakers/board. */
+  onToggleLocalMonitorAudio?: () => void;
+  /** When true (3D mode), SpaceView keeps a single persistent iframe alive across Theater & in-world playback so audio NEVER restarts/stops on close. */
+  externalIframeHost?: boolean;
+  /** Ref callback receiving the Theater viewport slot rect when `externalIframeHost` is active. */
+  onTheaterSlotEl?: (el: HTMLDivElement | null) => void;
+  /** Notifies parent when the user switches between `controls` and `theater` views. */
+  onViewChange?: (view: 'controls' | 'theater') => void;
   initialView: 'controls' | 'theater';
   onCastUrl: (boardId: string, url: string, label?: string) => void;
   onStartScreenCast: (boardId: string, resolution: LiveBoardResolution) => Promise<void> | void;
@@ -78,6 +90,12 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
   hasScreenAudio,
   isLaptop = false,
   speakerCount = 0,
+  localScreenHasAudio,
+  localMonitorAudio = false,
+  onToggleLocalMonitorAudio,
+  externalIframeHost = false,
+  onTheaterSlotEl,
+  onViewChange,
   initialView,
   onCastUrl,
   onStartScreenCast,
@@ -97,6 +115,25 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
   const muted = boardMuted !== undefined ? boardMuted : localMuted;
   const toggleMute = onToggleBoardMute ?? (() => setLocalMuted((m) => !m));
   const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  const onViewChangeRef = useRef(onViewChange);
+  onViewChangeRef.current = onViewChange;
+  const onTheaterSlotElRef = useRef(onTheaterSlotEl);
+  onTheaterSlotElRef.current = onTheaterSlotEl;
+
+  const handleSlotRef = useCallback((el: HTMLDivElement | null) => {
+    onTheaterSlotElRef.current?.(el);
+  }, []);
+
+  useEffect(() => {
+    onViewChangeRef.current?.(view);
+  }, [view]);
+
+  useEffect(() => {
+    return () => {
+      onTheaterSlotElRef.current?.(null);
+    };
+  }, []);
 
   const canShareTab =
     typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getDisplayMedia);
@@ -150,13 +187,9 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
     }
     setError(null);
     onCastUrl(boardId, parsed.originalUrl, labelInput.trim() || parsed.host);
-    if (isLaptop) {
-      // Open the interactive laptop window immediately so the user can browse/play inside it,
-      // then close anytime to keep audio playing through all map PA speakers while walking!
-      setView('theater');
-    } else {
-      onClose();
-    }
+    // Open the interactive theater view immediately so the user can click Play / browse directly inside
+    // the persistent iframe — closing afterward keeps audio playing seamlessly on the board & wall speakers!
+    setView('theater');
   };
 
   const handleShareScreen = async () => {
@@ -207,18 +240,52 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
             </span>
           </div>
           <div className="flex items-center gap-1.5">
-            {isPresenter && !(isLaptop && state.mode === 'url') ? (
-              <span
-                className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-white/12 bg-white/6 px-2.5 py-1.5 text-[11px] text-white/70"
-                title={
-                  fa
-                    ? 'چون خودتان پخش را گذاشته‌اید، صدای داخل بازی برای شما بی‌صداست تا اکو نشود.'
-                    : 'Your own cast is muted in-game to prevent echo.'
-                }
-              >
-                <VolumeX className="h-3.5 w-3.5 text-amber-300" />
-                {fa ? 'بدون اکو (بی‌صدا برای شما)' : 'Muted for you'}
-              </span>
+            {isPresenter && state.mode === 'screen' ? (
+              localScreenHasAudio ? (
+                <button
+                  type="button"
+                  onClick={onToggleLocalMonitorAudio}
+                  className={`flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition cursor-pointer ${
+                    localMonitorAudio
+                      ? 'border-emerald-400/40 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                      : 'border-white/15 bg-white/8 text-white/80 hover:bg-white/15'
+                  }`}
+                  title={
+                    fa
+                      ? 'پخش یا قطع صدای تب شیرشده از بلندگوها/تخته برای خودتان'
+                      : 'Toggle hearing your own shared tab through in-game speakers/board'
+                  }
+                >
+                  {localMonitorAudio ? (
+                    <Volume2 className="h-3.5 w-3.5 text-emerald-300" />
+                  ) : (
+                    <VolumeX className="h-3.5 w-3.5 text-amber-300" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {localMonitorAudio
+                      ? fa
+                        ? 'صدای بازی روشن'
+                        : 'In-game audio ON'
+                      : fa
+                        ? 'شنیدن از بلندگوها'
+                        : 'Hear in-game'}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setView('controls')}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-amber-400/40 bg-amber-500/20 px-2.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/30 cursor-pointer"
+                  title={
+                    fa
+                      ? 'تیک «Share tab audio» روشن نشده بود — برای صدا دوباره یک Chrome Tab با صدا شیر کنید.'
+                      : 'No tab audio captured — re-share a browser Tab with Share tab audio checked.'
+                  }
+                >
+                  <VolumeX className="h-3.5 w-3.5 text-amber-300" />
+                  <span>{fa ? 'بدون صدا! (تیک صدا را بزنید)' : 'No tab audio!'}</span>
+                </button>
+              )
             ) : (
               (state.mode === 'screen' ||
                 parsedActive?.mediaKind === 'video' ||
@@ -345,7 +412,7 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
               loop
               controls
               playsInline
-              muted={(isPresenter && !isLaptop) || muted}
+              muted={muted}
               className="max-h-full max-w-full rounded-xl border border-white/10 bg-black shadow-2xl"
             />
           ) : parsedActive?.mediaKind === 'image' ? (
@@ -355,23 +422,32 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
               className="max-h-full max-w-full rounded-xl border border-white/10 bg-black object-contain shadow-2xl"
             />
           ) : parsedActive ? (
-            <div className="relative aspect-video max-h-full w-full max-w-[min(100%,calc((100vh-88px)*16/9))] overflow-hidden rounded-xl border border-white/15 bg-white shadow-2xl">
-              <iframe
-                src={buildBoardIframeUrl(parsedActive.embedUrl, {
-                  muted: (isPresenter && !isLaptop) || muted,
-                  autoplay: true,
-                })}
-                title={state.label || parsedActive.host}
-                className="h-full w-full border-0"
-                allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
-                sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-presentation"
-                referrerPolicy="no-referrer-when-downgrade"
-              />
-              <div className="pointer-events-none absolute bottom-2 left-2 right-2 flex justify-center">
+            <div className="relative flex aspect-video max-h-full w-full max-w-[min(100%,calc((100vh-88px)*16/9))] flex-col">
+              <div
+                ref={externalIframeHost ? handleSlotRef : undefined}
+                className={`relative h-full w-full overflow-hidden rounded-xl border border-white/15 shadow-2xl ${
+                  externalIframeHost ? 'bg-black/20' : 'bg-white'
+                }`}
+              >
+                {!externalIframeHost && (
+                  <iframe
+                    src={buildBoardIframeUrl(parsedActive.embedUrl, {
+                      muted,
+                      autoplay: true,
+                    })}
+                    title={state.label || parsedActive.host}
+                    className="h-full w-full border-0"
+                    allow="autoplay; fullscreen; picture-in-picture; encrypted-media; speaker-selection"
+                    sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-presentation"
+                    referrerPolicy="no-referrer-when-downgrade"
+                  />
+                )}
+              </div>
+              <div className="pointer-events-none mt-1.5 flex justify-center">
                 <span className="pointer-events-auto rounded-full bg-black/75 px-3 py-1 text-[11px] text-white/85 backdrop-blur">
                   {fa
-                    ? 'اگر سایت بالا مسدود/سفید بود (محدودیت امنیتی سایت)، از «تغییر پخش → پخش زنده تب مرورگر» استفاده کنید.'
-                    : 'If this site blocks embedding, click Controls → Cast Browser Tab to mirror any site live.'}
+                    ? 'پس از زدن Play می‌توانید پنجره را ببندید؛ صدا بدون قطع شدن در بازی و بلندگوها ادامه دارد. (اگر سایت باز نشد، از «تغییر پخش → اشتراک تب با صدا» بروید.)'
+                    : 'Hit Play and close anytime — audio keeps playing seamlessly on the board & speakers!'}
                 </span>
               </div>
             </div>
@@ -423,6 +499,39 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
         </div>
 
         <div className="space-y-4 p-5 max-h-[calc(100dvh-100px)] overflow-y-auto">
+          {isPresenter && state?.mode === 'screen' && localScreenHasAudio === false && (
+            <div className="rounded-xl border border-amber-400/40 bg-amber-500/15 px-3.5 py-2.5 text-[11px] leading-relaxed text-amber-100">
+              {fa
+                ? '⚠️ تب فعلی بدون صدا شیر شده است! برای پخش صدا، دوباره روی «اشتراک تب مرورگر» بزنید، از بالای پنجره گزینه Chrome Tab را انتخاب کنید و تیک «Also share tab audio / اشتراک صدای تب» را روشن بگذارید.'
+                : '⚠️ Your active screen share has no audio track! Re-click Share Browser Tab, pick a Browser Tab, and make sure "Also share tab audio" is checked.'}
+            </div>
+          )}
+          {isPresenter && state?.mode === 'screen' && localScreenHasAudio === true && onToggleLocalMonitorAudio && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-400/30 bg-emerald-500/12 px-3.5 py-2 text-[11px] text-emerald-100">
+              <span>
+                {localMonitorAudio
+                  ? fa
+                    ? '🔊 صدای تب برای خودتان از بلندگوها/تخته داخل بازی پخش می‌شود.'
+                    : '🔊 Routing your tab audio spatially through in-game speakers.'
+                  : fa
+                    ? '🔊 صدای تب برای بقیه فعال است (در حال شنیدن از خود تب مرورگر).'
+                    : '🔊 Tab audio active for others (playing from original browser tab).'}
+              </span>
+              <button
+                type="button"
+                onClick={onToggleLocalMonitorAudio}
+                className="shrink-0 rounded-lg border border-white/20 bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/20 cursor-pointer"
+              >
+                {localMonitorAudio
+                  ? fa
+                    ? 'قطع برای من'
+                    : 'Mute local'
+                  : fa
+                    ? 'پخش از بلندگوها'
+                    : 'Play in-game'}
+              </button>
+            </div>
+          )}
           {isLaptop && (
             <div
               className={`flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-[11px] font-medium ${

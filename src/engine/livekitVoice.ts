@@ -549,8 +549,17 @@ export class LiveKitVoiceClient {
           });
           this.publishedScreenAudioTrackId = wantScreenAudio.id;
         } catch {
-          this.screenAudioPub = null;
-          this.publishedScreenAudioTrackId = null;
+          // Retry with minimal publish options in case the browser rejects custom audioPreset/priority
+          try {
+            this.screenAudioPub = await lp.publishTrack(wantScreenAudio, {
+              source: lk.Track.Source.ScreenShareAudio,
+              dtx: false,
+            });
+            this.publishedScreenAudioTrackId = wantScreenAudio.id;
+          } catch {
+            this.screenAudioPub = null;
+            this.publishedScreenAudioTrackId = null;
+          }
         }
       }
     }
