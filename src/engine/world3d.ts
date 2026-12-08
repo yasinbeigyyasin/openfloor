@@ -17,6 +17,7 @@ import {
 import type { CarDriveState } from './carPhysics';
 import { isDrivableCarKind } from './carPhysics';
 import { buildPride131Model } from './pride131Model';
+import iranLionSunFlagUrl from '../assets/iran-lion-sun-flag.png';
 import { SkyCubeBaker } from './skyCubeBaker';
 import { CameraTimewarpFG } from './timewarpFG';
 import {
@@ -3240,6 +3241,7 @@ export class World3DEngine {
         item.kind !== 'fountain' &&
         item.kind !== 'vinyl' &&
         item.kind !== 'flag_pole' &&
+        item.kind !== 'wall_flag' &&
         item.kind !== 'photo_frame' &&
         item.kind !== 'roof_slab' &&
         item.kind !== 'canopy' &&
@@ -8477,18 +8479,19 @@ export class World3DEngine {
         const flagGeo = new THREE.PlaneGeometry(flagW, flagH, 14, 2);
         // Shift vertices so x=0 is anchored cleanly at the mast hoist side (+X free edge)
         flagGeo.translate(flagW / 2, 0, 0);
+        const flagTex = this.getPahlaviFlagTex();
         const flagMat = ghost
           ? new THREE.MeshStandardMaterial({
-              color: '#1E963B',
+              map: flagTex,
               transparent: true,
-              opacity: 0.52,
+              opacity: 0.68,
               side: THREE.DoubleSide,
-              roughness: 0.8,
+              roughness: 0.72,
             })
           : new THREE.MeshStandardMaterial({
-              map: this.getPahlaviFlagTex(false),
+              map: flagTex,
               side: THREE.DoubleSide,
-              roughness: 0.78,
+              roughness: 0.72,
               metalness: 0.02,
             });
         const flagMesh = new THREE.Mesh(flagGeo, flagMat);
@@ -8758,17 +8761,21 @@ export class World3DEngine {
         }
 
         // Subtle sculpted hanging cloth flush against the wall (facing outward toward +Z, plus upright back face if free-placed)
+        const wallFlagTex = this.getPahlaviFlagTex();
         const clothMat = ghost
           ? new THREE.MeshStandardMaterial({
-              color: '#1E963B',
+              map: wallFlagTex,
               transparent: true,
-              opacity: 0.52,
-              roughness: 0.82,
+              opacity: 0.72,
+              roughness: 0.74,
             })
           : new THREE.MeshStandardMaterial({
-              map: this.getPahlaviFlagTex(true),
-              roughness: 0.82,
+              map: wallFlagTex,
+              roughness: 0.74,
               metalness: 0.02,
+              emissiveMap: wallFlagTex,
+              emissive: new THREE.Color(0xffffff),
+              emissiveIntensity: 0.12,
             });
 
         const buildClothFace = (zSign: 1 | -1) => {
@@ -14000,309 +14007,62 @@ export class World3DEngine {
     return cached;
   }
 
-  private getPahlaviFlagTex(wallShaded: boolean): THREE.CanvasTexture {
-    const key = wallShaded ? 'prop:pahlavi_flag_wall' : 'prop:pahlavi_flag_pole';
+  private getPahlaviFlagTex(): THREE.CanvasTexture {
+    const key = 'prop:pahlavi_flag_official';
     let cached = this.textureCache.get(key);
     if (!cached) {
-      const W = 640;
-      const H = 366; // authentic 7:4 proportion
-      const bandH = H / 3;
+      const W = 960;
+      const H = 549; // exact official 7:4 State Flag of Iran (1964–1980) asset ratio
       const c = document.createElement('canvas');
       c.width = W;
       c.height = H;
-      const ctx = c.getContext('2d')!;
-
-      // 1. Classic Iranian tricolor stripes (Green / White / Red)
-      ctx.fillStyle = '#1E963B';
-      ctx.fillRect(0, 0, W, bandH + 1);
-      ctx.fillStyle = '#FCFBF7';
-      ctx.fillRect(0, bandH, W, bandH + 1);
-      ctx.fillStyle = '#D11920';
-      ctx.fillRect(0, bandH * 2, W, bandH + 1);
-
-      // 2. Central Gold Lion & Sun with Sword + Pahlavi Crown emblem (centered on white band)
-      const cx = W * 0.5;
-      const cy = H * 0.5;
-      ctx.save();
-      ctx.translate(cx, cy);
-
-      const goldGrad = ctx.createLinearGradient(0, -68, 0, 56);
-      goldGrad.addColorStop(0, '#F7D859');
-      goldGrad.addColorStop(0.5, '#D49E18');
-      goldGrad.addColorStop(1, '#A9740B');
-      const strokeCol = '#6A4706';
-
-      // 2a. Radiant Rising Sun behind the lion's back (alternating long & short sharp rays)
-      const sunX = 4;
-      const sunY = -4;
-      const rayCount = 22;
-      ctx.fillStyle = goldGrad;
-      ctx.strokeStyle = strokeCol;
-      ctx.lineWidth = 1.1;
-      ctx.beginPath();
-      for (let i = 0; i < rayCount; i++) {
-        const a0 = -Math.PI * 0.96 + (i / (rayCount - 1)) * (Math.PI * 0.96);
-        const aL = a0 - 0.055;
-        const aR = a0 + 0.055;
-        const innerR = 23;
-        const outerR = i % 2 === 0 ? 48 : 37;
-        ctx.moveTo(sunX + Math.cos(aL) * innerR, sunY + Math.sin(aL) * innerR);
-        ctx.lineTo(sunX + Math.cos(a0) * outerR, sunY + Math.sin(a0) * outerR);
-        ctx.lineTo(sunX + Math.cos(aR) * innerR, sunY + Math.sin(aR) * innerR);
-        ctx.closePath();
-      }
-      ctx.fill();
-      ctx.stroke();
-
-      // Sun disc
-      ctx.beginPath();
-      ctx.arc(sunX, sunY, 25, Math.PI, 0, false);
-      ctx.lineTo(sunX + 25, sunY + 12);
-      ctx.lineTo(sunX - 25, sunY + 12);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-
-      // Subtle classical inner sun brows/eyes
-      ctx.strokeStyle = '#7A5208';
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.arc(sunX - 8, sunY - 6, 4.2, Math.PI * 1.15, Math.PI * 1.85);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(sunX + 8, sunY - 6, 4.2, Math.PI * 1.15, Math.PI * 1.85);
-      ctx.stroke();
-      ctx.fillStyle = '#7A5208';
-      ctx.beginPath();
-      ctx.arc(sunX - 8, sunY - 5, 1.3, 0, Math.PI * 2);
-      ctx.arc(sunX + 8, sunY - 5, 1.3, 0, Math.PI * 2);
-      ctx.fill();
-
-      // 2b. Pahlavi Crown centered right above the sun (overlapping gently into top of white band)
-      ctx.save();
-      ctx.translate(0, -64);
-      ctx.fillStyle = goldGrad;
-      ctx.strokeStyle = strokeCol;
-      ctx.lineWidth = 1.4;
-      // Stepped merlon silhouette iconic to the Pahlavi Crown
-      ctx.beginPath();
-      ctx.moveTo(-22, 12);
-      ctx.lineTo(-24, -1);
-      ctx.lineTo(-17, -1);
-      ctx.lineTo(-17, -7);
-      ctx.lineTo(-11, -7);
-      ctx.lineTo(-11, -1);
-      ctx.lineTo(-6, -1);
-      ctx.lineTo(-6, -11);
-      ctx.lineTo(-2.5, -11);
-      ctx.lineTo(0, -17); // central aigrette finial
-      ctx.lineTo(2.5, -11);
-      ctx.lineTo(6, -11);
-      ctx.lineTo(6, -1);
-      ctx.lineTo(11, -1);
-      ctx.lineTo(11, -7);
-      ctx.lineTo(17, -7);
-      ctx.lineTo(17, -1);
-      ctx.lineTo(24, -1);
-      ctx.lineTo(22, 12);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      // Jeweled crown cap accent & base band
-      ctx.fillStyle = '#B91C1C';
-      ctx.fillRect(-15, 2, 30, 4);
-      ctx.fillStyle = '#FDE68A';
-      for (const bx of [-16, -8, 0, 8, 16]) {
-        ctx.beginPath();
-        ctx.arc(bx, 9, 1.7, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.restore();
-
-      // 2c. Ground bar beneath the lion's paws
-      ctx.fillStyle = goldGrad;
-      ctx.strokeStyle = strokeCol;
-      ctx.lineWidth = 1.2;
-      ctx.fillRect(-46, 46, 94, 4.5);
-      ctx.strokeRect(-46, 46, 94, 4.5);
-
-      // 2d. Curved Persian Shamshir Sword held upright by the lion's raised right forepaw
-      ctx.save();
-      ctx.fillStyle = goldGrad;
-      ctx.strokeStyle = strokeCol;
-      ctx.lineWidth = 1.3;
-      ctx.beginPath();
-      ctx.moveTo(-36, 4);
-      ctx.quadraticCurveTo(-51, -24, -30, -54);
-      ctx.quadraticCurveTo(-24, -60, -21, -56);
-      ctx.quadraticCurveTo(-41, -26, -30, 3);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      // Crossguard & hilt
-      ctx.beginPath();
-      ctx.moveTo(-42, 4);
-      ctx.lineTo(-24, 1);
-      ctx.lineWidth = 3.6;
-      ctx.strokeStyle = strokeCol;
-      ctx.stroke();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = '#F7D859';
-      ctx.stroke();
-      ctx.restore();
-
-      // 2e. S-curved raised lion tail with tuft
-      ctx.beginPath();
-      ctx.moveTo(31, 4);
-      ctx.bezierCurveTo(50, -6, 36, -32, 50, -34);
-      ctx.bezierCurveTo(58, -35, 60, -24, 52, -21);
-      ctx.strokeStyle = strokeCol;
-      ctx.lineWidth = 6.2;
-      ctx.lineCap = 'round';
-      ctx.stroke();
-      ctx.strokeStyle = '#E1AE22';
-      ctx.lineWidth = 3.4;
-      ctx.stroke();
-      // Tail tuft
-      ctx.fillStyle = goldGrad;
-      ctx.strokeStyle = strokeCol;
-      ctx.lineWidth = 1.1;
-      ctx.beginPath();
-      ctx.ellipse(52, -22, 6, 4, -0.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-
-      // 2f. Lion muscular body, legs & raised sword paw (facing left toward hoist)
-      ctx.fillStyle = goldGrad;
-      ctx.strokeStyle = strokeCol;
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      // Start at chest/neck base -> back -> haunch
-      ctx.moveTo(-22, -4);
-      ctx.quadraticCurveTo(-6, 1, 12, 2);
-      ctx.quadraticCurveTo(30, -2, 37, 8);
-      // Far rear leg stepping back
-      ctx.quadraticCurveTo(42, 22, 45, 43);
-      ctx.lineTo(36, 46);
-      ctx.lineTo(35, 42);
-      ctx.quadraticCurveTo(31, 29, 28, 21);
-      // Near rear leg forward
-      ctx.quadraticCurveTo(25, 31, 26, 44);
-      ctx.lineTo(16, 46);
-      ctx.lineTo(15, 41);
-      ctx.quadraticCurveTo(15, 29, 13, 21);
-      // Tucked waist / belly
-      ctx.quadraticCurveTo(-1, 18, -11, 20);
-      // Standing front left leg
-      ctx.quadraticCurveTo(-14, 32, -13, 44);
-      ctx.lineTo(-24, 46);
-      ctx.lineTo(-25, 41);
-      ctx.quadraticCurveTo(-23, 29, -22, 18);
-      // Raised front right paw holding the sword hilt
-      ctx.quadraticCurveTo(-28, 16, -34, 9);
-      ctx.quadraticCurveTo(-37, 5, -33, 2);
-      ctx.quadraticCurveTo(-27, 4, -24, 7);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-
-      // Full layered mane around head & shoulders
-      ctx.beginPath();
-      ctx.moveTo(-28, -22);
-      ctx.quadraticCurveTo(-16, -30, -6, -18);
-      ctx.quadraticCurveTo(-1, -10, -4, 3);
-      ctx.quadraticCurveTo(-11, 14, -22, 16);
-      ctx.quadraticCurveTo(-30, 12, -31, -2);
-      ctx.quadraticCurveTo(-34, -13, -28, -22);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-
-      // Subtle mane locks texture
-      ctx.strokeStyle = '#7A5208';
-      ctx.lineWidth = 1.1;
-      for (const [mx, my] of [
-        [-14, -14],
-        [-10, -6],
-        [-12, 3],
-        [-18, 8],
-        [-20, -2],
-      ]) {
-        ctx.beginPath();
-        ctx.arc(mx, my, 4.5, -0.4, 1.8);
-        ctx.stroke();
-      }
-
-      // Lion head profile facing left (with ear, snout, jaw & eye)
-      ctx.fillStyle = goldGrad;
-      ctx.strokeStyle = strokeCol;
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.arc(-26, -12, 11.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      // Ear
-      ctx.beginPath();
-      ctx.arc(-20, -22, 3.8, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      // Proud muzzle / nose
-      ctx.beginPath();
-      ctx.ellipse(-36, -10, 5.5, 4.2, -0.1, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      // Eye & nose dot
-      ctx.fillStyle = '#4A2F03';
-      ctx.beginPath();
-      ctx.arc(-30, -14, 1.5, 0, Math.PI * 2);
-      ctx.arc(-40, -11, 1.4, 0, Math.PI * 2);
-      ctx.fill();
-
-      // 2g. Subtle flanking oak & olive laurel sprigs curving below the base bar (classic royal banner touch)
-      ctx.strokeStyle = '#8B620C';
-      ctx.lineWidth = 1.6;
-      for (const side of [-1, 1]) {
-        ctx.beginPath();
-        ctx.moveTo(0, 54);
-        ctx.quadraticCurveTo(side * 38, 56, side * 62, 18);
-        ctx.stroke();
-        ctx.fillStyle = '#D9A61E';
-        for (let k = 1; k <= 5; k++) {
-          const t = k / 5.5;
-          const lx = side * (t * 58);
-          const ly = 54 - t * t * 34;
-          ctx.beginPath();
-          ctx.ellipse(lx, ly, 4.2, 2.2, side * (-0.5 - t * 0.5), 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-
-      ctx.restore();
-
-      // 3. Subtle woven fabric grain (and soft vertical drape shading for wall-hung banners)
-      ctx.fillStyle = 'rgba(0,0,0,0.024)';
-      for (let y = 0; y < H; y += 3) {
-        ctx.fillRect(0, y, W, 1);
-      }
-      if (wallShaded) {
-        const drape = ctx.createLinearGradient(0, 0, W, 0);
-        for (let i = 0; i <= 10; i++) {
-          const t = i / 10;
-          const a = i % 2 === 0 ? 0.08 : 0.0;
-          drape.addColorStop(t, `rgba(15, 20, 25, ${a})`);
-        }
-        ctx.fillStyle = drape;
-        ctx.fillRect(0, 0, W, H);
-        // Subtle stitched inner border hem
-        ctx.strokeStyle = 'rgba(255,255,255,0.28)';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(5, 5, W - 10, H - 10);
+      const ctx = c.getContext('2d');
+      if (ctx) {
+        // Temporary tricolor bands shown only for the few ms before the real PNG finishes decoding
+        const bandH = H / 3;
+        ctx.fillStyle = '#239F40';
+        ctx.fillRect(0, 0, W, bandH + 1);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, bandH, W, bandH + 1);
+        ctx.fillStyle = '#DA0000';
+        ctx.fillRect(0, bandH * 2, W, bandH + 1);
       }
 
       cached = new THREE.CanvasTexture(c);
       cached.colorSpace = THREE.SRGBColorSpace;
+      cached.wrapS = THREE.ClampToEdgeWrapping;
+      cached.wrapT = THREE.ClampToEdgeWrapping;
+      cached.minFilter = THREE.LinearMipmapLinearFilter;
+      cached.magFilter = THREE.LinearFilter;
+      cached.generateMipmaps = true;
       cached.anisotropy = this.maxAniso;
+      cached.userData.shared = true;
+      cached.needsUpdate = true;
       this.textureCache.set(key, cached);
+
+      if (typeof Image !== 'undefined') {
+        const tex = cached;
+        const img = new Image();
+        img.decoding = 'async';
+        img.onload = () => {
+          if (this.disposed) return;
+          const nw = Math.max(1, img.naturalWidth || W);
+          const nh = Math.max(1, img.naturalHeight || H);
+          if (c.width !== nw || c.height !== nh) {
+            c.width = nw;
+            c.height = nh;
+          }
+          const c2 = c.getContext('2d');
+          if (c2) {
+            c2.clearRect(0, 0, nw, nh);
+            c2.imageSmoothingEnabled = true;
+            c2.imageSmoothingQuality = 'high';
+            c2.drawImage(img, 0, 0, nw, nh);
+          }
+          tex.needsUpdate = true;
+        };
+        img.src = iranLionSunFlagUrl;
+      }
     }
     return cached;
   }

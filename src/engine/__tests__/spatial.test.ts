@@ -4586,6 +4586,26 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     const restored = applyCustomMapPatch(toCustomMapPatch(m));
     expect(restored.furniture.some((f) => f.id === 'fp_yard_1' && f.kind === 'flag_pole')).toBe(true);
     expect(restored.furniture.some((f) => f.id === 'wf_wall_1' && f.kind === 'wall_flag')).toBe(true);
+
+    // Both wall_flag and flag_pole must render the authentic bundled PNG image asset (never hand-drawn canvas emblem)
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const pngBuf = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/assets/iran-lion-sun-flag.png'),
+    );
+    expect(pngBuf[0]).toBe(0x89);
+    expect(pngBuf.toString('ascii', 1, 4)).toBe('PNG');
+    const pngW = pngBuf.readUInt32BE(16);
+    const pngH = pngBuf.readUInt32BE(20);
+    expect(pngW).toBeGreaterThanOrEqual(640);
+    expect(pngW / pngH).toBeCloseTo(7 / 4, 2);
+    const world3dSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/engine/world3d.ts'),
+      'utf8',
+    );
+    expect(world3dSrc).toContain("import iranLionSunFlagUrl from '../assets/iran-lion-sun-flag.png'");
+    expect(world3dSrc).toContain('img.src = iranLionSunFlagUrl');
+    expect(world3dSrc).not.toContain('Lion head profile facing left');
   });
 
   it('50. locks server rooms in playOnly mode: blocks map changes/edits while syncing doors & pride_car', async () => {
