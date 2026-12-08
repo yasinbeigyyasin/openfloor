@@ -2133,34 +2133,72 @@ export function buildIranCarModel(
   // -------------------------------------------------------------------------
   // 3. Detailed Visible Cabin Interior + Animated Left-Hand Steering Wheel
   // -------------------------------------------------------------------------
+  // Matte dark interior cabin deck covering the extruded lower shell top so body paint never peeks inside 1st-person!
+  const cabinDeckLen = Math.max(1.1, hoodRearX - trunkFrontX - 0.14);
+  const cabinDeck = new THREE.Mesh(
+    new THREE.BoxGeometry(cabinDeckLen, 0.03, cabinW * 0.91),
+    darkRecessMat,
+  );
+  cabinDeck.position.set(
+    (hoodRearX + trunkFrontX) * 0.5,
+    (beltFrontY + beltRearY) * 0.5 - 0.008,
+    0,
+  );
+  cabinDeck.rotation.z = -Math.atan2(beltRearY - beltFrontY, Math.max(0.5, hoodRearX - trunkFrontX));
+  bodyGroup.add(cabinDeck);
+
+  // Sculpted upper dashboard cowl & driver instrument binnacle hood
+  const swZ = -cabinW * 0.24;
   const dash = new THREE.Mesh(
-    new RoundedBoxGeometry(0.38, 0.24, cabinW * 0.9, 1, 0.03),
+    new RoundedBoxGeometry(0.36, 0.19, cabinW * 0.9, 1, 0.028),
     dashMat,
   );
-  dash.position.set(hoodRearX - 0.24, beltFrontY - 0.01, 0);
-  bodyGroup.add(dash);
+  dash.position.set(hoodRearX - 0.2, beltFrontY + 0.055, 0);
+  const gaugeHood = new THREE.Mesh(
+    new RoundedBoxGeometry(0.24, 0.115, 0.42, 1, 0.025),
+    dashMat,
+  );
+  gaugeHood.position.set(hoodRearX - 0.23, beltFrontY + 0.145, swZ);
+  // Center multimedia / air-vent bezel strip for authentic cockpit feel
+  const centerDash = new THREE.Mesh(
+    new THREE.BoxGeometry(0.055, 0.145, 0.28),
+    darkRecessMat,
+  );
+  centerDash.position.set(hoodRearX - 0.375, beltFrontY + 0.082, 0);
+  const stereoDisplay = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.18, 0.055),
+    new THREE.MeshBasicMaterial({ color: '#38BDF8', transparent: true, opacity: ghost ? 0.2 : 0.72 }),
+  );
+  stereoDisplay.rotation.y = -Math.PI / 2;
+  stereoDisplay.position.set(hoodRearX - 0.404, beltFrontY + 0.088, 0);
+  bodyGroup.add(dash, gaugeHood, centerDash, stereoDisplay);
 
-  // Gauge cluster hood + glowing cluster texture on driver (-Z) side
+  // Glowing instrument gauge cluster dial texture seated cleanly in front of the dash binnacle!
   const clTex = getDashClusterTex();
   const cluster = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.28, 0.095),
+    new THREE.PlaneGeometry(0.34, 0.095),
     new THREE.MeshBasicMaterial({
       ...(clTex ? { map: clTex } : { color: '#1F2937' }),
       transparent: ghost,
-      opacity: ghost ? 0.3 : 0.9,
+      opacity: ghost ? 0.3 : 0.98,
     }),
   );
   cluster.rotation.y = -Math.PI / 2;
-  cluster.position.set(hoodRearX - 0.435, beltFrontY + 0.03, -cabinW * 0.24);
+  cluster.position.set(hoodRearX - 0.354, beltFrontY + 0.142, swZ);
   bodyGroup.add(cluster);
 
-  const consoleBox = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.2, 0.19), dashMat);
-  consoleBox.position.set(bX + 0.14, beltFrontY - 0.16, 0);
-  const shifter = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.016, 0.16, 6), blackPlasticMat);
-  shifter.position.set(hoodRearX - 0.56, beltFrontY - 0.02, 0);
-  bodyGroup.add(consoleBox, shifter);
+  // Raised center console tunnel, gear shifter knob & handbrake lever
+  const consoleBox = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.12, 0.19), dashMat);
+  consoleBox.position.set(bX + 0.18, beltFrontY - 0.02, 0);
+  const shifter = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.014, 0.16, 6), blackPlasticMat);
+  shifter.position.set(hoodRearX - 0.48, beltFrontY + 0.06, 0);
+  shifter.rotation.z = -0.14;
+  const shiftKnob = new THREE.Mesh(new THREE.SphereGeometry(0.022, 6, 6), chromeMat);
+  shiftKnob.position.set(hoodRearX - 0.465, beltFrontY + 0.14, 0);
+  bodyGroup.add(consoleBox, shifter, shiftKnob);
 
   // Front sculpted bucket seats + headrests + rear bench + headrests
+  let driverHeadrest: THREE.Object3D | undefined;
   for (const sz of [-1, 1] as const) {
     const sBack = new THREE.Mesh(
       new RoundedBoxGeometry(0.13, 0.46, 0.44, 1, 0.03),
@@ -2170,6 +2208,10 @@ export function buildIranCarModel(
     sBack.rotation.z = 0.2;
     const hr = new THREE.Mesh(new RoundedBoxGeometry(0.085, 0.155, 0.21, 1, 0.028), seatMat);
     hr.position.set(bX - 0.13, beltFrontY + 0.355, sz * cabinW * 0.24);
+    if (sz === -1) {
+      hr.name = 'driver_headrest';
+      driverHeadrest = hr;
+    }
     bodyGroup.add(sBack, hr);
 
     const rHr = new THREE.Mesh(new RoundedBoxGeometry(0.08, 0.13, 0.2, 1, 0.025), seatMat);
@@ -2184,23 +2226,43 @@ export function buildIranCarModel(
   rearBench.rotation.z = 0.22;
   bodyGroup.add(rearBench);
 
-  // Rear-view mirror mounted inside upper windshield
-  const rvm = new THREE.Mesh(new RoundedBoxGeometry(0.035, 0.048, 0.18, 1, 0.01), blackPlasticMat);
-  rvm.position.set(roofFrontX + 0.02, roofEdgeY - 0.12, 0);
-  bodyGroup.add(rvm);
+  // Rear-view mirror (with mounting stem & reflective glass face) + folded sun visors along roof header
+  const rvmStem = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.055, 0.018), blackPlasticMat);
+  rvmStem.position.set(roofFrontX + 0.025, roofEdgeY - 0.055, 0);
+  const rvm = new THREE.Mesh(new RoundedBoxGeometry(0.03, 0.045, 0.185, 1, 0.008), blackPlasticMat);
+  rvm.position.set(roofFrontX + 0.015, roofEdgeY - 0.095, 0);
+  const rvmGlass = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.035, 0.168), chromeMat);
+  rvmGlass.position.set(roofFrontX - 0.002, roofEdgeY - 0.095, 0);
+  bodyGroup.add(rvmStem, rvm, rvmGlass);
 
-  // Driver steering wheel pivot (-Z = left) — animated via rotation.x = steerAngle * 4.2
+  // Driver steering column + tilted ergonomic steering wheel (-Z = left; pivot.position.z < 0 preserved!)
+  const swX = hoodRearX - 0.45;
+  const swY = beltFrontY + 0.128;
+  const steerCol = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.038, 0.16, 8), blackPlasticMat);
+  steerCol.rotation.z = Math.PI / 2 + 0.3;
+  steerCol.position.set(swX + 0.08, swY - 0.025, swZ);
+  bodyGroup.add(steerCol);
+
+  const steerTiltHolder = new THREE.Group();
+  steerTiltHolder.position.set(swX, swY, 0);
+  steerTiltHolder.rotation.z = -0.3;
   const steeringWheelPivot = new THREE.Group();
-  steeringWheelPivot.position.set(hoodRearX - 0.42, beltFrontY + 0.055, -cabinW * 0.24);
-  const swRim = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.018, 6, 16), blackPlasticMat);
+  steeringWheelPivot.position.set(0, 0, swZ);
+  const swRim = new THREE.Mesh(new THREE.TorusGeometry(0.148, 0.018, 7, 20), blackPlasticMat);
   swRim.rotation.y = Math.PI / 2;
-  const swBar = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.032, 0.28), blackPlasticMat);
-  const swLow = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.13, 0.036), blackPlasticMat);
-  swLow.position.y = -0.07;
+  const swBar = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.032, 0.275), blackPlasticMat);
+  const swLow = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.125, 0.038), blackPlasticMat);
+  swLow.position.y = -0.068;
   const swHub = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.048, 0.034, 10), dashMat);
   swHub.rotation.z = Math.PI / 2;
-  steeringWheelPivot.add(swRim, swBar, swLow, swHub);
-  bodyGroup.add(steeringWheelPivot);
+  const swEmblem = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.024, 0.032), chromeMat);
+  swEmblem.position.set(-0.019, 0.003, 0);
+  // Crisp 12-o'clock top drift/centering stripe on wheel rim (super helpful for counter-steering in 1P!)
+  const swTopMark = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.034, 0.026), amberMat);
+  swTopMark.position.set(0, 0.148, 0);
+  steeringWheelPivot.add(swRim, swBar, swLow, swHub, swEmblem, swTopMark);
+  steerTiltHolder.add(steeringWheelPivot);
+  bodyGroup.add(steerTiltHolder);
 
   // Front windshield wipers (+ real Tiba 2 rear hatch wiper pointing left->right!)
   for (const wz of [-0.26, 0.19]) {
@@ -3072,5 +3134,19 @@ export function buildIranCarModel(
     rearAxleX,
     halfTrackZ,
     wheelRadius: wheelR,
+    glassMat,
+    rearGlassMat,
+    headlightMats: [hlLeftMat, hlRightMat],
+    driverHeadrest,
+    driverEyeLocal: {
+      x: Math.min(swX - 0.39, roofFrontX - 0.14),
+      y: beltFrontY + (roofEdgeY - beltFrontY) * 0.67,
+      z: swZ,
+    },
+    hoodCamLocal: {
+      x: hoodRearX + 0.08,
+      y: hoodRearY + 0.24,
+      z: 0,
+    },
   };
 }

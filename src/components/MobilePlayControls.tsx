@@ -1,23 +1,30 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Armchair,
+  Camera,
   Car,
   ChevronLeft,
   ChevronRight,
   DoorClosed,
   DoorOpen,
+  Flag,
+  Lightbulb,
   Link2,
   LogOut,
   Maximize2,
   Mic,
   MicOff,
+  School,
   SlidersHorizontal,
   Smartphone,
   Users,
   X,
 } from 'lucide-react';
+import { getCarDisplayName } from '../../shared/carKinds';
+import { formatLapTime } from '../engine/driftTrack';
 import type { VoiceTransportInfo } from '../engine/webrtc';
 import type { Locale } from '../i18n/translations';
+import { getCamPresetLabel, type DrivingCarHudData } from './CarHud';
 import {
   formatVoiceTransportBadge,
   getPresetGraphics,
@@ -800,12 +807,7 @@ interface MobileTouchHudProps {
   isSitting: boolean;
   nearDoor: { id: string; isOpen: boolean } | null;
   nearCarId: string | null;
-  drivingCar: {
-    speedKmh: number;
-    driftIntensity: number;
-    driftScore: number;
-    reversing: boolean;
-  } | null;
+  drivingCar: DrivingCarHudData | null;
   playOnly: boolean;
   onWalkVector: (vx: number, vy: number, sprint: boolean) => void;
   onDriveChange: (patch: Partial<TouchDriveState>) => void;
@@ -814,11 +816,16 @@ interface MobileTouchHudProps {
   onEnterCar: (carId: string) => void;
   onExitCar: () => void;
   onHornChange?: (on: boolean) => void;
+  onCycleCarCamera?: () => void;
+  onToggleHeadlights?: () => void;
+  onTeleportToTrack?: () => void;
+  onStartRaceCountdown?: () => void;
+  onReturnToSchool?: () => void;
 }
 
 /**
  * Landscape-ready multi-touch virtual joystick + context action buttons (door / sit / drive)
- * and dedicated Pride 131 touch driving pedals. Always anchored physically left/right (`dir="ltr"`).
+ * and dedicated touch driving cockpit. Always anchored physically left/right (`dir="ltr"`).
  */
 export const MobileTouchHud: React.FC<MobileTouchHudProps> = ({
   locale,
@@ -835,6 +842,11 @@ export const MobileTouchHud: React.FC<MobileTouchHudProps> = ({
   onEnterCar,
   onExitCar,
   onHornChange,
+  onCycleCarCamera,
+  onToggleHeadlights,
+  onTeleportToTrack,
+  onStartRaceCountdown,
+  onReturnToSchool,
 }) => {
   const fa = locale === 'fa';
   const baseRef = useRef<HTMLDivElement | null>(null);
@@ -915,73 +927,245 @@ export const MobileTouchHud: React.FC<MobileTouchHudProps> = ({
     : 'max(76px, calc(env(safe-area-inset-bottom) + 64px))';
 
   if (drivingCar) {
+    const rpmPct = Math.round(Math.max(0.05, Math.min(1, drivingCar.rpmNorm)) * 100);
+    const isRedline = drivingCar.rpmNorm >= 0.86;
+    const isDrifting = drivingCar.driftIntensity > 0.22;
+    const carTitle = getCarDisplayName(drivingCar.carKind, locale);
     return (
       <div dir="ltr" className="pointer-events-none fixed inset-0 z-30 select-none">
-        {/* Compact top-center speedometer */}
+        {/* 3-2-1-GO mobile race countdown */}
+        {drivingCar.countdownPhase !== 'idle' && (
+          <div className="fixed inset-0 flex flex-col items-center justify-center gap-2">
+            <div className="flex items-center gap-2 rounded-full border border-white/20 bg-slate-950/88 px-4 py-2 shadow-2xl backdrop-blur-xl">
+              {[0, 1, 2, 3, 4].map((idx) => {
+                const isGo = drivingCar.countdownPhase === 'go';
+                const litRed =
+                  (drivingCar.countdownPhase === '3' && idx < 2) ||
+                  (drivingCar.countdownPhase === '2' && idx < 4) ||
+                  drivingCar.countdownPhase === '1';
+                return (
+                  <div
+                    key={idx}
+                    className={`h-4 w-4 rounded-full ${
+                      isGo ? 'bg-emerald-400 shadow-[0_0_12px_#34d399]' : litRed ? 'bg-red-500 shadow-[0_0_12px_#ef4444]' : 'bg-slate-700'
+                    }`}
+                  />
+                );
+              })}
+            </div>
+            <div
+              className={`text-5xl font-black drop-shadow-[0_4px_16px_rgba(0,0,0,0.85)] ${
+                drivingCar.countdownPhase === 'go' ? 'text-emerald-400' : 'text-white'
+              }`}
+            >
+              {drivingCar.countdownPhase === 'go' ? 'GO!' : drivingCar.countdownPhase}
+            </div>
+          </div>
+        )}
+
+        {/* Sleek top-center digital cockpit cluster (speed + gear + RPM bar + lap/drift badges) */}
         <div
-          className="fixed left-1/2 -translate-x-1/2 flex items-center gap-2 rounded-full border border-white/18 bg-[#151210]/72 px-3.5 py-1 text-white shadow-lg backdrop-blur-md"
-          style={{ top: 'max(10px, env(safe-area-inset-top))' }}
+          className="fixed left-1/2 -translate-x-1/2 flex flex-col items-center gap-1"
+          style={{ top: 'max(8px, env(safe-area-inset-top))' }}
         >
-          <span className="text-sm font-black tabular-nums">{drivingCar.speedKmh}</span>
-          <span className="text-[10px] font-semibold uppercase tracking-wide text-white/65">
-            {drivingCar.reversing ? 'R' : 'km/h'}
-          </span>
-          {drivingCar.driftIntensity > 0.2 && (
-            <span className="rounded-full bg-amber-400/25 px-2 py-0.5 text-[10px] font-bold text-amber-200">
-              {fa ? 'دریفت' : 'DRIFT'}
-              {drivingCar.driftScore > 15 ? ` +${Math.round(drivingCar.driftScore)}` : ''}
-            </span>
+          <div className="flex min-w-[186px] flex-col gap-1 rounded-2xl border border-white/18 bg-slate-950/82 px-3.5 py-1.5 text-white shadow-2xl backdrop-blur-xl">
+            <div className="flex items-center justify-between gap-2.5">
+              <span
+                className={`flex h-6 min-w-[24px] items-center justify-center rounded-md border px-1 text-[11px] font-black tabular-nums ${
+                  drivingCar.gearLabel === 'R'
+                    ? 'border-rose-400/60 bg-rose-500/25 text-rose-200'
+                    : isRedline
+                      ? 'border-red-400/70 bg-red-500/35 text-red-100'
+                      : 'border-amber-300/45 bg-amber-400/20 text-amber-200'
+                }`}
+              >
+                {drivingCar.gearLabel}
+              </span>
+              <div className="flex items-baseline gap-1">
+                <span
+                  className={`text-xl font-black leading-none tabular-nums ${
+                    isDrifting ? 'text-amber-300' : 'text-white'
+                  }`}
+                >
+                  {drivingCar.speedKmh}
+                </span>
+                <span className="text-[9px] font-bold uppercase tracking-wider text-white/55">
+                  km/h
+                </span>
+              </div>
+              <span dir={fa ? 'rtl' : 'ltr'} className="max-w-[74px] truncate text-[9.5px] font-bold text-white/65">
+                {carTitle}
+              </span>
+            </div>
+            {/* Live gradient RPM bar */}
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/12">
+              <div
+                className={`h-full rounded-full transition-all duration-75 ${
+                  isRedline
+                    ? 'bg-red-500'
+                    : 'bg-gradient-to-r from-sky-400 via-emerald-400 to-amber-400'
+                }`}
+                style={{ width: `${rpmPct}%` }}
+              />
+            </div>
+            {drivingCar.inPark && (
+              <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-0.5 text-[9.5px] font-bold">
+                <span className="text-emerald-300">
+                  {drivingCar.lapActive
+                    ? `LAP ${drivingCar.lapNumber} · ${drivingCar.checkpointsHit}/${drivingCar.totalCheckpoints}`
+                    : drivingCar.zone === 'skidpad'
+                      ? fa
+                        ? 'میدان دونات'
+                        : 'DRIFT PAD'
+                      : fa
+                        ? 'پیست'
+                        : 'TRACK'}
+                </span>
+                <span className="font-mono text-white tabular-nums">
+                  {drivingCar.lapActive
+                    ? formatLapTime(drivingCar.currentLapMs)
+                    : drivingCar.bestLapMs !== null
+                      ? `🏆 ${formatLapTime(drivingCar.bestLapMs)}`
+                      : '00:00.00'}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {(isDrifting || drivingCar.driftScore > 15) && (
+            <div
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-0.5 text-[10.5px] font-black shadow-lg backdrop-blur-md ${
+                isDrifting
+                  ? 'bg-gradient-to-r from-orange-500 to-red-600 text-white'
+                  : 'bg-amber-400/90 text-slate-950'
+              }`}
+            >
+              <span>🔥</span>
+              <span>{fa ? 'دریفت' : 'DRIFT'}</span>
+              <span className="tabular-nums">+{Math.round(drivingCar.driftScore)}</span>
+              {drivingCar.slipAngleDeg >= 10 && (
+                <span className="rounded bg-black/25 px-1 text-[9px] tabular-nums">
+                  {drivingCar.slipAngleDeg}°
+                </span>
+              )}
+            </div>
           )}
         </div>
 
-        {/* Left thumb: continuous Left / Right steering pad */}
+        {/* Left thumb: quick camera/track pills + continuous Left / Right steering pad */}
         <div
-          ref={steerRef}
-          onPointerDown={(e) => {
-            e.stopPropagation();
-            steerPointerIdRef.current = e.pointerId;
-            e.currentTarget.setPointerCapture(e.pointerId);
-            updateSteerFromClient(e.clientX);
-          }}
-          onPointerMove={(e) => {
-            if (steerPointerIdRef.current !== e.pointerId) return;
-            e.stopPropagation();
-            updateSteerFromClient(e.clientX);
-          }}
-          onPointerUp={(e) => {
-            if (steerPointerIdRef.current !== e.pointerId) return;
-            steerPointerIdRef.current = null;
-            setSteerUi(0);
-            onDriveChange({ steer: 0 });
-          }}
-          onPointerCancel={() => {
-            steerPointerIdRef.current = null;
-            setSteerUi(0);
-            onDriveChange({ steer: 0 });
-          }}
           style={{
-            left: 'max(18px, env(safe-area-inset-left))',
+            left: 'max(16px, env(safe-area-inset-left))',
             bottom: bottomOffset,
           }}
-          className="pointer-events-auto fixed flex h-18 w-40 items-center gap-2 touch-none"
+          className="pointer-events-auto fixed flex flex-col items-start gap-2 touch-none"
         >
-          <div
-            className={`flex h-full flex-1 items-center justify-center rounded-2xl border backdrop-blur-md shadow-xl transition ${
-              steerUi < -0.15
-                ? 'border-white/70 bg-white/30 text-white scale-95'
-                : 'border-white/20 bg-[#181512]/62 text-white/90'
-            }`}
-          >
-            <ChevronLeft className="h-8 w-8" />
+          <div className="flex items-center gap-1.5">
+            {onCycleCarCamera && (
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={onCycleCarCamera}
+                className="inline-flex h-8 items-center gap-1 rounded-full border border-white/22 bg-slate-950/78 px-2.5 text-[10.5px] font-bold text-white shadow-lg backdrop-blur-md active:scale-95 transition cursor-pointer"
+              >
+                <Camera className="h-3.5 w-3.5 text-sky-300" />
+                <span>{getCamPresetLabel(drivingCar.camPreset, locale)}</span>
+              </button>
+            )}
+            {onToggleHeadlights && (
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={onToggleHeadlights}
+                aria-label={fa ? 'چراغ' : 'Lights'}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-full border shadow-lg backdrop-blur-md active:scale-95 transition cursor-pointer ${
+                  drivingCar.headlightsOn
+                    ? 'border-amber-300/60 bg-amber-400/25 text-amber-200'
+                    : 'border-white/22 bg-slate-950/78 text-white/75'
+                }`}
+              >
+                <Lightbulb className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {drivingCar.hasTrack && !drivingCar.inPark && onTeleportToTrack && (
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={onTeleportToTrack}
+                className="inline-flex h-8 items-center gap-1 rounded-full bg-gradient-to-r from-amber-500 to-orange-500 px-2.5 text-[10.5px] font-extrabold text-slate-950 shadow-lg active:scale-95 transition cursor-pointer"
+              >
+                <Flag className="h-3 w-3" />
+                <span>{fa ? 'پیست' : 'Track'}</span>
+              </button>
+            )}
+            {drivingCar.hasTrack && drivingCar.inPark && onStartRaceCountdown && (
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={onStartRaceCountdown}
+                className="inline-flex h-8 items-center gap-1 rounded-full bg-emerald-500 px-2.5 text-[10.5px] font-extrabold text-slate-950 shadow-lg active:scale-95 transition cursor-pointer"
+              >
+                <Flag className="h-3 w-3" />
+                <span>{fa ? 'استارت' : 'Race'}</span>
+              </button>
+            )}
+            {drivingCar.hasTrack && drivingCar.inPark && onReturnToSchool && (
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={onReturnToSchool}
+                aria-label={fa ? 'مدرسه' : 'School'}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/22 bg-slate-950/78 text-white/85 shadow-lg backdrop-blur-md active:scale-95 transition cursor-pointer"
+              >
+                <School className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
+
           <div
-            className={`flex h-full flex-1 items-center justify-center rounded-2xl border backdrop-blur-md shadow-xl transition ${
-              steerUi > 0.15
-                ? 'border-white/70 bg-white/30 text-white scale-95'
-                : 'border-white/20 bg-[#181512]/62 text-white/90'
-            }`}
+            ref={steerRef}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              steerPointerIdRef.current = e.pointerId;
+              e.currentTarget.setPointerCapture(e.pointerId);
+              updateSteerFromClient(e.clientX);
+            }}
+            onPointerMove={(e) => {
+              if (steerPointerIdRef.current !== e.pointerId) return;
+              e.stopPropagation();
+              updateSteerFromClient(e.clientX);
+            }}
+            onPointerUp={(e) => {
+              if (steerPointerIdRef.current !== e.pointerId) return;
+              steerPointerIdRef.current = null;
+              setSteerUi(0);
+              onDriveChange({ steer: 0 });
+            }}
+            onPointerCancel={() => {
+              steerPointerIdRef.current = null;
+              setSteerUi(0);
+              onDriveChange({ steer: 0 });
+            }}
+            className="flex h-18 w-42 items-center gap-2 touch-none"
           >
-            <ChevronRight className="h-8 w-8" />
+            <div
+              className={`flex h-full flex-1 items-center justify-center rounded-2xl border backdrop-blur-md shadow-xl transition ${
+                steerUi < -0.15
+                  ? 'border-sky-300 bg-sky-500/35 text-white scale-95'
+                  : 'border-white/22 bg-slate-950/68 text-white/90'
+              }`}
+            >
+              <ChevronLeft className="h-8 w-8" />
+            </div>
+            <div
+              className={`flex h-full flex-1 items-center justify-center rounded-2xl border backdrop-blur-md shadow-xl transition ${
+                steerUi > 0.15
+                  ? 'border-sky-300 bg-sky-500/35 text-white scale-95'
+                  : 'border-white/22 bg-slate-950/68 text-white/90'
+              }`}
+            >
+              <ChevronRight className="h-8 w-8" />
+            </div>
           </div>
         </div>
 

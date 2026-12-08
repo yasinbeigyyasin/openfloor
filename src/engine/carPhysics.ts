@@ -7,6 +7,11 @@ import {
   type DrivableCarKind,
 } from '../../shared/carKinds';
 import { getMapPxPerMeter, isDoorClosed, resolveCollisions } from './geometry';
+import {
+  hasDriftTrack,
+  queryDriftTrackSurface,
+  resolveDriftParkCollision,
+} from './driftTrack';
 
 export { CAR_SPECS, DRIVABLE_CAR_KINDS, getCarDisplayName, isDrivableCarKind };
 export type { DrivableCarKind };
@@ -417,6 +422,23 @@ export function stepCarPhysics(
     vFwd = Math.min(maxFwdMps * 0.92, vFwd + Math.abs(vLat) * 0.18 * throttle * dt);
   }
 
+  // Outdoor Drift & Race Park surface feel: smooth grass drag off-track, gentle grip boost on circuit/skidpad
+  const trackEnabled = state.level === 0 && hasDriftTrack(map);
+  if (trackEnabled) {
+    const surf = queryDriftTrackSurface(state.x, state.y);
+    if (surf.zone === 'infield') {
+      const grassDrag = Math.exp(-0.65 * dt);
+      vFwd *= grassDrag;
+      vLat *= Math.exp(-0.35 * dt);
+    } else if ((surf.zone === 'circuit' || surf.zone === 'skidpad') && throttle > 0.25 && vFwd > 4.0) {
+      // Extra open-circuit headroom & sustained smoky drift power on track asphalt!
+      const boostCap = maxFwdMps * 1.18;
+      if (vFwd < boostCap) {
+        vFwd = Math.min(boostCap, vFwd + (driftingNow ? 1.45 : 2.1) * throttle * dt);
+      }
+    }
+  }
+
   // Clamp dead-zone jitter when parked
   if (Math.abs(vFwd) < 0.04 && Math.abs(vLat) < 0.04 && throttle < 0.01 && brake < 0.01) {
     vFwd = 0;
@@ -445,6 +467,7 @@ export function stepCarPhysics(
   );
   state.x = col.x;
   state.y = col.y;
+  let anyHit = col.hit;
 
   if (col.hit) {
     // Project velocity away from wall normal so car slides smoothly along walls with realistic impact damping
@@ -456,6 +479,19 @@ export function stepCarPhysics(
       state.vx *= 0.82;
       state.vy *= 0.82;
       state.angularVel *= 0.5;
+    }
+  }
+
+  if (trackEnabled) {
+    const carBoundR = Math.min(state.w, state.h) * 0.48 + 8;
+    const parkCol = resolveDriftParkCollision(state.x, state.y, carBoundR, state.vx, state.vy);
+    if (parkCol.hit) {
+      state.x = parkCol.x;
+      state.y = parkCol.y;
+      state.vx = parkCol.vx;
+      state.vy = parkCol.vy;
+      state.angularVel *= 0.6;
+      anyHit = true;
     }
   }
 
@@ -497,6 +533,6 @@ export function stepCarPhysics(
   state.bodyRoll += (targetRoll - state.bodyRoll) * suspLerp;
   state.bodyPitch += (targetPitch - state.bodyPitch) * suspLerp;
 
-  state.braking = braking || (col.hit && totalSpeed > 2);
+  state.braking = braking || (anyHit && totalSpeed > 2);
   state.reversing = reversing && finalFwd <= 0.1;
 }

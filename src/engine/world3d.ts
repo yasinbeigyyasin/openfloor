@@ -19,6 +19,8 @@ import type { CarDriveState } from './carPhysics';
 import { isDrivableCarKind } from './carPhysics';
 import { buildPride131Model } from './pride131Model';
 import { buildIranCarModel } from './iranCarsModel';
+import { hasDriftTrack } from './driftTrack';
+import { buildDriftTrack3D, type DriftTrack3DHandle } from './driftTrack3d';
 import iranLionSunFlagUrl from '../assets/iran-lion-sun-flag.png';
 import { SkyCubeBaker } from './skyCubeBaker';
 import { CameraTimewarpFG } from './timewarpFG';
@@ -236,8 +238,14 @@ export interface World3DRenderParams {
   hoveredCorner?: RectCorner | null;
   activeResizeCorner?: RectCorner | null;
   resizeOpenHighlights?: OpenedWallHighlight[];
-  /** Currently driven Pride car physics state (updated smoothly on GPU with zero rebuild) */
+  /** Currently driven car physics state (updated smoothly on GPU with zero rebuild) */
   activeCar?: CarDriveState | null;
+  /** Active camera preset while driving ('cockpit' & 'hood' use first_person, 'chase_near'/'chase_far' use orbit) */
+  carCamPreset?: 'cockpit' | 'hood' | 'chase_near' | 'chase_far';
+  /** Manual headlight toggle while driving (null = automatic from mood) */
+  carHeadlightsOn?: boolean | null;
+  /** Live countdown state for the outdoor Drift & Race Circuit Start/Finish gantry lights */
+  raceCountdownPhase?: 'idle' | '3' | '2' | '1' | 'go';
 }
 
 interface AvatarRig {
@@ -315,6 +323,15 @@ interface CarRig3D {
   halfTrackZ: number;
   wheelRadius: number;
   baseY: number;
+  glassMat?: THREE.MeshStandardMaterial;
+  rearGlassMat?: THREE.MeshStandardMaterial;
+  baseGlassOpacity?: number;
+  baseRearGlassOpacity?: number;
+  headlightMats?: THREE.MeshStandardMaterial[];
+  baseHeadlightEmissive?: number[];
+  driverHeadrest?: THREE.Object3D;
+  driverEyeLocal?: { x: number; y: number; z: number };
+  hoodCamLocal?: { x: number; y: number; z: number };
 }
 
 interface DriftSmokeParticle {
@@ -583,10 +600,16 @@ export class World3DEngine {
   });
   private readonly tmpNdc = new THREE.Vector2();
 
-  // Drivable Pride 131 car rigs + 2-draw-call pooled drift FX (skid marks & tire smoke)
+  // Drivable Iranian car rigs + 2-draw-call pooled drift FX (skid marks & tire smoke)
   private carRigMap = new Map<string, CarRig3D>();
+  private driftTrackHandle: DriftTrack3DHandle | null = null;
+  private activeCockpitCarId: string | null = null;
+  private carHeadlightBeam: THREE.SpotLight | null = null;
+  private carHeadlightTarget: THREE.Object3D | null = null;
+  private smoothCarLookApex = 0;
+  private smoothCarFov = 63;
   private readonly skidMesh: THREE.InstancedMesh;
-  private readonly skidMax = 320;
+  private readonly skidMax = 480;
   private skidCursor = 0;
   private skidCount = 0;
   private skidEmitAcc = 0;
@@ -1618,7 +1641,7 @@ export class World3DEngine {
         for (const side of [-1, 1]) {
           const wx = nextX + cosH * rig.rearAxleX + rightX * (side * rig.halfTrackZ);
           const wz = nextZ + sinH * rig.rearAxleX + rightZ * (side * rig.halfTrackZ);
-          this.fxDummy.position.set(wx, elevY + 0.022, wz);
+          this.fxDummy.position.set(wx, elevY + 0.042, wz);
           this.fxDummy.rotation.set(0, -velAngle, 0);
           this.fxDummy.scale.set(lenScale, 1, 0.72 + driftIntensity * 0.35);
           this.fxDummy.updateMatrix();
@@ -1695,6 +1718,9 @@ export class World3DEngine {
       activeResizeCorner = null,
       resizeOpenHighlights,
       activeCar = null,
+      carCamPreset = 'cockpit',
+      carHeadlightsOn = null,
+      raceCountdownPhase = 'idle',
     } = params;
 
     // 1. Rebuild static 3D map architecture whenever edited, map/locale changed, or toggling buildMode batching
@@ -2093,9 +2119,112 @@ export class World3DEngine {
     const fwdX = Math.sin(this.smoothYaw);
     const fwdZ = -Math.cos(this.smoothYaw);
 
-    if (isFirstPerson) {
+    // Pre-sync driven car transform BEFORE camera placement so 1st-person cockpit has ZERO 1-frame lag or pillar clip!
+    const liveCar = !buildMode ? activeCar : null;
+    const liveCarRig = liveCar ? this.carRigMap.get(liveCar.carId) ?? null : null;
+    if (liveCar && liveCarRig) {
+      const carElevY = getFloorElevation(map, liveCar.x, liveCar.y, undefined, liveCar.level);
+      liveCarRig.baseY = carElevY;
+      liveCarRig.root.position.set(liveCar.x * this.s, carElevY, liveCar.y * this.s);
+      liveCarRig.root.rotation.y = -liveCar.heading;
+      liveCarRig.bodyGroup.rotation.x = liveCar.bodyRoll;
+      liveCarRig.bodyGroup.rotation.z = -liveCar.bodyPitch;
+    }
+
+    // Toggle crystal-clear interior glass + hide driver's own headrest strictly while seated in 1st-person cockpit!
+    const wantCockpitCarId =
+      isFirstPerson && liveCar && liveCarRig && carCamPreset === 'cockpit' ? liveCar.carId : null;
+    if (this.activeCockpitCarId !== wantCockpitCarId) {
+      if (this.activeCockpitCarId) {
+        const prevRig = this.carRigMap.get(this.activeCockpitCarId);
+        if (prevRig) {
+          if (prevRig.glassMat && prevRig.baseGlassOpacity !== undefined) {
+            prevRig.glassMat.opacity = prevRig.baseGlassOpacity;
+          }
+          if (prevRig.rearGlassMat && prevRig.baseRearGlassOpacity !== undefined) {
+            prevRig.rearGlassMat.opacity = prevRig.baseRearGlassOpacity;
+          }
+          if (prevRig.driverHeadrest) prevRig.driverHeadrest.visible = true;
+        }
+      }
+      if (wantCockpitCarId && liveCarRig) {
+        if (liveCarRig.glassMat) liveCarRig.glassMat.opacity = 0.055;
+        if (liveCarRig.rearGlassMat) liveCarRig.rearGlassMat.opacity = 0.13;
+        if (liveCarRig.driverHeadrest) liveCarRig.driverHeadrest.visible = false;
+      }
+      this.activeCockpitCarId = wantCockpitCarId;
+    }
+
+    // Update Start/Finish gantry countdown lights on the outdoor Drift & Race Circuit
+    if (this.driftTrackHandle) {
+      this.driftTrackHandle.setStartLightPhase(raceCountdownPhase, timeSec);
+    }
+
+    if (isFirstPerson && liveCar && liveCarRig) {
+      // Dedicated precision 1st-person car camera (Cockpit / Racing Hood) locked directly to car chassis!
       this.smoothSafeCamDist = Number.NaN;
       this.smoothSafeCamY = Number.NaN;
+      this.fpLastX = Number.NaN;
+      this.fpBobAmp = 0;
+
+      const isHood = carCamPreset === 'hood';
+      const anchor = isHood
+        ? (liveCarRig.hoodCamLocal ?? { x: 0.9, y: 1.12, z: 0 })
+        : (liveCarRig.driverEyeLocal ?? { x: -0.05, y: 1.2, z: -0.34 });
+
+      // Apply subtle stabilized suspension pitch/roll (42% of chassis move) + tiny high-speed asphalt vibration
+      const stabRoll = liveCar.bodyRoll * (isHood ? 0.55 : 0.42);
+      const stabPitch = -liveCar.bodyPitch * (isHood ? 0.5 : 0.4);
+      const roadVib =
+        liveCar.speedMps > 2.5
+          ? Math.sin(timeSec * 29) * Math.min(0.0045, liveCar.speedMps * 0.00022)
+          : 0;
+      const pivotH = 0.55;
+      const relY = anchor.y - pivotH;
+      const ly = pivotH + relY + anchor.x * Math.sin(stabPitch) - anchor.z * Math.sin(stabRoll) + roadVib;
+      const lx = anchor.x - relY * Math.sin(stabPitch);
+      const lz = anchor.z + relY * Math.sin(stabRoll);
+
+      const cosH = Math.cos(liveCar.heading);
+      const sinH = Math.sin(liveCar.heading);
+      const worldX = liveCarRig.root.position.x + lx * cosH - lz * sinH;
+      const worldZ = liveCarRig.root.position.z + lx * sinH + lz * cosH;
+      const worldY = liveCarRig.baseY + ly;
+      this.fpEyeY = worldY;
+
+      // Dynamic racing FOV: crisp wide 76° cockpit (72° hood) expanding up to +8° at top speed & drift!
+      const speedNorm = Math.min(1, liveCar.speedMps / 19);
+      const targetFov = (isHood ? 72 : 76) + speedNorm * 7.5 + liveCar.driftIntensity * 2.2;
+      this.smoothCarFov += (targetFov - this.smoothCarFov) * (1 - Math.exp(-7 * rDt));
+      const wantNear = isHood ? 0.06 : 0.035;
+      if (Math.abs(this.camera.fov - this.smoothCarFov) > 0.08 || Math.abs(this.camera.near - wantNear) > 0.005) {
+        this.camera.fov = this.smoothCarFov;
+        this.camera.near = wantNear;
+        this.camera.updateProjectionMatrix();
+      }
+
+      // Intelligent Look-to-Apex & Drift counter-look: turns driver's head slightly into corners & slides!
+      const rawApex =
+        liveCar.speedMps > 1.8 && liveCar.forwardSpeedMps >= -0.3
+          ? liveCar.steerAngle * 0.22 + liveCar.slipAngle * 0.36
+          : 0;
+      const clampedApex = Math.max(-0.26, Math.min(0.26, rawApex));
+      this.smoothCarLookApex += (clampedApex - this.smoothCarLookApex) * (1 - Math.exp(-8.5 * rDt));
+
+      // Lock yaw tightly to cameraState.yaw (which tracks activeCar.heading + any manual free-look offset)
+      const camYaw = cameraState.yaw + (isHood ? this.smoothCarLookApex * 0.55 : this.smoothCarLookApex);
+      this.smoothYaw = cameraState.yaw;
+      const camRoll = -liveCar.bodyRoll * (isHood ? 0.35 : 0.26);
+      const camPitch = this.smoothFpPitch + liveCar.bodyPitch * 0.22;
+
+      this.camera.position.set(worldX, worldY, worldZ);
+      this.camera.rotation.order = 'YXZ';
+      this.camera.rotation.set(camPitch, -camYaw, camRoll, 'YXZ');
+    } else if (isFirstPerson) {
+      this.smoothSafeCamDist = Number.NaN;
+      this.smoothSafeCamY = Number.NaN;
+      this.smoothCarLookApex = 0;
+      this.smoothCarFov = 63;
       const eyeX = self.renderX * this.s;
       const eyeZ = self.renderY * this.s;
       let speedMps = 0;
@@ -2113,7 +2242,7 @@ export class World3DEngine {
         typeof selfElevM === 'number'
           ? selfElevM
           : getFloorElevation(map, self.renderX, self.renderY);
-      const targetEyeY = baseLift + (activeCar ? 1.07 : self.sittingSeatId ? 1.16 : 1.58);
+      const targetEyeY = baseLift + (self.sittingSeatId ? 1.16 : 1.58);
       const eyeAlpha = 1 - Math.exp(-12 * rDt);
       this.fpEyeY += (targetEyeY - this.fpEyeY) * eyeAlpha;
 
@@ -2123,8 +2252,9 @@ export class World3DEngine {
       const headBob = Math.sin(this.fpWalkPhase * 2) * this.fpBobAmp;
       const eyeY = this.fpEyeY + headBob;
 
-      if (this.camera.fov !== 63) {
+      if (Math.abs(this.camera.fov - 63) > 0.05 || Math.abs(this.camera.near - 0.08) > 0.005) {
         this.camera.fov = 63;
+        this.camera.near = 0.08;
         this.camera.updateProjectionMatrix();
       }
       this.camera.position.set(eyeX, eyeY, eyeZ);
@@ -2134,8 +2264,15 @@ export class World3DEngine {
     } else {
       this.fpLastX = Number.NaN;
       this.fpBobAmp = 0;
-      if (this.camera.fov !== 44) {
-        this.camera.fov = 44;
+      this.smoothCarLookApex = 0;
+      const desiredOrbitFov = liveCar
+        ? 48 + Math.min(1, liveCar.speedMps / 19) * 6.5 + liveCar.driftIntensity * 2.0
+        : 44;
+      if (Math.abs(this.camera.fov - desiredOrbitFov) > 0.12 || Math.abs(this.camera.near - 0.08) > 0.005) {
+        this.camera.fov = liveCar
+          ? this.camera.fov + (desiredOrbitFov - this.camera.fov) * (1 - Math.exp(-6 * rDt))
+          : 44;
+        this.camera.near = 0.08;
         this.camera.updateProjectionMatrix();
       }
       const orbAlpha = 1 - Math.exp(-14 * rDt);
@@ -2295,8 +2432,8 @@ export class World3DEngine {
       this.activeDoorAnims = stillMoving;
     }
 
-    // 4b. Live GPU update for active drivable Pride 131 car + pooled drift skid marks & smoke
-    this.updateActiveCarAndFx(map, buildMode ? null : activeCar, rDt);
+    // 4b. Live GPU update for active drivable car + headlight beam + pooled drift skid marks & smoke
+    this.updateActiveCarAndFx(map, buildMode ? null : activeCar, rDt, carHeadlightsOn);
 
     // 5. Active zone subtle highlight pulse
     this.updateZoneHighlight(map, self.zoneId, timeSec);
@@ -2727,6 +2864,8 @@ export class World3DEngine {
     this.lazyRooms = [];
     this.doorAnimById.clear();
     this.carRigMap.clear();
+    this.activeCockpitCarId = null;
+    this.driftTrackHandle = null;
     this.activeDoorAnims = 0;
     const validDoorIds = new Set(
       map.furniture.filter((f) => isDoorKind(f.kind)).map((f) => f.id),
@@ -2782,7 +2921,13 @@ export class World3DEngine {
     }
     this.beaconLabels.clear();
 
-    // Architectural concrete plinth slab underneath bounded preset maps (omitted on limitless open world!)
+      // Architectural concrete plinth slab underneath bounded preset maps (omitted on limitless open world!)
+    if (hasDriftTrack(map)) {
+      const handle = buildDriftTrack3D(this.s, mood);
+      this.driftTrackHandle = handle;
+      this.mapGroup.add(handle.group);
+    }
+
     if (!this.isOpenWorld) {
       const plinth = new THREE.Mesh(
         new THREE.BoxGeometry(bw + (this.isCompactScale ? 0.24 : 0.5), 0.26, bh + (this.isCompactScale ? 0.24 : 0.5)),
@@ -6307,6 +6452,15 @@ export class World3DEngine {
             halfTrackZ: pride.halfTrackZ,
             wheelRadius: pride.wheelRadius,
             baseY: 0,
+            glassMat: pride.glassMat,
+            rearGlassMat: pride.rearGlassMat,
+            baseGlassOpacity: pride.glassMat?.opacity,
+            baseRearGlassOpacity: pride.rearGlassMat?.opacity,
+            headlightMats: pride.headlightMats,
+            baseHeadlightEmissive: pride.headlightMats?.map((m) => m.emissiveIntensity),
+            driverHeadrest: pride.driverHeadrest,
+            driverEyeLocal: pride.driverEyeLocal,
+            hoodCamLocal: pride.hoodCamLocal,
           });
         }
         break;
@@ -6343,6 +6497,15 @@ export class World3DEngine {
             halfTrackZ: car.halfTrackZ,
             wheelRadius: car.wheelRadius,
             baseY: 0,
+            glassMat: car.glassMat,
+            rearGlassMat: car.rearGlassMat,
+            baseGlassOpacity: car.glassMat?.opacity,
+            baseRearGlassOpacity: car.rearGlassMat?.opacity,
+            headlightMats: car.headlightMats,
+            baseHeadlightEmissive: car.headlightMats?.map((m) => m.emissiveIntensity),
+            driverHeadrest: car.driverHeadrest,
+            driverEyeLocal: car.driverEyeLocal,
+            hoodCamLocal: car.hoodCamLocal,
           });
         }
         break;
@@ -11670,7 +11833,9 @@ export class World3DEngine {
     map: MapDefinition,
     activeCar: CarDriveState | null,
     rDt: number,
+    headlightsOverride: boolean | null = null,
   ) {
+    let showBeam = false;
     if (activeCar) {
       const rig = this.carRigMap.get(activeCar.carId);
       if (rig) {
@@ -11693,10 +11858,54 @@ export class World3DEngine {
           rig.wheelSpinGroups[i].rotation.z = -activeCar.wheelSpin;
         }
 
-        // Responsive brake & reverse lamps
-        const idleTail = this.currentMood === 'night' ? 0.65 : 0.28;
-        rig.brakeLightMat.emissiveIntensity = activeCar.braking ? 2.6 : idleTail;
-        rig.reverseLightMat.emissiveIntensity = activeCar.reversing ? 2.1 : 0;
+        // Responsive brake, reverse & toggleable headlight lamps (+ lightweight pooled forward SpotLight beam!)
+        const lightsOn =
+          headlightsOverride !== null
+            ? headlightsOverride
+            : this.currentMood === 'night' || this.currentMood === 'sunset';
+        const idleTail = lightsOn ? 0.72 : 0.22;
+        rig.brakeLightMat.emissiveIntensity = activeCar.braking ? 2.8 : idleTail;
+        rig.reverseLightMat.emissiveIntensity = activeCar.reversing ? 2.2 : 0;
+        if (rig.headlightMats && rig.baseHeadlightEmissive) {
+          for (let i = 0; i < rig.headlightMats.length; i++) {
+            rig.headlightMats[i].emissiveIntensity =
+              headlightsOverride === null
+                ? rig.baseHeadlightEmissive[i]
+                : headlightsOverride
+                  ? 2.2
+                  : 0.04;
+          }
+        }
+        if (lightsOn) {
+          if (!this.carHeadlightBeam || !this.carHeadlightTarget) {
+            const beam = new THREE.SpotLight('#FFF4D6', 0, 42, Math.PI * 0.26, 0.58, 1.3);
+            beam.castShadow = false;
+            const tgt = new THREE.Object3D();
+            this.scene.add(beam, tgt);
+            beam.target = tgt;
+            this.carHeadlightBeam = beam;
+            this.carHeadlightTarget = tgt;
+          }
+          const cosH = Math.cos(activeCar.heading);
+          const sinH = Math.sin(activeCar.heading);
+          const frontDist = Math.max(1.5, activeCar.w * this.s * 0.46);
+          const cx3 = activeCar.x * this.s;
+          const cz3 = activeCar.y * this.s;
+          this.carHeadlightBeam.position.set(
+            cx3 + cosH * frontDist,
+            elevY + 0.78,
+            cz3 + sinH * frontDist,
+          );
+          this.carHeadlightTarget.position.set(
+            cx3 + cosH * (frontDist + 18),
+            elevY + 0.05,
+            cz3 + sinH * (frontDist + 18),
+          );
+          this.carHeadlightBeam.intensity =
+            this.currentMood === 'night' ? 38 : this.currentMood === 'sunset' ? 18 : 6;
+          this.carHeadlightBeam.visible = true;
+          showBeam = true;
+        }
 
         // Emit pooled rubber skid marks & white tire smoke from BOTH rear tires while drifting!
         if (activeCar.driftIntensity > 0.2 && activeCar.speedMps > 2.0) {
@@ -11715,7 +11924,7 @@ export class World3DEngine {
             for (const side of [-1, 1]) {
               const wx = cx3 + cosH * rig.rearAxleX + rightX * (side * rig.halfTrackZ);
               const wz = cz3 + sinH * rig.rearAxleX + rightZ * (side * rig.halfTrackZ);
-              this.fxDummy.position.set(wx, elevY + 0.022, wz);
+              this.fxDummy.position.set(wx, elevY + 0.042, wz);
               this.fxDummy.rotation.set(0, -velAngle, 0);
               this.fxDummy.scale.set(lenScale, 1, 0.75 + activeCar.driftIntensity * 0.4);
               this.fxDummy.updateMatrix();
@@ -11749,6 +11958,9 @@ export class World3DEngine {
           }
         }
       }
+    }
+    if (!showBeam && this.carHeadlightBeam) {
+      this.carHeadlightBeam.visible = false;
     }
 
     // Advance active smoke puffs with ZERO per-frame allocations

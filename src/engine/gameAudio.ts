@@ -416,6 +416,39 @@ export class GameAudioEngine {
     }
   }
 
+  /** Soft synthesized motorsport cue for 3-2-1-GO start lights, sector ticks & lap completion. */
+  public playRaceTone(kind: 'tick' | 'go' | 'cp' | 'lap' | 'best') {
+    if (!this.ctx || !this.sfxBus || this.sfxVolume <= 0.005 || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const beep = (freq: number, startOff: number, dur: number, vol: number, type: OscillatorType = 'triangle') => {
+      if (!this.ctx || !this.sfxBus) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now + startOff);
+      g.gain.setValueAtTime(0.0001, now + startOff);
+      g.gain.exponentialRampToValueAtTime(vol, now + startOff + 0.014);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + startOff + dur);
+      osc.connect(g);
+      g.connect(this.sfxBus);
+      osc.start(now + startOff);
+      osc.stop(now + startOff + dur + 0.02);
+    };
+    if (kind === 'tick') beep(520, 0, 0.16, 0.055);
+    else if (kind === 'go') {
+      beep(880, 0, 0.34, 0.075);
+      beep(1175, 0.02, 0.34, 0.045, 'sine');
+    } else if (kind === 'cp') beep(740, 0, 0.09, 0.032, 'sine');
+    else if (kind === 'lap') {
+      beep(660, 0, 0.13, 0.05);
+      beep(880, 0.11, 0.22, 0.055);
+    } else if (kind === 'best') {
+      beep(660, 0, 0.11, 0.055);
+      beep(880, 0.09, 0.12, 0.06);
+      beep(1175, 0.19, 0.3, 0.065);
+    }
+  }
+
   private playCarBump(intensity: number) {
     if (!this.ctx || !this.sfxBus || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;

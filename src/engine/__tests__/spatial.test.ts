@@ -6925,4 +6925,142 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
       (globalThis as Record<string, unknown>).MediaStream = prevMS;
     }
   });
+
+  it('72. Outdoor Drift & Race Circuit (map gate, fold-free spline, lap timer, 3D mesh) + 1st-person cockpit rigs & HUD gauges for all 5 cars', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const THREE = await import('three');
+    const {
+      createDriftRaceState,
+      formatLapTime,
+      getDriftTrackSpec,
+      hasDriftTrack,
+      queryDriftTrackSurface,
+      resolveDriftParkCollision,
+      startDriftRaceCountdown,
+      stepDriftRaceState,
+    } = await import('../driftTrack');
+    const { buildDriftTrack3D } = await import('../driftTrack3d');
+    const { hasWallOrClosedDoorBetween } = await import('../geometry');
+    const { buildPride131Model } = await import('../pride131Model');
+    const { buildIranCarModel } = await import('../iranCarsModel');
+    const { CAR_SPECS, DRIVABLE_CAR_KINDS } = await import('../../../shared/carKinds');
+    const { computeCarGaugeTelemetry } = await import('../../components/CarHud');
+
+    // 1. Main online school map carries the drift park lawn + access road and an OPEN 12m+ east courtyard gate
+    const raw = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'public/online-map.openfloor.json'), 'utf8'),
+    );
+    const map = applyCustomMapPatch(raw.patch);
+    expect(hasDriftTrack(map)).toBe(true);
+    expect(hasWallOrClosedDoorBetween(map, 10450, 7460, 10900, 7460, 0)).toBe(false);
+    // Flanking sections of east wall still enclose the yard cleanly
+    expect(hasWallOrClosedDoorBetween(map, 10450, 6800, 10900, 6800, 0)).toBe(true);
+    expect(hasWallOrClosedDoorBetween(map, 10450, 8200, 10900, 8200, 0)).toBe(true);
+
+    // 2. Smooth fold-free circuit geometry, clear Donut Drift Arena separation & safe gate/barrier collision
+    const spec = getDriftTrackSpec();
+    expect(spec.samples.length).toBe(240);
+    expect(spec.totalLengthM).toBeGreaterThan(350);
+    expect(spec.totalLengthM).toBeLessThan(430);
+    const outerHalf = spec.halfWidthPx + spec.curbWidthPx;
+    for (let i = 0; i < spec.samples.length; i++) {
+      const absK = Math.abs(spec.samples[i].curvature);
+      if (absK > 1e-6) {
+        expect(1 / absK).toBeGreaterThan(outerHalf + 60);
+      }
+      const padEdge =
+        Math.hypot(spec.samples[i].x - spec.skidpad.cx, spec.samples[i].y - spec.skidpad.cy) -
+        spec.skidpad.radiusPx -
+        outerHalf;
+      expect(padEdge).toBeGreaterThan(300);
+    }
+    expect(queryDriftTrackSurface(spec.startLine.x, spec.startLine.y).zone).toBe('circuit');
+    expect(queryDriftTrackSurface(spec.skidpad.cx + 250, spec.skidpad.cy).zone).toBe('skidpad');
+    expect(queryDriftTrackSurface(10820, spec.schoolGate.cy).zone).toBe('access');
+    expect(queryDriftTrackSurface(8200, 8400).zone).toBe('outside');
+
+    // School gate opening stays drive-through; east perimeter guardrail & central donut island bounce softly
+    const gatePass = resolveDriftParkCollision(spec.schoolGate.x, spec.schoolGate.cy, 40, 300, 0);
+    expect(gatePass.hit).toBe(false);
+    const eastHit = resolveDriftParkCollision(spec.fenceBounds.maxX + 20, 7460, 40, 400, 0);
+    expect(eastHit.hit).toBe(true);
+    expect(eastHit.x).toBeLessThanOrEqual(spec.fenceBounds.maxX - 40);
+    const islandHit = resolveDriftParkCollision(spec.skidpad.cx + 20, spec.skidpad.cy, 40, -200, 0);
+    expect(islandHit.hit).toBe(true);
+
+    // 3. Race countdown (3-2-1-GO), ordered checkpoints, anti-shortcut lap timing & drift banking
+    const race = createDriftRaceState();
+    startDriftRaceCountdown(race, 1000);
+    expect(race.countdownPhase).toBe('3');
+    expect(stepDriftRaceState(race, spec.startPose.x, spec.startPose.y, 0, 1950).countdownTick).toBe('2');
+    expect(stepDriftRaceState(race, spec.startPose.x, spec.startPose.y, 0, 2850).countdownTick).toBe('1');
+    const goEv = stepDriftRaceState(race, spec.startPose.x, spec.startPose.y, 0, 3800);
+    expect(goEv.countdownTick).toBe('go');
+    expect(race.lapActive).toBe(true);
+    // Crossing Start/Finish early without checkpoints must NOT count as a completed lap
+    const sl = spec.startLine;
+    stepDriftRaceState(race, sl.x - sl.tx * 80, sl.y - sl.ty * 80, 0, 6000);
+    const fakeLap = stepDriftRaceState(race, sl.x + sl.tx * 80, sl.y + sl.ty * 80, 0, 6500);
+    expect(fakeLap.lapCompleted).toBeUndefined();
+    // Hit all 6 ordered checkpoints + earn & bank a drift combo
+    stepDriftRaceState(race, spec.checkpoints[0].x, spec.checkpoints[0].y, 480, 9000);
+    for (let i = 1; i < spec.checkpoints.length; i++) {
+      stepDriftRaceState(race, spec.checkpoints[i].x, spec.checkpoints[i].y, 480, 9000 + i * 3500);
+    }
+    const bankEv = stepDriftRaceState(race, sl.x - sl.tx * 80, sl.y - sl.ty * 80, 0, 29000);
+    expect(bankEv.driftBanked?.points).toBe(480);
+    expect(race.bestDriftCombo).toBe(480);
+    const realLap = stepDriftRaceState(race, sl.x + sl.tx * 80, sl.y + sl.ty * 80, 0, 30500);
+    expect(realLap.lapCompleted?.isBest).toBe(true);
+    expect(realLap.lapCompleted?.lapMs).toBe(30500 - 3800);
+    expect(formatLapTime(realLap.lapCompleted?.lapMs)).toBe('00:26.70');
+
+    // 4. 3D Drift Track builds cleanly with finite vertices & live gantry start lights
+    const track3d = buildDriftTrack3D(1 / 44, 'day');
+    let trackMeshCount = 0;
+    track3d.group.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      trackMeshCount++;
+      const pos = obj.geometry.attributes.position;
+      for (let i = 0; i < pos.array.length; i++) {
+        expect(Number.isFinite(pos.array[i])).toBe(true);
+      }
+    });
+    expect(trackMeshCount).toBeGreaterThan(15);
+    expect(trackMeshCount).toBeLessThan(120);
+    for (const ph of ['idle', '3', '2', '1', 'go'] as const) {
+      expect(() => track3d.setStartLightPhase(ph, 1.5)).not.toThrow();
+    }
+
+    // 5. All 5 drivable cars expose crisp 1st-person cockpit handles (glass, headlights, headrest, eye/hood anchor)
+    for (const kind of DRIVABLE_CAR_KINDS) {
+      const s = CAR_SPECS[kind];
+      const rig =
+        kind === 'pride_car'
+          ? buildPride131Model({ lengthM: s.lengthM, widthM: s.widthM, mood: 'day' })
+          : buildIranCarModel(kind, { lengthM: s.lengthM, widthM: s.widthM, mood: 'day' });
+      expect(rig.glassMat, `${kind} glassMat`).toBeDefined();
+      expect(rig.rearGlassMat, `${kind} rearGlassMat`).toBeDefined();
+      expect(rig.headlightMats?.length, `${kind} headlightMats`).toBeGreaterThanOrEqual(2);
+      expect(rig.driverHeadrest, `${kind} driverHeadrest`).toBeDefined();
+      expect(rig.driverEyeLocal, `${kind} driverEyeLocal`).toBeDefined();
+      expect(rig.hoodCamLocal, `${kind} hoodCamLocal`).toBeDefined();
+      // Left-hand driver eye aligned strictly inside the greenhouse (between beltline and roof)
+      expect(rig.driverEyeLocal!.z).toBeLessThan(-0.2);
+      expect(rig.driverEyeLocal!.y).toBeGreaterThan(1.1);
+      expect(rig.driverEyeLocal!.y).toBeLessThan(s.heightM - 0.14);
+      expect(rig.hoodCamLocal!.x).toBeGreaterThan(rig.driverEyeLocal!.x + 0.5);
+    }
+
+    // 6. Sporty HUD tachometer telemetry yields accurate N / R / 1..5 gears & normalized RPM
+    expect(computeCarGaugeTelemetry(0, 0, 18, false, 0, false).gearLabel).toBe('N');
+    expect(computeCarGaugeTelemetry(4, -4, 18, true, 0, false).gearLabel).toBe('R');
+    const g1 = computeCarGaugeTelemetry(2.5, 2.5, 18, false, 1, false);
+    const g5 = computeCarGaugeTelemetry(19, 19, 18, false, 1, false);
+    expect(g1.gearLabel).toBe('1');
+    expect(g5.gearLabel).toBe('5');
+    expect(g5.rpmNorm).toBeGreaterThanOrEqual(0.5);
+    expect(g5.rpmNorm).toBeLessThanOrEqual(1);
+  });
 });

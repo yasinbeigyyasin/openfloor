@@ -26,6 +26,15 @@ export interface Pride131BuildResult {
   rearAxleX: number;
   halfTrackZ: number;
   wheelRadius: number;
+  /** Optional handles for crisp 1st-person cockpit glass clarity, headlight toggle & headrest hiding */
+  glassMat?: THREE.MeshStandardMaterial;
+  rearGlassMat?: THREE.MeshStandardMaterial;
+  headlightMats?: THREE.MeshStandardMaterial[];
+  driverHeadrest?: THREE.Object3D;
+  /** Exact 1st-person driver eye coordinates in car root local meters (+X front, +Y up, -Z left) */
+  driverEyeLocal?: { x: number; y: number; z: number };
+  /** Forward racing hood-camera coordinates in car root local meters */
+  hoodCamLocal?: { x: number; y: number; z: number };
 }
 
 // ---------------------------------------------------------------------------
@@ -1588,6 +1597,7 @@ export function buildPride131Model(opts: Pride131BuildOptions): Pride131BuildRes
     roughness: 0.12,
     metalness: 0.65,
   });
+  const headlightMats: THREE.MeshStandardMaterial[] = [hlBowlMat];
   for (const side of [-1, 1]) {
     const isLeft = side < 0;
     const hlTex = !ghost ? getHeadlightTex(isLeft) : null;
@@ -1599,6 +1609,7 @@ export function buildPride131Model(opts: Pride131BuildOptions): Pride131BuildRes
       roughness: 0.1,
       metalness: 0.26,
     });
+    headlightMats.push(hlFaceMat);
     const hlGroup = new THREE.Group();
     hlGroup.position.set(1.842, 0.598, side * 0.542);
     hlGroup.rotation.order = 'YXZ';
@@ -1767,6 +1778,19 @@ export function buildPride131Model(opts: Pride131BuildOptions): Pride131BuildRes
     }
   }
 
+  // Center dash air vents, stereo fascia & subtle digital clock accent for rich 1st-person cockpit view
+  const stereoBezel = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.16, 0.26), darkRecessMat);
+  stereoBezel.position.set(0.488, 0.81, 0);
+  const stereoScreen = new THREE.Mesh(
+    new THREE.BoxGeometry(0.012, 0.042, 0.17),
+    chromeMat,
+  );
+  stereoScreen.position.set(0.472, 0.79, 0);
+  const handbrakeLever = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.024, 0.028), blackTrimMat);
+  handbrakeLever.position.set(0.16, 0.56, 0.02);
+  handbrakeLever.rotation.z = 0.22;
+  bodyGroup.add(stereoBezel, stereoScreen, handbrakeLever);
+
   // Gear shifter lever & handbrake lever in center console
   const shifter = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.01, 0.22, 6), blackTrimMat);
   shifter.position.set(0.42, 0.63, 0);
@@ -1775,35 +1799,55 @@ export function buildPride131Model(opts: Pride131BuildOptions): Pride131BuildRes
   shiftKnob.position.set(0.435, 0.74, 0);
   bodyGroup.add(shifter, shiftKnob);
 
-  // Steering column + animated steering wheel (turns live with front wheels!)
+  // Steering column + stalks + animated steering wheel (turns live with front wheels!)
   const steerCol = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.042, 0.24, 6), blackTrimMat);
   steerCol.rotation.z = Math.PI / 2 + 0.32;
   steerCol.position.set(0.46, 0.89, -0.35);
-  bodyGroup.add(steerCol);
+  const stalkL = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.014, 0.11), blackTrimMat);
+  stalkL.position.set(0.42, 0.915, -0.45);
+  const stalkR = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.014, 0.11), blackTrimMat);
+  stalkR.position.set(0.42, 0.915, -0.25);
+  bodyGroup.add(steerCol, stalkL, stalkR);
 
   // Nested tilt holder so steeringWheelPivot rotates cleanly around its own column axis (local X) without wobble!
   const steerTiltHolder = new THREE.Group();
   steerTiltHolder.position.set(0.36, 0.925, -0.35);
   steerTiltHolder.rotation.z = -0.32;
   const steeringWheelPivot = new THREE.Group();
-  const swRim = new THREE.Mesh(new THREE.TorusGeometry(0.155, 0.018, 5, 14), blackTrimMat);
+  const swRim = new THREE.Mesh(new THREE.TorusGeometry(0.155, 0.018, 6, 18), blackTrimMat);
   swRim.rotation.y = Math.PI / 2;
   const swHub = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.092, 0.128), dashMat);
+  const swBadge = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.026, 0.046), chromeMat);
+  swBadge.position.set(-0.024, 0.005, 0);
+  const swTopMarker = new THREE.Mesh(
+    new THREE.BoxGeometry(0.026, 0.036, 0.028),
+    sideAmberMat,
+  );
+  swTopMarker.position.set(0, 0.155, 0);
   const swSpoke = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.036, 0.29), blackTrimMat);
   const swSpokeLow = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.13, 0.044), blackTrimMat);
   swSpokeLow.position.set(0, -0.075, 0);
-  steeringWheelPivot.add(swRim, swHub, swSpoke, swSpokeLow);
+  steeringWheelPivot.add(swRim, swHub, swBadge, swTopMarker, swSpoke, swSpokeLow);
   steerTiltHolder.add(steeringWheelPivot);
   bodyGroup.add(steerTiltHolder);
 
-  // Interior rear-view mirror hanging from top center of windshield (matches image-11)
-  const intMirrorStem = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.065, 0.018), blackTrimMat);
-  intMirrorStem.position.set(0.48, 1.35, 0);
-  const intMirror = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.052, 0.19), blackTrimMat);
-  intMirror.position.set(0.47, 1.305, 0);
-  bodyGroup.add(intMirrorStem, intMirror);
+  // Interior rear-view mirror (with reflective glass face) + folded sun visors along roof header
+  const intMirrorStem = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.055, 0.018), blackTrimMat);
+  intMirrorStem.position.set(0.48, 1.355, 0);
+  const intMirror = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.048, 0.19), blackTrimMat);
+  intMirror.position.set(0.47, 1.318, 0);
+  const intMirrorGlass = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.038, 0.172), chromeMat);
+  intMirrorGlass.position.set(0.456, 1.318, 0);
+  bodyGroup.add(intMirrorStem, intMirror, intMirrorGlass);
+  for (const vz of [-0.32, 0.32]) {
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.016, 0.36), headlinerMat);
+    visor.position.set(0.34, 1.368, vz);
+    visor.rotation.z = -0.18;
+    bodyGroup.add(visor);
+  }
 
   // Front bucket seats (light beige/cream upholstery with headrests — visible through glass like image-10/11)
+  let driverHeadrest: THREE.Object3D | undefined;
   for (const szSeat of [-0.35, 0.35]) {
     const base = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.12, 0.44), seatBeigeMat);
     base.position.set(0.05, 0.43, szSeat);
@@ -1812,6 +1856,10 @@ export function buildPride131Model(opts: Pride131BuildOptions): Pride131BuildRes
     back.rotation.z = 0.2;
     const head = new THREE.Mesh(new RoundedBoxGeometry(0.092, 0.165, 0.205, 1, 0.024), seatSideMat);
     head.position.set(-0.22, 1.07, szSeat);
+    if (szSeat < 0) {
+      head.name = 'driver_headrest';
+      driverHeadrest = head;
+    }
     bodyGroup.add(base, back, head);
   }
 
@@ -1839,7 +1887,9 @@ export function buildPride131Model(opts: Pride131BuildOptions): Pride131BuildRes
 
   // Merge all static bodyGroup meshes that share the exact same Material (cuts ~180 draw calls down to ~18!)
   // Keeps dynamic steeringWheelPivot (inside steerTiltHolder) untouched for smooth live steering animation.
-  batchStaticMeshesByMaterial(bodyGroup, new Set([steerTiltHolder]));
+  const skipBatch = new Set<THREE.Object3D>([steerTiltHolder]);
+  if (driverHeadrest) skipBatch.add(driverHeadrest);
+  batchStaticMeshesByMaterial(bodyGroup, skipBatch);
 
   // =========================================================================
   // 8. 4 INDEPENDENT ANIMATED 13-INCH WHEELS (165/65 R13 + Matte Black Steel Rims!)
@@ -1958,5 +2008,11 @@ export function buildPride131Model(opts: Pride131BuildOptions): Pride131BuildRes
     rearAxleX: rAxleWorld,
     halfTrackZ,
     wheelRadius: wheelR,
+    glassMat,
+    rearGlassMat,
+    headlightMats,
+    driverHeadrest,
+    driverEyeLocal: { x: -0.06 * sx, y: 1.19, z: -0.35 * sz },
+    hoodCamLocal: { x: 0.88 * sx, y: 1.08, z: 0 },
   };
 }

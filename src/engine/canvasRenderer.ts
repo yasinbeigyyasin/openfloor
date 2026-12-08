@@ -12,6 +12,7 @@ import type {
 import { AVATAR_RADIUS, getBalconyOpenSide, type AcousticLink } from './geometry';
 import type { Waypoint } from './pathfinding';
 import { computeWallCornerJoins, type WallEndJoin } from './builderCatalog';
+import { getDriftTrackSpec, hasDriftTrack } from './driftTrack';
 
 export interface RenderPeer extends PeerState {
   renderX: number;
@@ -115,6 +116,9 @@ export class FloorRenderer {
     // Floor regions
     for (const region of map.floors) {
       drawFloorRegion(ctx, region);
+    }
+    if (hasDriftTrack(map)) {
+      drawDriftTrack2D(ctx, locale);
     }
 
     // Subtle non-solid rugs & poufs underneath chairs
@@ -238,6 +242,9 @@ export class FloorRenderer {
 
       for (let i = 1; i < map.floors.length; i++) {
         drawFloorRegion(ctx, map.floors[i]);
+      }
+      if (hasDriftTrack(map)) {
+        drawDriftTrack2D(ctx, locale);
       }
       for (const item of map.furniture) {
         if (item.kind === 'rug' || item.kind === 'platform') drawFurniture(ctx, item);
@@ -3649,4 +3656,152 @@ function lightenHex(hex: string, amount: number): string {
   const g = Math.min(255, parseInt(m[2], 16) + amount);
   const b = Math.min(255, parseInt(m[3], 16) + amount);
   return `rgb(${r}, ${g}, ${b})`;
+}
+
+/** Draws the outdoor curved Drift & Race Circuit + Donut Drift Arena on the 2D canvas view. */
+function drawDriftTrack2D(ctx: CanvasRenderingContext2D, locale: Locale): void {
+  const spec = getDriftTrackSpec();
+  const { samples, halfWidthPx, curbWidthPx, skidpad, accessRoad, infieldBridge, southBridge } = spec;
+  if (samples.length < 3) return;
+
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  const traceLoop = () => {
+    ctx.beginPath();
+    ctx.moveTo(samples[0].x, samples[0].y);
+    for (let i = 1; i < samples.length; i++) ctx.lineTo(samples[i].x, samples[i].y);
+    ctx.closePath();
+  };
+
+  // Perimeter guardrail frame
+  const fb = spec.fenceBounds;
+  ctx.strokeStyle = 'rgba(226, 232, 240, 0.85)';
+  ctx.lineWidth = 14;
+  ctx.beginPath();
+  ctx.moveTo(fb.minX, 6272);
+  ctx.lineTo(fb.minX, fb.minY);
+  ctx.lineTo(fb.maxX, fb.minY);
+  ctx.lineTo(fb.maxX, fb.maxY);
+  ctx.lineTo(fb.minX, fb.maxY);
+  ctx.lineTo(fb.minX, 9984);
+  ctx.stroke();
+
+  // Gravel runoff shoulder
+  traceLoop();
+  ctx.strokeStyle = '#A8A090';
+  ctx.lineWidth = (halfWidthPx + curbWidthPx + 82) * 2;
+  ctx.stroke();
+
+  // Paved connector bridges (school access road + infield donut bridges)
+  ctx.fillStyle = '#2F343C';
+  ctx.fillRect(
+    accessRoad.x1,
+    accessRoad.cy - accessRoad.halfWidthPx,
+    accessRoad.x2 - accessRoad.x1,
+    accessRoad.halfWidthPx * 2,
+  );
+  ctx.fillRect(
+    infieldBridge.x1,
+    infieldBridge.cy - infieldBridge.halfWidthPx,
+    infieldBridge.x2 - infieldBridge.x1,
+    infieldBridge.halfWidthPx * 2,
+  );
+  ctx.fillRect(
+    southBridge.cx - southBridge.halfWidthPx,
+    southBridge.y1,
+    southBridge.halfWidthPx * 2,
+    southBridge.y2 - southBridge.y1,
+  );
+
+  // Circular Donut Drift Arena
+  ctx.beginPath();
+  ctx.arc(skidpad.cx, skidpad.cy, skidpad.radiusPx + 24, 0, Math.PI * 2);
+  ctx.fillStyle = '#CBD5E1';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(skidpad.cx, skidpad.cy, skidpad.radiusPx, 0, Math.PI * 2);
+  ctx.fillStyle = '#2B3038';
+  ctx.fill();
+  ctx.save();
+  ctx.setLineDash([42, 32]);
+  ctx.strokeStyle = 'rgba(245, 158, 11, 0.65)';
+  ctx.lineWidth = 10;
+  ctx.beginPath();
+  ctx.arc(skidpad.cx, skidpad.cy, skidpad.radiusPx * 0.82, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+  ctx.beginPath();
+  ctx.arc(skidpad.cx, skidpad.cy, skidpad.centerIslandRadiusPx, 0, Math.PI * 2);
+  ctx.fillStyle = '#DC2626';
+  ctx.fill();
+  ctx.strokeStyle = '#F8FAFC';
+  ctx.lineWidth = 10;
+  ctx.stroke();
+
+  // FIA red/white striped curbs
+  traceLoop();
+  ctx.strokeStyle = '#F3F4F6';
+  ctx.lineWidth = (halfWidthPx + curbWidthPx) * 2;
+  ctx.stroke();
+  ctx.save();
+  ctx.setLineDash([66, 66]);
+  traceLoop();
+  ctx.strokeStyle = '#DC2626';
+  ctx.lineWidth = (halfWidthPx + curbWidthPx) * 2;
+  ctx.stroke();
+  ctx.restore();
+
+  // Main asphalt road
+  traceLoop();
+  ctx.strokeStyle = '#2B2F36';
+  ctx.lineWidth = halfWidthPx * 2;
+  ctx.stroke();
+
+  // Dashed center line
+  ctx.save();
+  ctx.setLineDash([76, 76]);
+  traceLoop();
+  ctx.strokeStyle = 'rgba(248, 250, 252, 0.32)';
+  ctx.lineWidth = 8;
+  ctx.stroke();
+  ctx.restore();
+
+  // Checkered Start/Finish line
+  const sl = spec.startLine;
+  ctx.save();
+  ctx.translate(sl.x, sl.y);
+  ctx.rotate(sl.heading);
+  const cols = 12;
+  const rows = 2;
+  const sqY = (halfWidthPx * 2) / cols;
+  const sqX = 46;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      ctx.fillStyle = (r + c) % 2 === 0 ? '#F8FAFC' : '#0F172A';
+      ctx.fillRect((r - 1) * sqX, -halfWidthPx + c * sqY, sqX, sqY);
+    }
+  }
+  ctx.restore();
+
+  // Subtle labels for easy orientation in 2D / Builder view
+  ctx.fillStyle = 'rgba(248, 250, 252, 0.52)';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `800 84px ${fontFamily(locale)}`;
+  ctx.fillText(
+    locale === 'fa' ? 'میدان دریفت و دونات' : 'DRIFT ARENA',
+    skidpad.cx,
+    skidpad.cy - 280,
+  );
+  ctx.font = `700 58px ${fontFamily(locale)}`;
+  ctx.fillStyle = 'rgba(253, 224, 71, 0.82)';
+  ctx.fillText(
+    locale === 'fa' ? 'پیست مسابقه →' : 'RACE CIRCUIT →',
+    10980,
+    spec.schoolGate.cy - 320,
+  );
+
+  ctx.restore();
 }

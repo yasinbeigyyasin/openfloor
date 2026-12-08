@@ -102,12 +102,29 @@ import {
 } from '../engine/geometry';
 import { NavGrid, type Waypoint } from '../engine/pathfinding';
 import {
+  CAR_SPECS,
   computeCarExitPoint,
   createCarDriveState,
   isDrivableCarKind,
   stepCarPhysics,
   type CarDriveState,
 } from '../engine/carPhysics';
+import {
+  createDriftRaceState,
+  formatLapTime,
+  getDriftTrackSpec,
+  hasDriftTrack,
+  startDriftRaceCountdown,
+  stepDriftRaceState,
+  type DriftRaceState,
+} from '../engine/driftTrack';
+import {
+  CarHud,
+  computeCarGaugeTelemetry,
+  getCamPresetLabel,
+  type CarCamPreset,
+  type DrivingCarHudData,
+} from './CarHud';
 import { SpatialAudioEngine } from '../engine/spatialAudio';
 import { DemoAudioController } from '../engine/demoAudio';
 import {
@@ -239,12 +256,7 @@ interface HudSnapshot {
   nearDoor: { id: string; isOpen: boolean } | null;
   nearCarId: string | null;
   nearBoardId: string | null;
-  drivingCar: {
-    speedKmh: number;
-    driftIntensity: number;
-    driftScore: number;
-    reversing: boolean;
-  } | null;
+  drivingCar: DrivingCarHudData | null;
   peerItems: PeerListItem[];
   demoItems: DemoListItem[];
   miniPeers: Array<{ id: string; x: number; y: number; color: string; speaking: boolean }>;
@@ -666,6 +678,16 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   const remoteScreenMapRef = useRef<Map<string, MediaStream>>(new Map());
   const activeCarRef = useRef<CarDriveState | null>(null);
   const carCamManualUntilRef = useRef<number>(0);
+  const carCamPresetRef = useRef<CarCamPreset>('cockpit');
+  const carHeadlightsRef = useRef<boolean | null>(null);
+  const carLastInputRef = useRef<{ throttle: number; brake: number; steer: number; handbrake: boolean }>({
+    throttle: 0,
+    brake: 0,
+    steer: 0,
+    handbrake: false,
+  });
+  const carLastHeadingRef = useRef<number>(0);
+  const driftRaceRef = useRef<DriftRaceState | null>(null);
   const lastCarSyncAtRef = useRef<number>(0);
   const clickRippleRef = useRef<{ x: number; y: number; startedAt: number } | null>(null);
   const reactionsRef = useRef<ReactionEvent[]>([]);
@@ -1513,6 +1535,300 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     toggleDoorOpenRef.current = toggleDoorOpen;
   }, [toggleDoorOpen]);
 
+  const ensureDriftRaceState = useCallback((): DriftRaceState => {
+    if (driftRaceRef.current) return driftRaceRef.current;
+    let seed: { bestLapMs?: number | null; bestDriftCombo?: number } | undefined;
+    try {
+      const saved = window.localStorage.getItem('openfloor_drift_records_v1');
+      if (saved) seed = JSON.parse(saved);
+    } catch {
+      // ignore storage failure in private browsing
+    }
+    const created = createDriftRaceState(seed);
+    driftRaceRef.current = created;
+    return created;
+  }, []);
+
+  const persistDriftRecords = useCallback((st: DriftRaceState) => {
+    try {
+      window.localStorage.setItem(
+        'openfloor_drift_records_v1',
+        JSON.stringify({ bestLapMs: st.bestLapMs, bestDriftCombo: st.bestDriftCombo }),
+      );
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const buildDrivingHudSnapshot = useCallback(
+    (st: CarDriveState, nowMs: number): DrivingCarHudData => {
+      const curMap = mapRef.current;
+      const race = ensureDriftRaceState();
+      const inp = carLastInputRef.current;
+      const spec = CAR_SPECS[st.carKind];
+      const { rpmNorm, gearLabel } = computeCarGaugeTelemetry(
+        st.speedMps,
+        st.forwardSpeedMps,
+        spec.maxFwdMps,
+        st.reversing,
+        inp.throttle,
+        inp.handbrake,
+      );
+      const mood = curMap.lighting ?? 'day';
+      const lightsOn =
+        carHeadlightsRef.current !== null
+          ? carHeadlightsRef.current
+          : mood === 'night' || mood === 'sunset';
+      const otherCars: Array<{ id: string; x: number; y: number }> = [];
+      if (race.inPark) {
+        for (const f of curMap.furniture) {
+          if (f.id === st.carId || !isDrivableCarKind(f.kind)) continue;
+          const rc = remoteCarsRef.current.get(f.id);
+          otherCars.push({
+            id: f.id,
+            x: rc ? rc.renderX : f.x + f.w * 0.5,
+            y: rc ? rc.renderY : f.y + f.h * 0.5,
+          });
+        }
+      }
+      return {
+        carKind: st.carKind,
+        speedKmh: Math.round(st.speedMps * 3.6 * 1.45),
+        rpmNorm: Math.round(rpmNorm * 50) / 50,
+        gearLabel,
+        driftIntensity: Math.round(st.driftIntensity * 25) / 25,
+        driftScore: st.driftScore,
+        driftCooldownNorm: Math.max(0, Math.min(1, st.driftCooldown / 1.6)),
+        slipAngleDeg: Math.min(89, Math.round((Math.abs(st.slipAngle) * 180) / Math.PI)),
+        reversing: st.reversing,
+        braking: st.braking,
+        handbrake: inp.handbrake,
+        throttle: Math.round(inp.throttle * 10) / 10,
+        steer: Math.round(inp.steer * 10) / 10,
+        headlightsOn: lightsOn,
+        camPreset: carCamPresetRef.current,
+        hasTrack: hasDriftTrack(curMap),
+        inPark: race.inPark,
+        zone: race.zone,
+        lapActive: race.lapActive,
+        lapNumber: race.lapNumber,
+        currentLapMs: race.currentLapMs,
+        lastLapMs: race.lastLapMs,
+        bestLapMs: race.bestLapMs,
+        lastLapDeltaMs: race.lastLapDeltaMs,
+        checkpointsHit: race.checkpointsHit,
+        totalCheckpoints: race.totalCheckpoints,
+        lapDriftScore: race.lapDriftScore,
+        bestDriftCombo: race.bestDriftCombo,
+        totalDriftScore: race.totalDriftScore,
+        lastBankedDrift: race.lastBankedDrift,
+        showBankedPopup: race.lastBankedAtMs > 0 && nowMs - race.lastBankedAtMs < 2400,
+        showLapPopup: race.lastLapCompletedAtMs > 0 && nowMs - race.lastLapCompletedAtMs < 4200,
+        lastLapWasBest: race.lastLapWasBest,
+        countdownPhase: race.countdownPhase,
+        selfX: Math.round(st.x),
+        selfY: Math.round(st.y),
+        heading: Number(st.heading.toFixed(2)),
+        otherCars,
+      };
+    },
+    [ensureDriftRaceState],
+  );
+
+  const applyCarCamPreset = useCallback(
+    (nextPreset: CarCamPreset, announce = false) => {
+      carCamPresetRef.current = nextPreset;
+      const cam3d = camera3DRef.current;
+      const st = activeCarRef.current;
+      const wantMode: CameraMode =
+        nextPreset === 'cockpit' || nextPreset === 'hood' ? 'first_person' : 'orbit';
+      cam3d.mode = wantMode;
+      preBuildCamModeRef.current = wantMode;
+      cam3d.followSelf = true;
+      if (st) {
+        cam3d.yaw = st.heading + Math.PI / 2;
+      }
+      if (wantMode === 'first_person') {
+        cam3d.fpPitch = nextPreset === 'hood' ? -0.045 : -0.028;
+      } else {
+        if (typeof document !== 'undefined' && document.pointerLockElement) {
+          document.exitPointerLock?.();
+        }
+        cam3d.distance = nextPreset === 'chase_far' ? 11.4 : 7.8;
+        cam3d.pitch = nextPreset === 'chase_far' ? 0.34 : 0.27;
+      }
+      carCamManualUntilRef.current = 0;
+      setCameraMode(wantMode);
+      if (announce) {
+        pushToast(`📷 ${getCamPresetLabel(nextPreset, locale)}`);
+      }
+    },
+    [locale, pushToast],
+  );
+
+  const cycleCarCamPreset = useCallback(() => {
+    if (!is3DRef.current) return;
+    const order: CarCamPreset[] = ['cockpit', 'hood', 'chase_near', 'chase_far'];
+    const idx = order.indexOf(carCamPresetRef.current);
+    const next = order[(idx + 1) % order.length];
+    applyCarCamPreset(next, true);
+  }, [applyCarCamPreset]);
+
+  const toggleCarHeadlights = useCallback(() => {
+    const mood = mapRef.current.lighting ?? 'day';
+    const current =
+      carHeadlightsRef.current !== null
+        ? carHeadlightsRef.current
+        : mood === 'night' || mood === 'sunset';
+    const next = !current;
+    carHeadlightsRef.current = next;
+    pushToast(
+      next
+        ? locale === 'fa'
+          ? '💡 چراغ‌های جلو روشن شد'
+          : '💡 Headlights ON'
+        : locale === 'fa'
+          ? '💡 چراغ‌های جلو خاموش شد'
+          : '💡 Headlights OFF',
+    );
+  }, [locale, pushToast]);
+
+  const placeActiveCarAtPose = useCallback(
+    (pose: { x: number; y: number; heading: number }) => {
+      const st = activeCarRef.current;
+      if (!st) return;
+      st.x = pose.x;
+      st.y = pose.y;
+      st.heading = pose.heading;
+      st.vx = 0;
+      st.vy = 0;
+      st.angularVel = 0;
+      st.steerAngle = 0;
+      st.forwardSpeedMps = 0;
+      st.speedMps = 0;
+      st.lateralSpeedMps = 0;
+      st.slipAngle = 0;
+      st.driftIntensity = 0;
+      st.driftScore = 0;
+      st.driftCooldown = 0;
+      st.bodyRoll = 0;
+      st.bodyPitch = 0;
+      st.level = 0;
+      carLastHeadingRef.current = pose.heading;
+
+      const curMap = mapRef.current;
+      const carFurn = curMap.furniture.find((f) => f.id === st.carId);
+      if (carFurn) {
+        carFurn.x = st.x - carFurn.w * 0.5;
+        carFurn.y = st.y - carFurn.h * 0.5;
+        carFurn.rotation = st.heading;
+        rendererRef.current?.invalidateCache();
+      }
+      const cam3d = camera3DRef.current;
+      cam3d.yaw = st.heading + Math.PI / 2;
+      carCamManualUntilRef.current = 0;
+      cameraRef.current.x = st.x;
+      cameraRef.current.y = st.y;
+      sendWs({
+        type: 'car_pose',
+        carId: st.carId,
+        x: Number(st.x.toFixed(1)),
+        y: Number(st.y.toFixed(1)),
+        rotation: Number(st.heading.toFixed(4)),
+        vx: 0,
+        vy: 0,
+        steerAngle: 0,
+        speedMps: 0,
+        driftIntensity: 0,
+        driving: true,
+      });
+    },
+    [sendWs],
+  );
+
+  const pickFreeGridPose = useCallback(() => {
+    const spec = getDriftTrackSpec();
+    const curMap = mapRef.current;
+    const selfCarId = activeCarRef.current?.carId;
+    for (const gp of spec.gridPoses) {
+      let occupied = false;
+      for (const f of curMap.furniture) {
+        if (f.id === selfCarId || !isDrivableCarKind(f.kind)) continue;
+        const rc = remoteCarsRef.current.get(f.id);
+        const ox = rc ? rc.renderX : f.x + f.w * 0.5;
+        const oy = rc ? rc.renderY : f.y + f.h * 0.5;
+        if (Math.hypot(ox - gp.x, oy - gp.y) < 175) {
+          occupied = true;
+          break;
+        }
+      }
+      if (!occupied) return gp;
+    }
+    return spec.startPose;
+  }, []);
+
+  const teleportCarToTrack = useCallback(() => {
+    if (!activeCarRef.current || !hasDriftTrack(mapRef.current)) return;
+    const race = ensureDriftRaceState();
+    race.countdownStartMs = null;
+    race.countdownPhase = 'idle';
+    race.lapActive = false;
+    race.currentLapMs = 0;
+    race.checkpointsHit = 0;
+    race.hasPrevPos = false;
+    placeActiveCarAtPose(pickFreeGridPose());
+    pushToast(
+      locale === 'fa'
+        ? '🏁 به پیست دریفت و مسابقه رسیدید! گاز بده یا «شروع مسابقه» رو بزن'
+        : '🏁 Teleported to Drift & Race Circuit! Hit gas or Start Race',
+    );
+  }, [ensureDriftRaceState, pickFreeGridPose, placeActiveCarAtPose, pushToast, locale]);
+
+  const startCarRaceCountdown = useCallback(() => {
+    if (!activeCarRef.current || !hasDriftTrack(mapRef.current)) return;
+    const now = performance.now();
+    placeActiveCarAtPose(pickFreeGridPose());
+    const race = ensureDriftRaceState();
+    startDriftRaceCountdown(race, now);
+    gameAudioRef.current?.attachContext(audioEngine.ensureContext());
+    gameAudioRef.current?.playRaceTone('tick');
+    pushToast(
+      locale === 'fa' ? '🚦 آماده باش! ۳… ۲… ۱…' : '🚦 Get ready! 3… 2… 1…',
+    );
+  }, [audioEngine, ensureDriftRaceState, locale, pickFreeGridPose, placeActiveCarAtPose, pushToast]);
+
+  const resetCarOnTrack = useCallback(() => {
+    const st = activeCarRef.current;
+    if (!st) return;
+    if (hasDriftTrack(mapRef.current) && ensureDriftRaceState().inPark) {
+      const race = ensureDriftRaceState();
+      race.countdownStartMs = null;
+      race.countdownPhase = 'idle';
+      race.lapActive = false;
+      race.currentLapMs = 0;
+      race.checkpointsHit = 0;
+      race.hasPrevPos = false;
+      placeActiveCarAtPose(pickFreeGridPose());
+      pushToast(locale === 'fa' ? '🔄 ماشین روی خط استارت قرار گرفت' : '🔄 Reset to start grid');
+    } else {
+      placeActiveCarAtPose({ x: st.x, y: st.y, heading: st.heading });
+    }
+  }, [ensureDriftRaceState, locale, pickFreeGridPose, placeActiveCarAtPose, pushToast]);
+
+  const returnCarToSchool = useCallback(() => {
+    if (!activeCarRef.current) return;
+    const spec = getDriftTrackSpec();
+    const race = ensureDriftRaceState();
+    race.countdownStartMs = null;
+    race.countdownPhase = 'idle';
+    race.lapActive = false;
+    race.currentLapMs = 0;
+    race.checkpointsHit = 0;
+    race.hasPrevPos = false;
+    placeActiveCarAtPose(spec.schoolReturnPose);
+    pushToast(locale === 'fa' ? '🏫 بازگشت به حیاط مدرسه' : '🏫 Returned to school courtyard');
+  }, [ensureDriftRaceState, locale, placeActiveCarAtPose, pushToast]);
+
   const enterCar = useCallback(
     (carId: string) => {
       if (buildModeRef.current) return;
@@ -1522,6 +1838,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
       const state = createCarDriveState(item);
       activeCarRef.current = state;
+      carLastHeadingRef.current = state.heading;
+      carLastInputRef.current = { throttle: 0, brake: 0, steer: 0, handbrake: false };
       remoteCarsRef.current.delete(carId);
       pathRef.current = [];
       moveVelRef.current = { x: 0, y: 0 };
@@ -1542,30 +1860,41 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       const cam3d = camera3DRef.current;
       cam3d.followSelf = true;
       cam3d.yaw = state.heading + Math.PI / 2;
-      if (cam3d.mode !== 'first_person') {
-        cam3d.pitch = Math.min(Math.max(cam3d.pitch, 0.34), 0.56);
-        cam3d.distance = Math.min(Math.max(cam3d.distance, 7.6), 11.5);
+      if (cam3d.mode === 'first_person') {
+        if (carCamPresetRef.current !== 'cockpit' && carCamPresetRef.current !== 'hood') {
+          carCamPresetRef.current = 'cockpit';
+        }
+        cam3d.fpPitch = carCamPresetRef.current === 'hood' ? -0.045 : -0.028;
       } else {
-        cam3d.fpPitch = -0.04;
+        if (carCamPresetRef.current !== 'chase_near' && carCamPresetRef.current !== 'chase_far') {
+          carCamPresetRef.current = 'chase_near';
+        }
+        cam3d.pitch = carCamPresetRef.current === 'chase_far' ? 0.34 : 0.27;
+        cam3d.distance = carCamPresetRef.current === 'chase_far' ? 11.4 : 7.8;
       }
       carCamManualUntilRef.current = 0;
+      const race = ensureDriftRaceState();
+      race.hasPrevPos = false;
+      race.countdownStartMs = null;
+      race.countdownPhase = 'idle';
 
+      const now = performance.now();
       setHud((prev) => ({
         ...prev,
         isSitting: true,
         nearCarId: null,
-        drivingCar: { speedKmh: 0, driftIntensity: 0, driftScore: 0, reversing: false },
+        drivingCar: buildDrivingHudSnapshot(state, now),
       }));
       const carLabel = getCarDisplayName(state.carKind, locale);
       gameAudioRef.current?.attachContext(audioEngine.ensureContext());
       gameAudioRef.current?.playCarStart();
       pushToast(
         locale === 'fa'
-          ? `🚗 سوار ${carLabel} شدید! (WASD رانندگی · Space دریفت · H بوق · E پیاده شدن)`
-          : `🚗 Driving ${carLabel}! (WASD drive · Space drift · H horn · E exit)`,
+          ? `🚗 سوار ${carLabel} شدید! (WASD رانندگی · Space دریفت · C تغییر دوربین · L چراغ · E خروج)`
+          : `🚗 Driving ${carLabel}! (WASD drive · Space drift · C camera · L lights · E exit)`,
       );
     },
-    [sendWs, pushToast, locale, audioEngine],
+    [sendWs, pushToast, locale, audioEngine, ensureDriftRaceState, buildDrivingHudSnapshot],
   );
 
   const exitCar = useCallback(
@@ -1673,6 +2002,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
   const toggleCameraMode = useCallback(() => {
     if (!is3DRef.current) return;
+    if (activeCarRef.current && !buildModeRef.current) {
+      cycleCarCamPreset();
+      return;
+    }
     setCameraMode((prev) => {
       const next: CameraMode = prev === 'orbit' ? 'first_person' : 'orbit';
       const cam3d = camera3DRef.current;
@@ -1688,15 +2021,14 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         }
         // Frame a comfortable over-the-shoulder third-person view when switching during gameplay
         if (!buildModeRef.current) {
-          const driving = Boolean(activeCarRef.current);
           cam3d.followSelf = true;
-          cam3d.distance = driving ? 8.2 : 4.8;
-          cam3d.pitch = driving ? 0.36 : 0.28;
+          cam3d.distance = 4.8;
+          cam3d.pitch = 0.28;
         }
       }
       return next;
     });
-  }, []);
+  }, [cycleCarCamPreset]);
 
   // Initialize lightweight procedural game SFX synthesizer (auto-ducks under voice chat)
   useEffect(() => {
@@ -3496,10 +3828,19 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         case 'KeyC':
           toggleCameraMode();
           break;
+        case 'KeyL':
+          if (!e.repeat && activeCarRef.current && !buildModeRef.current) {
+            e.preventDefault();
+            toggleCarHeadlights();
+          }
+          break;
         case 'KeyR':
           if (buildModeRef.current) {
             e.preventDefault();
             handleRotateAction();
+          } else if (!e.repeat && activeCarRef.current) {
+            e.preventDefault();
+            resetCarOnTrack();
           }
           break;
         case 'Delete':
@@ -3664,6 +4005,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     toggleBuildMode,
     toggleCam,
     toggleCameraMode,
+    toggleCarHeadlights,
+    resetCarOnTrack,
     toggleHand,
     toggleMic,
     triggerReaction,
@@ -3791,7 +4134,52 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         const handbrake =
           td.handbrake || keys.has('Space') || keys.has('ShiftLeft') || keys.has('ShiftRight');
 
-        stepCarPhysics(activeCar, { throttle, brake, steer, handbrake }, curMap, dt);
+        const raceState = hasDriftTrack(curMap) ? ensureDriftRaceState() : null;
+        const holdingLaunch =
+          raceState !== null &&
+          (raceState.countdownPhase === '3' ||
+            raceState.countdownPhase === '2' ||
+            raceState.countdownPhase === '1');
+        const physThrottle = holdingLaunch ? 0 : throttle;
+        const physBrake = holdingLaunch ? 1 : brake;
+        carLastInputRef.current = { throttle, brake, steer, handbrake };
+
+        stepCarPhysics(
+          activeCar,
+          { throttle: physThrottle, brake: physBrake, steer, handbrake },
+          curMap,
+          dt,
+        );
+
+        // Advance Drift & Race Circuit lap timer, checkpoints, combo banking & 3-2-1-GO lights!
+        if (raceState) {
+          const ev = stepDriftRaceState(raceState, activeCar.x, activeCar.y, activeCar.driftScore, now);
+          if (ev.countdownTick === '3' || ev.countdownTick === '2' || ev.countdownTick === '1') {
+            gameAudioRef.current?.playRaceTone('tick');
+          } else if (ev.countdownTick === 'go') {
+            gameAudioRef.current?.playRaceTone('go');
+          }
+          if (ev.checkpointCleared) {
+            gameAudioRef.current?.playRaceTone('cp');
+          }
+          if (ev.driftBanked?.isRecord) {
+            persistDriftRecords(raceState);
+          }
+          if (ev.lapCompleted) {
+            persistDriftRecords(raceState);
+            gameAudioRef.current?.playRaceTone(ev.lapCompleted.isBest ? 'best' : 'lap');
+            const timeStr = formatLapTime(ev.lapCompleted.lapMs);
+            pushToast(
+              ev.lapCompleted.isBest
+                ? localeRef.current === 'fa'
+                  ? `🏆 رکورد جدید دور ${ev.lapCompleted.lapNumber}: ${timeStr}!`
+                  : `🏆 New Best Lap ${ev.lapCompleted.lapNumber}: ${timeStr}!`
+                : localeRef.current === 'fa'
+                  ? `🏁 پایان دور ${ev.lapCompleted.lapNumber}: ${timeStr}`
+                  : `🏁 Lap ${ev.lapCompleted.lapNumber}: ${timeStr}`,
+            );
+          }
+        }
 
         // Gentle procedural driving engine / tire / drift / bump SFX (auto-ducks under voice chat!)
         const ga = gameAudioRef.current;
@@ -3843,13 +4231,35 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         pathRef.current = [];
         moveVelRef.current = { x: 0, y: 0 };
 
-        // Smooth cinematic drift chase camera (blends heading & velocity vector so wide slides look awesome!)
+        // Smooth cinematic drift camera:
+        // - In 1st-person (cockpit/hood): rigidly track car yaw delta so free-look stays relative to the cabin
+        //   and snaps straight ahead with ZERO pillar-clipping lag when not looking around!
+        // - In 3rd-person (chase): blend heading & velocity vector so wide sideways drifts stay framed!
+        const headingDelta = activeCar.heading - carLastHeadingRef.current;
+        carLastHeadingRef.current = activeCar.heading;
+        if (inFirstPerson && Math.abs(headingDelta) < 1.5) {
+          cam3d.yaw += headingDelta;
+        }
         if (dragRef.current.active) {
-          carCamManualUntilRef.current = now + 2200;
+          carCamManualUntilRef.current = now + 2000;
+          if (inFirstPerson) {
+            // Clamp cockpit head-turn relative to steering wheel (±130°) for natural inside-car look
+            const forwardYaw = activeCar.heading + Math.PI / 2;
+            let rel = ((cam3d.yaw - forwardYaw + Math.PI) % (Math.PI * 2));
+            if (rel < 0) rel += Math.PI * 2;
+            rel -= Math.PI;
+            const clampedRel = Math.max(-2.25, Math.min(2.25, rel));
+            cam3d.yaw = forwardYaw + clampedRel;
+          }
         } else if (is3DRef.current && now >= carCamManualUntilRef.current) {
           if (inFirstPerson) {
             const targetYaw = activeCar.heading + Math.PI / 2;
-            cam3d.yaw = lerpAngle(cam3d.yaw, targetYaw, Math.min(1, dt * 11));
+            let diff = ((targetYaw - cam3d.yaw + Math.PI) % (Math.PI * 2));
+            if (diff < 0) diff += Math.PI * 2;
+            diff -= Math.PI;
+            cam3d.yaw = Math.abs(diff) < 0.01 ? targetYaw : lerpAngle(cam3d.yaw, targetYaw, Math.min(1, dt * 12));
+            const restPitch = carCamPresetRef.current === 'hood' ? -0.045 : -0.028;
+            cam3d.fpPitch += (restPitch - cam3d.fpPitch) * Math.min(1, dt * 5);
           } else if (activeCar.speedMps > 0.35) {
             const velAngle =
               activeCar.forwardSpeedMps >= -0.4
@@ -3858,7 +4268,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             // Blend 65% nose heading + 35% travel angle so the rear swing-out stays framed during drifts
             const chaseAngle = lerpAngle(activeCar.heading, velAngle, 0.35);
             const targetYaw = chaseAngle + Math.PI / 2;
-            const followRate = Math.min(6.2, 1.8 + activeCar.speedMps * 0.28);
+            const followRate = Math.min(6.4, 2.0 + activeCar.speedMps * 0.3);
             cam3d.yaw = lerpAngle(cam3d.yaw, targetYaw, Math.min(1, dt * followRate));
           }
         }
@@ -4771,6 +5181,9 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 activeResizeCorner: activeResizeCornerRef.current,
                 resizeOpenHighlights: resizeOpenHighlightsRef.current,
                 activeCar: buildModeRef.current ? null : activeCarRef.current,
+                carCamPreset: carCamPresetRef.current,
+                carHeadlightsOn: carHeadlightsRef.current,
+                raceCountdownPhase: driftRaceRef.current?.countdownPhase ?? 'idle',
               });
 
               // Sync live 3D board textures (WebRTC VideoTexture, fallback JPEG relay, MP4/Image/Web cards)
@@ -4912,7 +5325,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       }
 
       // 9. Throttled HUD snapshot update (~7 Hz)
-      if (now - lastHudSync >= 140) {
+      const hudIntervalMs = activeCarRef.current ? 55 : 140;
+      if (now - lastHudSync >= hudIntervalMs) {
         lastHudSync = now;
         const isUpstairs = selfElevRef.current >= 1.85 && selfElevRef.current < 4.85;
         const isRoof = selfElevRef.current >= 4.85;
@@ -4999,14 +5413,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         const nextNearCarId = activeCarRef.current ? null : nearestCarIdRef.current;
         const nextNearBoardId = activeCarRef.current ? null : nearestBoardIdRef.current;
         const liveCar = activeCarRef.current;
-        const nextDrivingCar = liveCar
-          ? {
-              speedKmh: Math.round(liveCar.speedMps * 3.6 * 1.45), // crisp courtyard arcade speedometer
-              driftIntensity: Math.round(liveCar.driftIntensity * 20) / 20,
-              driftScore: liveCar.driftScore,
-              reversing: liveCar.reversing,
-            }
-          : null;
+        const nextDrivingCar = liveCar ? buildDrivingHudSnapshot(liveCar, now) : null;
         const nextAudioSuspended = audioEngine.getState() === 'suspended';
         const nextMicRounded = Math.round(micLevel * 20) / 20;
 
@@ -5017,14 +5424,35 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           const sameDoor =
             prev.nearDoor?.id === nextNearDoor?.id &&
             prev.nearDoor?.isOpen === nextNearDoor?.isOpen;
+          const pCar = prev.drivingCar;
           const sameCarHud =
             prev.nearCarId === nextNearCarId &&
-            Boolean(prev.drivingCar) === Boolean(nextDrivingCar) &&
+            Boolean(pCar) === Boolean(nextDrivingCar) &&
             (!nextDrivingCar ||
-              (prev.drivingCar!.speedKmh === nextDrivingCar.speedKmh &&
-                prev.drivingCar!.driftIntensity === nextDrivingCar.driftIntensity &&
-                prev.drivingCar!.driftScore === nextDrivingCar.driftScore &&
-                prev.drivingCar!.reversing === nextDrivingCar.reversing));
+              (pCar!.speedKmh === nextDrivingCar.speedKmh &&
+                pCar!.rpmNorm === nextDrivingCar.rpmNorm &&
+                pCar!.gearLabel === nextDrivingCar.gearLabel &&
+                pCar!.driftIntensity === nextDrivingCar.driftIntensity &&
+                pCar!.driftScore === nextDrivingCar.driftScore &&
+                pCar!.reversing === nextDrivingCar.reversing &&
+                pCar!.braking === nextDrivingCar.braking &&
+                pCar!.handbrake === nextDrivingCar.handbrake &&
+                pCar!.throttle === nextDrivingCar.throttle &&
+                pCar!.steer === nextDrivingCar.steer &&
+                pCar!.headlightsOn === nextDrivingCar.headlightsOn &&
+                pCar!.camPreset === nextDrivingCar.camPreset &&
+                pCar!.inPark === nextDrivingCar.inPark &&
+                pCar!.zone === nextDrivingCar.zone &&
+                pCar!.lapActive === nextDrivingCar.lapActive &&
+                !nextDrivingCar.lapActive &&
+                pCar!.countdownPhase === nextDrivingCar.countdownPhase &&
+                pCar!.showBankedPopup === nextDrivingCar.showBankedPopup &&
+                pCar!.showLapPopup === nextDrivingCar.showLapPopup &&
+                pCar!.checkpointsHit === nextDrivingCar.checkpointsHit &&
+                (!nextDrivingCar.inPark ||
+                  (Math.abs(pCar!.selfX - nextDrivingCar.selfX) < 8 &&
+                    Math.abs(pCar!.selfY - nextDrivingCar.selfY) < 8 &&
+                    pCar!.heading === nextDrivingCar.heading))));
           const sameSimple =
             samePos &&
             prev.zoneId === self.zoneId &&
@@ -9718,11 +10146,16 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             if (on) gameAudioRef.current?.attachContext(audioEngine.ensureContext());
             gameAudioRef.current?.setHorn(on);
           }}
+          onCycleCarCamera={is3D ? cycleCarCamPreset : undefined}
+          onToggleHeadlights={is3D ? toggleCarHeadlights : undefined}
+          onTeleportToTrack={teleportCarToTrack}
+          onStartRaceCountdown={startCarRaceCountdown}
+          onReturnToSchool={returnCarToSchool}
         />
       )}
 
-      {/* Quiet 3D Camera Orbit, 1st-Person, Zoom & Recenter cluster (desktop builder/meeting mode only) */}
-      {!isPlayOnly && !panelTab && !isTouch && (
+      {/* Quiet 3D Camera Orbit, 1st-Person, Zoom & Recenter cluster (hidden while driving so speedo dial sits cleanly) */}
+      {!isPlayOnly && !panelTab && !isTouch && !hud.drivingCar && (
         <div className="hidden md:flex fixed bottom-4 end-4 z-25 flex-col items-end gap-1.5">
           <div className="glass-panel rounded-2xl p-1 flex flex-col gap-0.5">
             {is3D && (
@@ -9800,61 +10233,24 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         </div>
       )}
 
-      {/* Live compact speedometer & drift badge while driving Pride 131 (desktop only; mobile shows dedicated touch cockpit) */}
+      {/* Modern sporty driving dashboard, RPM dial, drift combo, lap timer & track radar minimap (desktop) */}
       {!buildMode && !isTouch && hud.drivingCar && (
-        <div className="pointer-events-none fixed bottom-22 left-1/2 z-30 flex -translate-x-1/2 flex-col items-center gap-1.5">
-          {(hud.drivingCar.driftIntensity > 0.22 || hud.drivingCar.driftScore > 0) && (
-            <div
-              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-extrabold tracking-wide shadow-lg backdrop-blur-md transition ${
-                hud.drivingCar.driftIntensity > 0.22
-                  ? 'scale-105 bg-gradient-to-r from-orange-500 to-red-600 text-white'
-                  : 'bg-amber-500/90 text-slate-950'
-              }`}
-            >
-              <span>🔥</span>
-              <span>{locale === 'fa' ? 'دریفت!' : 'DRIFT!'}</span>
-              <span dir="ltr" className="tabular-nums">
-                +{hud.drivingCar.driftScore.toLocaleString('en-US')}
-              </span>
-            </div>
-          )}
-          <div className="pointer-events-auto flex items-center gap-3 rounded-full border border-white/20 bg-slate-950/88 px-4 py-2 text-white shadow-2xl backdrop-blur-md">
-            <div className="flex items-baseline gap-1" dir="ltr">
-              <span className="min-w-[2.4rem] text-right text-xl font-black tabular-nums leading-none text-amber-300">
-                {hud.drivingCar.speedKmh}
-              </span>
-              <span className="text-[10px] font-bold uppercase text-white/65">
-                {hud.drivingCar.reversing ? 'R · km/h' : 'km/h'}
-              </span>
-            </div>
-            <div className="h-5 w-px bg-white/15" />
-            <div className="hidden items-center gap-2 text-[11px] text-white/80 sm:flex">
-              <span>
-                <kbd dir="ltr" className="rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-bold">
-                  WASD
-                </kbd>{' '}
-                {locale === 'fa' ? 'رانندگی' : 'Drive'}
-              </span>
-              <span>
-                <kbd dir="ltr" className="rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-bold">
-                  Space
-                </kbd>{' '}
-                {locale === 'fa' ? 'دریفت' : 'Drift'}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => exitCar()}
-              className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-bold text-white transition hover:bg-white/25 cursor-pointer"
-            >
-              <span>🚶</span>
-              <span>{locale === 'fa' ? 'پیاده شدن' : 'Exit'}</span>
-              <kbd dir="ltr" className="rounded bg-black/30 px-1 py-0.5 text-[9.5px]">
-                E
-              </kbd>
-            </button>
-          </div>
-        </div>
+        <CarHud
+          data={hud.drivingCar}
+          locale={locale}
+          is3D={is3D}
+          onCycleCamera={cycleCarCamPreset}
+          onToggleHeadlights={toggleCarHeadlights}
+          onHornChange={(on) => {
+            if (on) gameAudioRef.current?.attachContext(audioEngine.ensureContext());
+            gameAudioRef.current?.setHorn(on);
+          }}
+          onTeleportToTrack={teleportCarToTrack}
+          onStartRaceCountdown={startCarRaceCountdown}
+          onResetCar={resetCarOnTrack}
+          onReturnToSchool={returnCarToSchool}
+          onExitCar={() => exitCar()}
+        />
       )}
 
       {/* Interactive proximity prompt (desktop only; mobile uses right-thumb action buttons in MobileTouchHud) */}
