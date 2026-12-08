@@ -13,3 +13,19 @@ services:
         value: "true"
       - key: DEFAULT_ROOM
         value: school
+      # Optional Layer 1 — Meet-grade LiveKit SFU (LiveKit Cloud free tier or self-hosted VPS)
+      # Set these 3 in Render Dashboard -> Environment to auto-upgrade everyone to single-upload Opus RED/DTX:
+      # - key: LIVEKIT_URL
+      #   sync: false   # e.g. wss://your-project.livekit.cloud
+      # - key: LIVEKIT_API_KEY
+      #   sync: false
+      # - key: LIVEKIT_API_SECRET
+      #   sync: false
+      #
+      # Optional Layer 2 — TURN server (only needed if NOT using LiveKit SFU):
+      # - key: TURN_URLS
+      #   sync: false   # e.g. turn:global.relay.metered.ca:80,turns:global.relay.metered.ca:443?transport=tcp
+      # - key: TURN_USERNAME
+      #   sync: false
+      # - key: TURN_CREDENTIAL
+      #   sync: false

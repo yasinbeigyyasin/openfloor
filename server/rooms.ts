@@ -13,6 +13,12 @@ import {
   type ServerMessage,
   type UserStatus,
 } from '../shared/protocol.js';
+import {
+  decodeClientVoiceFrame,
+  encodeServerVoiceFrame,
+  VOICE_BIN_MAX_SR,
+  VOICE_BIN_MIN_SR,
+} from '../shared/voiceBinary.js';
 
 const MAX_ROOM_PEERS = 60;
 const MAX_CHAT_HISTORY = 40;
@@ -162,6 +168,69 @@ export class RoomManager {
       count: room.clients.size,
       mapId: room.mapId,
     };
+  }
+
+  /** Returns the active peer's display name if `peerId` is currently joined in `rawRoomId`, else null. */
+  public getClientName(rawRoomId: string, peerId: string): string | null {
+    if (!peerId || typeof peerId !== 'string') return null;
+    const roomId = sanitizeRoomId(rawRoomId);
+    const room = this.rooms.get(roomId);
+    const client = room?.clients.get(peerId);
+    return client ? client.peer.name : null;
+  }
+
+  public hasClient(rawRoomId: string, peerId: string): boolean {
+    return this.getClientName(rawRoomId, peerId) !== null;
+  }
+
+  private consumeVoiceToken(client: ClientRecord): boolean {
+    const now = Date.now();
+    const elapsedSec = Math.max(0, (now - client.voiceRefillAt) / 1000);
+    client.voiceRefillAt = now;
+    // Supports 25 fps (40 ms wideband frames) + TCP burst jitter without dropping syllables
+    client.voiceTokens = Math.min(20, client.voiceTokens + elapsedSec * 45);
+    if (client.voiceTokens < 1) return false;
+    client.voiceTokens -= 1;
+    return true;
+  }
+
+  /**
+   * Handles ultra-lightweight binary WebSocket voice relay frames (Layer 3 fallback).
+   * Zero JSON/Base64 parsing overhead (~35-40% smaller on the wire).
+   */
+  public handleBinaryMessage(ws: WebSocket, raw: Uint8Array) {
+    if (raw.byteLength < 11 || raw.byteLength > 4096) return;
+    const client = this.socketToClient.get(ws);
+    if (!client) return;
+    const room = this.rooms.get(client.roomId);
+    if (!room) return;
+
+    const frame = decodeClientVoiceFrame(raw);
+    if (!frame) return;
+    if (!this.consumeVoiceToken(client)) return;
+
+    const outbound = encodeServerVoiceFrame(
+      client.peer.id,
+      frame.sampleRate,
+      frame.seq,
+      frame.audio,
+    );
+    if (!outbound) return;
+    const outBuf = Buffer.from(outbound.buffer, outbound.byteOffset, outbound.byteLength);
+
+    const seen = new Set<string>();
+    for (let i = 0; i < frame.targets.length; i++) {
+      const tid = frame.targets[i];
+      if (!tid || tid === client.peer.id || seen.has(tid)) continue;
+      seen.add(tid);
+      const target = room.clients.get(tid);
+      if (target && target.ws.readyState === 1) {
+        if (typeof target.ws.bufferedAmount === 'number' && target.ws.bufferedAmount > 256_000) {
+          continue;
+        }
+        target.ws.send(outBuf);
+      }
+    }
   }
 
   public handleMessage(ws: WebSocket, raw: string) {
@@ -598,13 +667,7 @@ export class RoomManager {
       }
 
       case 'voice_chunk': {
-        // Lightweight fallback audio relay using a token bucket so TCP bursts on jittery networks are NEVER dropped!
-        const now = Date.now();
-        const elapsedSec = Math.max(0, (now - client.voiceRefillAt) / 1000);
-        client.voiceRefillAt = now;
-        client.voiceTokens = Math.min(10, client.voiceTokens + elapsedSec * 20);
-        if (client.voiceTokens < 1) return;
-
+        // Legacy JSON/Base64 voice relay fallback (kept for backwards compatibility alongside binary framing)
         if (
           !Array.isArray(msg.targets) ||
           msg.targets.length === 0 ||
@@ -614,8 +677,8 @@ export class RoomManager {
         ) {
           return;
         }
-        client.voiceTokens -= 1;
-        const sr = clampFinite(msg.sr, 6000, 16000, 12000);
+        if (!this.consumeVoiceToken(client)) return;
+        const sr = clampFinite(msg.sr, VOICE_BIN_MIN_SR, VOICE_BIN_MAX_SR, 16000);
         const seq =
           typeof msg.seq === 'number' && Number.isFinite(msg.seq) ? Math.floor(msg.seq) : undefined;
         const payload = JSON.stringify({
@@ -634,6 +697,9 @@ export class RoomManager {
           seen.add(tid);
           const target = room.clients.get(tid);
           if (target && target.ws.readyState === 1) {
+            if (typeof target.ws.bufferedAmount === 'number' && target.ws.bufferedAmount > 256_000) {
+              continue;
+            }
             target.ws.send(payload);
           }
         }
@@ -739,7 +805,7 @@ export class RoomManager {
       lastMapUpdateAt: 0,
       lastCarPoseAt: 0,
       lastBoardFrameAt: 0,
-      voiceTokens: 10,
+      voiceTokens: 20,
       voiceRefillAt: Date.now(),
     };
 

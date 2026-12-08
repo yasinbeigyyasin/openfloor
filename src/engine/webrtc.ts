@@ -1,10 +1,240 @@
 import type { SignalPayload } from '../../shared/protocol';
 
+export type VoiceTransportMode = 'livekit' | 'turn' | 'p2p' | 'relay' | 'idle';
+
+export interface VoiceTransportInfo {
+  mode: VoiceTransportMode;
+  hasLiveKit: boolean;
+  hasTurn: boolean;
+  connectedPeers: number;
+  relayPeers: number;
+  rttMs: number | null;
+}
+
 export interface RemoteMediaBundle {
   audioStream: MediaStream | null;
   camStream: MediaStream | null;
   screenStream: MediaStream | null;
   connectionState: RTCPeerConnectionState;
+}
+
+export interface OpusSdpOptions {
+  /** Target average audio bitrate in bps (default 48000 for crisp Meet-grade speech). */
+  maxAverageBitrate?: number;
+  /** Target packetization time in ms (default 20). */
+  ptime?: number;
+  /** Maximum packetization time in ms (default 40). */
+  maxptime?: number;
+  /** Enable Opus in-band Forward Error Correction against packet loss (default true). */
+  useInbandFec?: boolean;
+  /** Enable Discontinuous Transmission to silence packets when not talking (default true). */
+  useDtx?: boolean;
+  /** Force mono Opus so full bitrate goes into spatialized voice (default true). */
+  mono?: boolean;
+}
+
+/**
+ * Enhances the Opus audio section of an SDP string for Meet-grade speech clarity,
+ * packet-loss resilience (`useinbandfec=1`), silence savings (`usedtx=1`), mono
+ * efficiency (3D spatializer creates stereo locally), and low 20 ms framing.
+ *
+ * Pure helper — safely returns the original SDP unchanged if Opus isn't present.
+ */
+export function mungeOpusSdp(sdp: string, opts: OpusSdpOptions = {}): string {
+  if (!sdp || typeof sdp !== 'string') return sdp;
+  const maxBitrate = Math.max(16_000, Math.min(128_000, Math.round(opts.maxAverageBitrate ?? 48_000)));
+  const ptime = Math.max(10, Math.min(60, Math.round(opts.ptime ?? 20)));
+  const maxptime = Math.max(ptime, Math.min(120, Math.round(opts.maxptime ?? 40)));
+  const useFec = opts.useInbandFec !== false;
+  const useDtx = opts.useDtx !== false;
+  const mono = opts.mono !== false;
+
+  const lineSep = sdp.includes('\r\n') ? '\r\n' : '\n';
+  const lines = sdp.split(/\r?\n/);
+
+  // Locate m=audio section boundaries
+  const audioStart = lines.findIndex((l) => l.startsWith('m=audio '));
+  if (audioStart === -1) return sdp;
+  let audioEnd = lines.length;
+  for (let i = audioStart + 1; i < lines.length; i++) {
+    if (lines[i].startsWith('m=')) {
+      audioEnd = i;
+      break;
+    }
+  }
+
+  // Find Opus payload type inside m=audio (e.g. a=rtpmap:111 opus/48000/2)
+  let opusPt: string | null = null;
+  let rtpmapIdx = -1;
+  for (let i = audioStart + 1; i < audioEnd; i++) {
+    const m = /^a=rtpmap:(\d+)\s+opus\/48000(?:\/\d+)?/i.exec(lines[i]);
+    if (m) {
+      opusPt = m[1];
+      rtpmapIdx = i;
+      break;
+    }
+  }
+  if (!opusPt) return sdp;
+
+  // Prefer Opus first in the m=audio payload list
+  const mParts = lines[audioStart].split(' ');
+  if (mParts.length > 3) {
+    const header = mParts.slice(0, 3);
+    const payloads = mParts.slice(3).filter((p) => p !== opusPt);
+    lines[audioStart] = [...header, opusPt, ...payloads].join(' ');
+  }
+
+  const desiredParams: Record<string, string> = {
+    minptime: '10',
+    useinbandfec: useFec ? '1' : '0',
+    usedtx: useDtx ? '1' : '0',
+    maxaveragebitrate: String(maxBitrate),
+    maxplaybackrate: '48000',
+    cbr: '0',
+  };
+  if (mono) {
+    desiredParams.stereo = '0';
+    desiredParams['sprop-stereo'] = '0';
+  }
+
+  const fmtpPrefix = `a=fmtp:${opusPt} `;
+  let fmtpIdx = -1;
+  for (let i = audioStart + 1; i < audioEnd; i++) {
+    if (lines[i].startsWith(fmtpPrefix)) {
+      fmtpIdx = i;
+      break;
+    }
+  }
+
+  if (fmtpIdx !== -1) {
+    const rawParams = lines[fmtpIdx].slice(fmtpPrefix.length).trim();
+    const map = new Map<string, string>();
+    const order: string[] = [];
+    for (const token of rawParams.split(';')) {
+      const cleaned = token.trim();
+      if (!cleaned) continue;
+      const eq = cleaned.indexOf('=');
+      if (eq === -1) {
+        if (!map.has(cleaned)) {
+          map.set(cleaned, '');
+          order.push(cleaned);
+        }
+      } else {
+        const k = cleaned.slice(0, eq).trim().toLowerCase();
+        const v = cleaned.slice(eq + 1).trim();
+        if (!map.has(k)) order.push(k);
+        map.set(k, v);
+      }
+    }
+    for (const [k, v] of Object.entries(desiredParams)) {
+      if (!map.has(k)) order.push(k);
+      map.set(k, v);
+    }
+    const serialized = order
+      .map((k) => {
+        const v = map.get(k);
+        return v === '' ? k : `${k}=${v}`;
+      })
+      .join(';');
+    lines[fmtpIdx] = `${fmtpPrefix}${serialized}`;
+  } else if (rtpmapIdx !== -1) {
+    const serialized = Object.entries(desiredParams)
+      .map(([k, v]) => `${k}=${v}`)
+      .join(';');
+    lines.splice(rtpmapIdx + 1, 0, `${fmtpPrefix}${serialized}`);
+    audioEnd++;
+  }
+
+  // Set low-latency ptime / maxptime (replace if already present inside m=audio)
+  let ptimeIdx = -1;
+  let maxptimeIdx = -1;
+  for (let i = audioStart + 1; i < audioEnd; i++) {
+    if (lines[i].startsWith('a=ptime:')) ptimeIdx = i;
+    else if (lines[i].startsWith('a=maxptime:')) maxptimeIdx = i;
+  }
+  if (ptimeIdx !== -1) {
+    lines[ptimeIdx] = `a=ptime:${ptime}`;
+  } else {
+    const insertAt = Math.min(audioEnd, (fmtpIdx !== -1 ? fmtpIdx : rtpmapIdx) + 1);
+    lines.splice(insertAt, 0, `a=ptime:${ptime}`);
+    audioEnd++;
+  }
+  if (maxptimeIdx !== -1) {
+    lines[maxptimeIdx] = `a=maxptime:${maxptime}`;
+  } else {
+    const pIdx = lines.findIndex((l, i) => i > audioStart && i < audioEnd && l.startsWith('a=ptime:'));
+    const insertAt = pIdx !== -1 ? pIdx + 1 : audioEnd;
+    lines.splice(insertAt, 0, `a=maxptime:${maxptime}`);
+  }
+
+  return lines.join(lineSep);
+}
+
+/**
+ * Adaptive per-peer video bitrate cap so P2P camera / 1080p screen casting
+ * never starves Opus voice upstream in crowded rooms like the 24-seat Café.
+ */
+export function computeVideoBitrateCap(kind: 'cam' | 'screen', peerCount: number): number {
+  const n = Math.max(1, Math.floor(peerCount));
+  if (kind === 'cam') {
+    if (n <= 2) return 450_000;
+    if (n <= 5) return 280_000;
+    if (n <= 9) return 190_000;
+    return 130_000;
+  }
+  // Screen share: crisp when 1-2 viewers, scales gently as group grows
+  if (n <= 2) return 1_800_000;
+  if (n <= 4) return 1_150_000;
+  if (n <= 8) return 750_000;
+  return 480_000;
+}
+
+async function tuneSenderParameters(
+  sender: RTCRtpSender | null,
+  kind: 'audio' | 'cam' | 'screen',
+  peerCount: number,
+): Promise<void> {
+  if (!sender || typeof sender.getParameters !== 'function' || typeof sender.setParameters !== 'function') {
+    return;
+  }
+  try {
+    const params = sender.getParameters();
+    if (!params.encodings || params.encodings.length === 0) {
+      params.encodings = [{}];
+    }
+    const enc = params.encodings[0] as RTCRtpEncodingParameters & {
+      networkPriority?: 'very-low' | 'low' | 'medium' | 'high';
+    };
+    if (kind === 'audio') {
+      enc.maxBitrate = 52_000;
+      enc.priority = 'high';
+      enc.networkPriority = 'high';
+    } else if (kind === 'cam') {
+      enc.maxBitrate = computeVideoBitrateCap('cam', peerCount);
+      enc.priority = 'low';
+      enc.networkPriority = 'low';
+      params.degradationPreference = 'maintain-framerate';
+    } else {
+      enc.maxBitrate = computeVideoBitrateCap('screen', peerCount);
+      enc.priority = 'medium';
+      enc.networkPriority = 'low';
+      params.degradationPreference = 'maintain-resolution';
+    }
+    await sender.setParameters(params);
+  } catch {
+    // Some browsers reject priority/degradationPreference fields; retry with maxBitrate only
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) {
+        params.encodings = [{}];
+      }
+      params.encodings[0].maxBitrate =
+        kind === 'audio' ? 52_000 : computeVideoBitrateCap(kind, peerCount);
+      await sender.setParameters(params);
+    } catch {
+      // ignore unsupported setParameters
+    }
+  }
 }
 
 interface PeerConnEntry {
@@ -40,8 +270,11 @@ const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
 
 /**
  * Proximity-aware P2P WebRTC Mesh using the W3C Perfect Negotiation pattern.
- * Connects strictly to peers inside `desiredPeerIds` with hysteresis so even
- * large maps remain completely free (zero media server bandwidth).
+ * Acts as Layer 2 (automatically stepped down whenever Layer 1 LiveKit SFU is active,
+ * and seamlessly backed by Layer 3 binary WebSocket relay when UDP is blocked).
+ *
+ * Includes Opus SDP tuning (`useinbandfec=1`, `usedtx=1`, mono 48 kbps, 20 ms ptime)
+ * and adaptive video bitrate caps so speech always gets top network priority.
  */
 export class WebRTCMesh {
   private selfId = '';
@@ -148,14 +381,92 @@ export class WebRTCMesh {
     return n;
   }
 
+  /**
+   * Lightweight periodic probe of connected peer candidate pairs to distinguish
+   * direct P2P UDP vs TURN-relayed UDP and compute average round-trip time (ms).
+   */
+  public async sampleTransportStats(): Promise<{ usingTurn: boolean; rttMs: number | null }> {
+    let usingTurn = false;
+    let rttSum = 0;
+    let rttCount = 0;
+
+    for (const entry of this.entries.values()) {
+      if (entry.pc.connectionState !== 'connected' && entry.pc.iceConnectionState !== 'connected') {
+        continue;
+      }
+      try {
+        const report = await entry.pc.getStats();
+        let activePair: {
+          localCandidateId?: string;
+          remoteCandidateId?: string;
+          currentRoundTripTime?: number;
+        } | null = null;
+
+        report.forEach((stat) => {
+          if (
+            stat.type === 'candidate-pair' &&
+            (stat.nominated || stat.state === 'succeeded') &&
+            typeof stat.currentRoundTripTime === 'number'
+          ) {
+            if (!activePair || stat.nominated) {
+              activePair = stat;
+            }
+          }
+        });
+
+        if (activePair) {
+          const pair = activePair as {
+            localCandidateId?: string;
+            remoteCandidateId?: string;
+            currentRoundTripTime?: number;
+          };
+          if (typeof pair.currentRoundTripTime === 'number' && Number.isFinite(pair.currentRoundTripTime)) {
+            rttSum += pair.currentRoundTripTime * 1000;
+            rttCount++;
+          }
+          const localCand = pair.localCandidateId ? report.get(pair.localCandidateId) : undefined;
+          const remoteCand = pair.remoteCandidateId ? report.get(pair.remoteCandidateId) : undefined;
+          if (localCand?.candidateType === 'relay' || remoteCand?.candidateType === 'relay') {
+            usingTurn = true;
+          }
+        }
+      } catch {
+        // ignore transient stats error on closing peer
+      }
+    }
+
+    return {
+      usingTurn,
+      rttMs: rttCount > 0 ? Math.round(rttSum / rttCount) : null,
+    };
+  }
+
   public async setLocalTracks(tracks: {
     audio?: MediaStreamTrack | null;
     cam?: MediaStreamTrack | null;
     screen?: MediaStreamTrack | null;
   }) {
-    if (tracks.audio !== undefined) this.audioTrack = tracks.audio;
+    if (tracks.audio !== undefined) {
+      this.audioTrack = tracks.audio;
+      if (tracks.audio) {
+        try {
+          if ('contentHint' in tracks.audio) tracks.audio.contentHint = 'speech';
+        } catch {
+          // ignore
+        }
+      }
+    }
     if (tracks.cam !== undefined) this.camTrack = tracks.cam;
-    if (tracks.screen !== undefined) this.screenTrack = tracks.screen;
+    if (tracks.screen !== undefined) {
+      this.screenTrack = tracks.screen;
+      if (tracks.screen) {
+        try {
+          if ('contentHint' in tracks.screen) tracks.screen.contentHint = 'detail';
+        } catch {
+          // ignore
+        }
+      }
+    }
 
     for (const entry of this.entries.values()) {
       await this.syncLocalTracksToPeer(entry, tracks);
@@ -165,6 +476,7 @@ export class WebRTCMesh {
   /** Reconciles open peer connections against the proximity target set */
   public syncDesiredPeers(desiredPeerIds: Set<string>) {
     if (!this.selfId) return;
+    const prevSize = this.entries.size;
 
     // Open connections for peers who entered range
     for (const peerId of desiredPeerIds) {
@@ -179,6 +491,7 @@ export class WebRTCMesh {
             const tx = entry.pc.addTransceiver('audio', { direction: 'sendrecv' });
             entry.audioTransceiver = tx;
             entry.audioSender = tx.sender;
+            void tuneSenderParameters(tx.sender, 'audio', Math.max(1, desiredPeerIds.size));
           } catch {
             // fallback to keepalive channel below
           }
@@ -202,6 +515,19 @@ export class WebRTCMesh {
     for (const peerId of Array.from(this.entries.keys())) {
       if (!desiredPeerIds.has(peerId)) {
         this.closePeer(peerId);
+      }
+    }
+
+    // Rebalance video bitrate caps when group size changes so voice stays crystal clear
+    if (this.entries.size !== prevSize && (this.camTrack || this.screenTrack)) {
+      const count = Math.max(1, this.entries.size);
+      for (const entry of this.entries.values()) {
+        if (entry.camSender && this.camTrack) {
+          void tuneSenderParameters(entry.camSender, 'cam', count);
+        }
+        if (entry.screenSender && this.screenTrack) {
+          void tuneSenderParameters(entry.screenSender, 'screen', count);
+        }
       }
     }
   }
@@ -228,14 +554,22 @@ export class WebRTCMesh {
 
     try {
       if (payload.description) {
-        const desc = payload.description as RTCSessionDescriptionInit;
+        const rawDesc = payload.description as RTCSessionDescriptionInit;
         const offerCollision =
-          desc.type === 'offer' && (entry.makingOffer || pc.signalingState !== 'stable');
+          rawDesc.type === 'offer' && (entry.makingOffer || pc.signalingState !== 'stable');
 
         entry.ignoreOffer = !entry.polite && offerCollision;
         if (entry.ignoreOffer) return;
 
-        await pc.setRemoteDescription(desc);
+        // Apply Opus FEC/DTX/bitrate preference to remote description safely
+        const tunedRemote: RTCSessionDescriptionInit = rawDesc.sdp
+          ? { type: rawDesc.type, sdp: mungeOpusSdp(rawDesc.sdp) }
+          : rawDesc;
+        try {
+          await pc.setRemoteDescription(tunedRemote);
+        } catch {
+          await pc.setRemoteDescription(rawDesc);
+        }
 
         // Drain queued ICE candidates now that remote description is applied
         while (entry.pendingCandidates.length > 0) {
@@ -243,7 +577,7 @@ export class WebRTCMesh {
           await pc.addIceCandidate(cand).catch(() => {});
         }
 
-        if (desc.type === 'offer') {
+        if (rawDesc.type === 'offer') {
           // Bind polite peer's existing audio transceiver to `entry.audioSender` so unmuting later uses instant replaceTrack()
           if (!entry.audioSender && typeof pc.getTransceivers === 'function') {
             const audioTx = pc.getTransceivers().find((tx) => tx.receiver?.track?.kind === 'audio');
@@ -258,14 +592,15 @@ export class WebRTCMesh {
                   // ignore
                 }
               }
+              void tuneSenderParameters(audioTx.sender, 'audio', Math.max(1, this.entries.size));
             }
           }
-          await pc.setLocalDescription();
+          await this.setTunedLocalDescription(pc, 'answer');
           if (pc.localDescription) {
             this.sendSignal(fromId, {
               description: {
                 type: pc.localDescription.type,
-                sdp: pc.localDescription.sdp,
+                sdp: pc.localDescription.sdp ? mungeOpusSdp(pc.localDescription.sdp) : pc.localDescription.sdp,
               },
               screenTrackId: this.screenTrack ? this.screenTrack.id : null,
             });
@@ -313,6 +648,22 @@ export class WebRTCMesh {
     }
   }
 
+  private async setTunedLocalDescription(pc: RTCPeerConnection, kind: 'offer' | 'answer') {
+    try {
+      const desc = kind === 'offer' ? await pc.createOffer() : await pc.createAnswer();
+      const tuned: RTCSessionDescriptionInit = desc.sdp
+        ? { type: desc.type, sdp: mungeOpusSdp(desc.sdp) }
+        : desc;
+      try {
+        await pc.setLocalDescription(tuned);
+      } catch {
+        await pc.setLocalDescription(desc);
+      }
+    } catch {
+      await pc.setLocalDescription();
+    }
+  }
+
   private createEntry(peerId: string): PeerConnEntry {
     const pc = new RTCPeerConnection({
       iceServers: this.iceServers,
@@ -344,12 +695,12 @@ export class WebRTCMesh {
     pc.onnegotiationneeded = async () => {
       try {
         entry.makingOffer = true;
-        await pc.setLocalDescription();
+        await this.setTunedLocalDescription(pc, 'offer');
         if (pc.localDescription) {
           this.sendSignal(peerId, {
             description: {
               type: pc.localDescription.type,
-              sdp: pc.localDescription.sdp,
+              sdp: pc.localDescription.sdp ? mungeOpusSdp(pc.localDescription.sdp) : pc.localDescription.sdp,
             },
             screenTrackId: this.screenTrack ? this.screenTrack.id : null,
           });
@@ -386,6 +737,11 @@ export class WebRTCMesh {
           window.clearTimeout(entry.disconnectTimer);
           entry.disconnectTimer = null;
         }
+        // Re-apply sender bitrates & audio priority once transport negotiates
+        const count = Math.max(1, this.entries.size);
+        void tuneSenderParameters(entry.audioSender, 'audio', count);
+        if (entry.camSender && this.camTrack) void tuneSenderParameters(entry.camSender, 'cam', count);
+        if (entry.screenSender && this.screenTrack) void tuneSenderParameters(entry.screenSender, 'screen', count);
       } else if (pc.connectionState === 'failed') {
         pc.restartIce();
       } else if (pc.connectionState === 'disconnected') {
@@ -444,6 +800,7 @@ export class WebRTCMesh {
   ) {
     const { pc } = entry;
     if (pc.signalingState === 'closed') return;
+    const count = Math.max(1, this.entries.size);
 
     try {
       if (tracks.audio !== undefined) {
@@ -467,6 +824,9 @@ export class WebRTCMesh {
           const localStream = new MediaStream([tracks.audio]);
           entry.audioSender = pc.addTrack(tracks.audio, localStream);
         }
+        if (entry.audioSender) {
+          void tuneSenderParameters(entry.audioSender, 'audio', count);
+        }
       }
 
       if (tracks.cam !== undefined) {
@@ -475,6 +835,9 @@ export class WebRTCMesh {
         } else if (tracks.cam) {
           entry.camSender = pc.addTrack(tracks.cam);
         }
+        if (entry.camSender && tracks.cam) {
+          void tuneSenderParameters(entry.camSender, 'cam', count);
+        }
       }
 
       if (tracks.screen !== undefined) {
@@ -482,6 +845,9 @@ export class WebRTCMesh {
           await entry.screenSender.replaceTrack(tracks.screen);
         } else if (tracks.screen) {
           entry.screenSender = pc.addTrack(tracks.screen);
+        }
+        if (entry.screenSender && tracks.screen) {
+          void tuneSenderParameters(entry.screenSender, 'screen', count);
         }
         // Let remote peer explicitly know which video track is the screen share
         this.sendSignal(entry.peerId, {

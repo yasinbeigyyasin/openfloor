@@ -95,8 +95,15 @@ import {
 } from '../engine/carPhysics';
 import { SpatialAudioEngine } from '../engine/spatialAudio';
 import { DemoAudioController } from '../engine/demoAudio';
-import { WebRTCMesh, type RemoteMediaBundle } from '../engine/webrtc';
+import {
+  WebRTCMesh,
+  type RemoteMediaBundle,
+  type VoiceTransportInfo,
+  type VoiceTransportMode,
+} from '../engine/webrtc';
+import { LiveKitVoiceClient } from '../engine/livekitVoice';
 import { base64ToBytes, decodeMuLaw, VoiceRelayCapture } from '../engine/voiceRelay';
+import { decodeServerVoiceFrame, encodeClientVoiceFrame } from '../../shared/voiceBinary';
 import {
   FloorRenderer,
   type RenderDemoSource,
@@ -271,6 +278,14 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   const mapId: MapId = map.id;
   const [connectionStatus, setConnectionStatus] = useState<'connected' | 'reconnecting' | 'offline'>('reconnecting');
   const [hasTurn, setHasTurn] = useState(false);
+  const [voiceTransport, setVoiceTransport] = useState<VoiceTransportInfo>({
+    mode: 'idle',
+    hasLiveKit: false,
+    hasTurn: false,
+    connectedPeers: 0,
+    relayPeers: 0,
+    rttMs: null,
+  });
 
   // 3D world & camera state (with graceful WebGL -> 2D fallback)
   const [webglSupported, setWebglSupported] = useState<boolean>(() =>
@@ -427,7 +442,14 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   const demoCtrlRef = useRef<DemoAudioController | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const meshRef = useRef<WebRTCMesh | null>(null);
+  const liveKitRef = useRef<LiveKitVoiceClient | null>(null);
   const voiceRelayRef = useRef<VoiceRelayCapture | null>(null);
+  const hasLiveKitRef = useRef(false);
+  const hasTurnRef = useRef(false);
+  const activeRoomIdRef = useRef(config.roomId);
+  const mediaOwnerRef = useRef<Map<string, 'livekit' | 'p2p'>>(new Map());
+  const peerFirstDesiredAtRef = useRef<Map<string, number>>(new Map());
+  const maybeConnectLiveKitRef = useRef<() => void>(() => {});
   const remoteCarsRef = useRef<
     Map<
       string,
@@ -1727,15 +1749,24 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       const vTrack = stream.getVideoTracks()[0] ?? null;
       if (aTrack) {
         aTrack.enabled = config.micOn;
+        try {
+          if ('contentHint' in aTrack) aTrack.contentHint = 'speech';
+        } catch {
+          // ignore
+        }
         localAudioTrackRef.current = aTrack;
         audioEngine.attachLocalMic(new MediaStream([aTrack]));
         if (voiceRelayRef.current) {
           voiceRelayRef.current.attach(audioEngine.ensureContext(), aTrack);
         }
+        void meshRef.current?.setLocalTracks({ audio: aTrack });
+        void liveKitRef.current?.setLocalTracks({ audio: aTrack });
       }
       if (vTrack) {
         localCamTrackRef.current = vTrack;
         attachLocalVideoPreview(vTrack);
+        void meshRef.current?.setLocalTracks({ cam: vTrack });
+        void liveKitRef.current?.setLocalTracks({ cam: vTrack });
       }
     }
 
@@ -1754,77 +1785,172 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     };
   }, [attachLocalVideoPreview, audioEngine, config.micOn, config.previewStream]);
 
-  // Initialize WebRTC mesh & fetch free STUN/TURN config
+  // Initialize 3-tier voice transport:
+  //   Layer 1: LiveKit SFU (Opus 48kHz + RED + DTX, single upload, auto-enabled via env)
+  //   Layer 2: Proximity WebRTC P2P Mesh (Opus 48kHz + FEC + DTX, adaptive video caps + optional TURN)
+  //   Layer 3: Binary 16kHz AudioWorklet WebSocket relay fallback (zero main-thread stutter)
   useEffect(() => {
-    const mesh = new WebRTCMesh({
-      sendSignal: (targetId, payload) => {
-        sendWs({ type: 'signal', targetId, payload });
-      },
-      onRemoteMedia: (peerId, bundle) => {
-        remoteMediaRef.current.set(peerId, bundle);
+    const ownerMap = mediaOwnerRef.current;
 
+    const applyRemoteMediaBundle = (
+      peerId: string,
+      bundle: RemoteMediaBundle,
+      source: 'livekit' | 'p2p',
+    ) => {
+      // LiveKit SFU strictly owns any peer present in the SFU room (zero double audio)
+      if (source === 'p2p' && liveKitRef.current?.isPeerConnected(peerId)) {
+        return;
+      }
+      if (source === 'livekit') {
+        const prevOwner = ownerMap.get(peerId);
+        ownerMap.set(peerId, 'livekit');
+        audioEngine.detachPeerRelay(peerId);
+        if (prevOwner === 'p2p') {
+          meshRef.current?.closePeer(peerId);
+        }
+      } else {
+        ownerMap.set(peerId, 'p2p');
         if (bundle.connectionState === 'connected') {
-          // Tear down fallback WS relay cleanly once direct P2P WebRTC takes over (zero double audio)
+          // Tear down fallback WS relay cleanly once direct/TURN WebRTC takes over
           audioEngine.detachPeerRelay(peerId);
         }
+      }
 
-        if (bundle.audioStream) {
-          audioEngine.attachPeerStream(peerId, bundle.audioStream);
-        } else {
-          audioEngine.detachPeerStream(peerId);
-        }
+      remoteMediaRef.current.set(peerId, bundle);
 
-        const peer = peersRef.current.get(peerId);
-        if (bundle.camStream) {
-          let vid = remoteVideoElsRef.current.get(peerId);
-          if (!vid) {
-            vid = document.createElement('video');
-            vid.muted = true;
-            vid.autoplay = true;
-            vid.setAttribute('playsinline', 'true');
-            remoteVideoElsRef.current.set(peerId, vid);
-          }
-          if (vid.srcObject !== bundle.camStream) {
-            vid.srcObject = bundle.camStream;
-            void vid.play().catch(() => {});
-          }
-          if (peer) peer.videoEl = vid;
-        } else {
-          const vid = remoteVideoElsRef.current.get(peerId);
-          if (vid) {
-            vid.pause();
-            vid.srcObject = null;
-            remoteVideoElsRef.current.delete(peerId);
-          }
-          if (peer) peer.videoEl = null;
-        }
-      },
-      onPeerClosed: (peerId) => {
-        remoteMediaRef.current.delete(peerId);
+      if (bundle.audioStream) {
+        audioEngine.attachPeerStream(peerId, bundle.audioStream);
+      } else {
         audioEngine.detachPeerStream(peerId);
+      }
+
+      const peer = peersRef.current.get(peerId);
+      if (bundle.camStream) {
+        let vid = remoteVideoElsRef.current.get(peerId);
+        if (!vid) {
+          vid = document.createElement('video');
+          vid.muted = true;
+          vid.autoplay = true;
+          vid.setAttribute('playsinline', 'true');
+          remoteVideoElsRef.current.set(peerId, vid);
+        }
+        if (vid.srcObject !== bundle.camStream) {
+          vid.srcObject = bundle.camStream;
+          void vid.play().catch(() => {});
+        }
+        if (peer) peer.videoEl = vid;
+      } else {
         const vid = remoteVideoElsRef.current.get(peerId);
         if (vid) {
           vid.pause();
           vid.srcObject = null;
           remoteVideoElsRef.current.delete(peerId);
         }
-        const peer = peersRef.current.get(peerId);
         if (peer) peer.videoEl = null;
+      }
+    };
+
+    const clearRemoteMediaPeer = (peerId: string, source: 'livekit' | 'p2p') => {
+      const owner = ownerMap.get(peerId);
+      if (owner && owner !== source) return;
+      ownerMap.delete(peerId);
+      remoteMediaRef.current.delete(peerId);
+      audioEngine.detachPeerStream(peerId);
+      const vid = remoteVideoElsRef.current.get(peerId);
+      if (vid) {
+        vid.pause();
+        vid.srcObject = null;
+        remoteVideoElsRef.current.delete(peerId);
+      }
+      const peer = peersRef.current.get(peerId);
+      if (peer) peer.videoEl = null;
+    };
+
+    const mesh = new WebRTCMesh({
+      sendSignal: (targetId, payload) => {
+        sendWs({ type: 'signal', targetId, payload });
+      },
+      onRemoteMedia: (peerId, bundle) => {
+        applyRemoteMediaBundle(peerId, bundle, 'p2p');
+      },
+      onPeerClosed: (peerId) => {
+        clearRemoteMediaPeer(peerId, 'p2p');
       },
     });
-
     meshRef.current = mesh;
 
-    // Automatic lightweight Wideband 12kHz WebSocket µ-law voice relay ONLY for nearby peers without direct WebRTC
+    const livekit = new LiveKitVoiceClient({
+      onRemoteMedia: (peerId, bundle) => {
+        applyRemoteMediaBundle(peerId, bundle, 'livekit');
+      },
+      onPeerClosed: (peerId) => {
+        clearRemoteMediaPeer(peerId, 'livekit');
+      },
+      onStatusChange: (status) => {
+        if (status === 'connected') {
+          // Tear down redundant P2P peers that are already inside the SFU room
+          for (const pid of activeDesiredPeersRef.current) {
+            if (livekit.isPeerConnected(pid)) {
+              ownerMap.set(pid, 'livekit');
+              audioEngine.detachPeerRelay(pid);
+              mesh.closePeer(pid);
+            }
+          }
+          livekit.syncDesiredPeers(activeDesiredPeersRef.current);
+        } else if (status === 'disconnected') {
+          // Seamless fallback to Layer 2 P2P WebRTC + Layer 3 binary WS relay
+          mesh.syncDesiredPeers(activeDesiredPeersRef.current);
+        }
+      },
+    });
+    liveKitRef.current = livekit;
+
+    const maybeConnectLiveKit = () => {
+      if (!hasLiveKitRef.current) return;
+      const pid = selfRef.current.id;
+      const rid = activeRoomIdRef.current;
+      if (!pid || pid === 'self' || !rid) return;
+      void livekit.connect({
+        roomId: rid,
+        peerId: pid,
+        name: selfRef.current.name,
+      });
+    };
+    maybeConnectLiveKitRef.current = maybeConnectLiveKit;
+
+    // Layer 3: Automatic HD 16kHz AudioWorklet binary WebSocket relay ONLY for nearby peers
+    // lacking BOTH LiveKit SFU and direct/TURN WebRTC connections
+    const computeRelayTargets = (): string[] => {
+      const desired = activeDesiredPeersRef.current;
+      if (desired.size === 0) return [];
+      const lkConnected = livekit.isConnected();
+      const now = performance.now();
+      const candidates = new Set<string>();
+      for (const pid of desired) {
+        if (lkConnected) {
+          if (livekit.isPeerConnected(pid)) continue;
+          // Give newly nearby peers 5.5s to join the LiveKit SFU room before bridging via WS relay
+          const firstSeen = peerFirstDesiredAtRef.current.get(pid) ?? now;
+          if (now - firstSeen < 5500) continue;
+        }
+        candidates.add(pid);
+      }
+      if (candidates.size === 0) return [];
+      return mesh.getRelayNeededPeerIds(candidates, 2500);
+    };
+
     const relay = new VoiceRelayCapture({
       isMicActive: () => micOnRef.current || pttRef.current,
-      getRelayTargets: () => mesh.getRelayNeededPeerIds(activeDesiredPeersRef.current, 2800),
-      onChunk: (targets, sr, seq, data) => {
+      getRelayTargets: computeRelayTargets,
+      onBinaryChunk: (targets, sr, seq, bytes) => {
         const sock = wsRef.current;
         if (!sock || sock.readyState !== WebSocket.OPEN) return;
-        // Skip only if socket buffer is heavily congested (> 96KB)
-        if (sock.bufferedAmount > 96_000) return;
-        sock.send(JSON.stringify({ type: 'voice_chunk', targets, sr, seq, data }));
+        // Skip only if socket TCP send buffer is congested (> 80KB)
+        if (sock.bufferedAmount > 80_000) return;
+        const frame = encodeClientVoiceFrame(targets, sr, seq, bytes);
+        if (frame) {
+          sock.send(frame);
+        }
       },
     });
     voiceRelayRef.current = relay;
@@ -1832,11 +1958,13 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       relay.attach(audioEngine.ensureContext(), localAudioTrackRef.current);
     }
 
-    void mesh.setLocalTracks({
+    const initialTracks = {
       audio: localAudioTrackRef.current,
       cam: localCamTrackRef.current,
       screen: localScreenTrackRef.current,
-    });
+    };
+    void mesh.setLocalTracks(initialTracks);
+    void livekit.setLocalTracks(initialTracks);
 
     if (import.meta.env.VITE_STATIC_PAGES !== 'true') {
       fetch('/api/ice-config')
@@ -1844,11 +1972,72 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         .then((data) => {
           if (data?.iceServers) {
             mesh.setIceServers(data.iceServers);
-            setHasTurn(Boolean(data.hasTurn));
+          }
+          const turnFlag = Boolean(data?.hasTurn);
+          const lkFlag = Boolean(data?.hasLiveKit);
+          hasTurnRef.current = turnFlag;
+          hasLiveKitRef.current = lkFlag;
+          setHasTurn(turnFlag);
+          setVoiceTransport((prev) => ({
+            ...prev,
+            hasTurn: turnFlag,
+            hasLiveKit: lkFlag,
+          }));
+          if (lkFlag) {
+            maybeConnectLiveKit();
           }
         })
         .catch(() => {});
     }
+
+    // Periodic lightweight voice transport & RTT sampler for UI quality badge (~every 2.6s)
+    const statsTimer = window.setInterval(async () => {
+      const lkOk = livekit.isConnected();
+      const lkPeers = lkOk ? livekit.getConnectedCount() : 0;
+      const p2pPeers = mesh.getConnectedCount();
+      const relayList = computeRelayTargets();
+      const relayPeers = relayList.length;
+
+      let mode: VoiceTransportMode = 'idle';
+      let rttMs: number | null = null;
+      if (lkOk && (lkPeers > 0 || activeDesiredPeersRef.current.size === 0)) {
+        mode = lkPeers > 0 ? 'livekit' : 'idle';
+        if (lkPeers > 0) rttMs = await livekit.sampleRttMs();
+      } else if (lkOk && lkPeers > 0) {
+        mode = 'livekit';
+        rttMs = await livekit.sampleRttMs();
+      } else if (p2pPeers > 0) {
+        const s = await mesh.sampleTransportStats();
+        mode = s.usingTurn ? 'turn' : 'p2p';
+        rttMs = s.rttMs;
+      } else if (relayPeers > 0) {
+        mode = 'relay';
+      }
+
+      const connectedPeers = lkPeers + p2pPeers;
+      const nextHasLk = hasLiveKitRef.current;
+      const nextHasTurn = hasTurnRef.current;
+      setVoiceTransport((prev) => {
+        if (
+          prev.mode === mode &&
+          prev.hasLiveKit === nextHasLk &&
+          prev.hasTurn === nextHasTurn &&
+          prev.connectedPeers === connectedPeers &&
+          prev.relayPeers === relayPeers &&
+          prev.rttMs === rttMs
+        ) {
+          return prev;
+        }
+        return {
+          mode,
+          hasLiveKit: nextHasLk,
+          hasTurn: nextHasTurn,
+          connectedPeers,
+          relayPeers,
+          rttMs,
+        };
+      });
+    }, 2600);
 
     // Keep AudioContext & any deferred <audio> unlocked on every user gesture (crucial on iOS Safari & Android Chrome)
     const unlockAudio = () => {
@@ -1861,13 +2050,18 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     window.addEventListener('keydown', unlockAudio, { passive: true });
 
     return () => {
+      window.clearInterval(statsTimer);
       window.removeEventListener('pointerdown', unlockAudio);
       window.removeEventListener('touchend', unlockAudio);
       window.removeEventListener('keydown', unlockAudio);
+      maybeConnectLiveKitRef.current = () => {};
       relay.detach();
       voiceRelayRef.current = null;
+      void livekit.disconnect();
+      liveKitRef.current = null;
       mesh.closeAll();
       meshRef.current = null;
+      ownerMap.clear();
     };
   }, [audioEngine, sendWs]);
 
@@ -1898,6 +2092,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       let ws: WebSocket;
       try {
         ws = new WebSocket(url);
+        ws.binaryType = 'arraybuffer';
       } catch {
         setConnectionStatus('offline');
         return;
@@ -1932,6 +2127,25 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       };
 
       ws.onmessage = (event) => {
+        // Ultra-fast binary WebSocket voice relay frames (Layer 3 fallback)
+        if (event.data instanceof ArrayBuffer) {
+          const frame = decodeServerVoiceFrame(new Uint8Array(event.data));
+          if (!frame) return;
+          if (
+            liveKitRef.current?.isPeerConnected(frame.fromId) ||
+            meshRef.current?.isPeerConnected(frame.fromId)
+          ) {
+            return;
+          }
+          try {
+            const samples = decodeMuLaw(frame.audio);
+            audioEngine.pushRelayAudio(frame.fromId, samples, frame.sampleRate, frame.seq);
+          } catch {
+            // ignore malformed binary audio frame
+          }
+          return;
+        }
+
         let msg: ServerMessage;
         try {
           msg = JSON.parse(String(event.data)) as ServerMessage;
@@ -1944,7 +2158,9 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             selfRef.current.id = msg.selfId;
             setSelfId(msg.selfId);
             setRoomId(msg.roomId);
+            activeRoomIdRef.current = msg.roomId;
             meshRef.current?.setSelfId(msg.selfId);
+            maybeConnectLiveKitRef.current();
 
             if (msg.liveBoards && typeof msg.liveBoards === 'object') {
               liveBoardsRef.current = { ...msg.liveBoards };
@@ -2042,6 +2258,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           case 'peer_left': {
             peersRef.current.delete(msg.peerId);
             activeDesiredPeersRef.current.delete(msg.peerId);
+            peerFirstDesiredAtRef.current.delete(msg.peerId);
+            mediaOwnerRef.current.delete(msg.peerId);
             for (const rc of remoteCarsRef.current.values()) {
               if (rc.driverId === msg.peerId) {
                 rc.driverId = null;
@@ -2052,6 +2270,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
               }
             }
             meshRef.current?.closePeer(msg.peerId);
+            audioEngine.detachPeerStream(msg.peerId);
             break;
           }
 
@@ -2281,13 +2500,20 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           }
 
           case 'signal': {
+            // Skip redundant P2P signaling if this peer is already live on LiveKit SFU
+            if (liveKitRef.current?.isPeerConnected(msg.fromId)) break;
             void meshRef.current?.handleSignal(msg.fromId, msg.payload);
             break;
           }
 
           case 'voice_chunk': {
-            // Skip fallback relay packet if direct WebRTC P2P is already connected for this peer (prevents double audio!)
-            if (meshRef.current?.isPeerConnected(msg.fromId)) break;
+            // Skip fallback relay packet if LiveKit SFU or direct WebRTC is already connected (zero double audio!)
+            if (
+              liveKitRef.current?.isPeerConnected(msg.fromId) ||
+              meshRef.current?.isPeerConnected(msg.fromId)
+            ) {
+              break;
+            }
             try {
               const samples = decodeMuLaw(base64ToBytes(msg.data));
               audioEngine.pushRelayAudio(msg.fromId, samples, msg.sr, msg.seq);
@@ -2360,6 +2586,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           return await navigator.mediaDevices.getUserMedia({
             audio: {
               ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+              sampleRate: { ideal: 48000 },
+              sampleSize: { ideal: 16 },
               channelCount: 1,
               echoCancellation: true,
               noiseSuppression: true,
@@ -2383,13 +2611,21 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           pushToast(fa ? '🎤 میکروفونی پیدا نشد' : '🎤 No microphone found');
           return null;
         }
+        try {
+          if ('contentHint' in newTrack) newTrack.contentHint = 'speech';
+        } catch {
+          // ignore
+        }
         if (existing && existing !== newTrack) existing.stop();
         localAudioTrackRef.current = newTrack;
         const ctx = audioEngine.ensureContext();
         void audioEngine.resume();
         audioEngine.attachLocalMic(new MediaStream([newTrack]));
         voiceRelayRef.current?.attach(ctx, newTrack);
-        await meshRef.current?.setLocalTracks({ audio: newTrack });
+        await Promise.all([
+          meshRef.current?.setLocalTracks({ audio: newTrack }),
+          liveKitRef.current?.setLocalTracks({ audio: newTrack }),
+        ]);
         return newTrack;
       } catch (err) {
         const name = err instanceof DOMException ? err.name : '';
@@ -2457,7 +2693,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       camOnRef.current = false;
       setCamOn(false);
       selfRef.current.camOn = false;
-      await meshRef.current?.setLocalTracks({ cam: null });
+      await Promise.all([
+        meshRef.current?.setLocalTracks({ cam: null }),
+        liveKitRef.current?.setLocalTracks({ cam: null }),
+      ]);
       sendWs({ type: 'state', camOn: false });
       return;
     }
@@ -2478,7 +2717,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       camOnRef.current = true;
       setCamOn(true);
       selfRef.current.camOn = true;
-      await meshRef.current?.setLocalTracks({ cam: track });
+      await Promise.all([
+        meshRef.current?.setLocalTracks({ cam: track }),
+        liveKitRef.current?.setLocalTracks({ cam: track }),
+      ]);
       sendWs({ type: 'state', camOn: true });
     } catch {
       pushToast(tRef.current.toasts.camDenied);
@@ -2495,7 +2737,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     screenOnRef.current = false;
     setScreenOn(false);
     selfRef.current.screenOn = false;
-    await meshRef.current?.setLocalTracks({ screen: null });
+    await Promise.all([
+      meshRef.current?.setLocalTracks({ screen: null }),
+      liveKitRef.current?.setLocalTracks({ screen: null }),
+    ]);
     sendWs({ type: 'state', screenOn: false });
     if (activeCastBoardIdRef.current) {
       const bid = activeCastBoardIdRef.current;
@@ -2598,7 +2843,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       selfRef.current.screenOn = true;
       activeCastBoardIdRef.current = boardId;
 
-      await meshRef.current?.setLocalTracks({ screen: track });
+      await Promise.all([
+        meshRef.current?.setLocalTracks({ screen: track }),
+        liveKitRef.current?.setLocalTracks({ screen: track }),
+      ]);
       sendWs({ type: 'state', screenOn: true });
 
       const label =
@@ -2659,17 +2907,39 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     canvas.width = 1280;
     canvas.height = 720;
     const ctx = canvas.getContext('2d');
+    let lastSentAt = 0;
 
     const pushFrame = () => {
+      const sock = wsRef.current;
       if (
         !ctx ||
         activeCastBoardIdRef.current !== boardId ||
-        wsRef.current?.readyState !== WebSocket.OPEN ||
+        !sock ||
+        sock.readyState !== WebSocket.OPEN ||
         video.readyState < 2 ||
         video.videoWidth === 0
       ) {
         return;
       }
+      // Voice always wins on the shared TCP WebSocket: drop heavy JPEG frame if send buffer is busy
+      if (sock.bufferedAmount > 48_000) return;
+
+      const now = performance.now();
+      const desired = activeDesiredPeersRef.current;
+      const lkOk = liveKitRef.current?.isConnected() ?? false;
+      let needsFallbackViewer = false;
+      for (const pid of desired) {
+        if (lkOk && liveKitRef.current?.isPeerConnected(pid)) continue;
+        if (meshRef.current?.isPeerConnected(pid)) continue;
+        needsFallbackViewer = true;
+        break;
+      }
+      const speakingOnRelay = voiceRelayRef.current?.isTransmitting() ?? false;
+      // When every nearby viewer already receives live UDP video via LiveKit SFU or WebRTC,
+      // only emit a lightweight preview snapshot every 3.5s for late joiners.
+      const minIntervalMs = !needsFallbackViewer ? 3500 : speakingOnRelay ? 950 : 420;
+      if (lastSentAt > 0 && now - lastSentAt < minIntervalMs) return;
+
       const cw = canvas.width;
       const ch = canvas.height;
       ctx.fillStyle = '#090B10';
@@ -2679,10 +2949,13 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       const dh = video.videoHeight * scale;
       ctx.drawImage(video, (cw - dw) * 0.5, (ch - dh) * 0.5, dw, dh);
       try {
-        let dataUrl = canvas.toDataURL('image/jpeg', 0.56);
-        if (dataUrl.length > 260_000) dataUrl = canvas.toDataURL('image/jpeg', 0.42);
-        if (dataUrl.length > 260_000) dataUrl = canvas.toDataURL('image/jpeg', 0.3);
+        const startQ = speakingOnRelay ? 0.38 : 0.56;
+        const maxChars = speakingOnRelay ? 140_000 : 260_000;
+        let dataUrl = canvas.toDataURL('image/jpeg', startQ);
+        if (dataUrl.length > maxChars) dataUrl = canvas.toDataURL('image/jpeg', speakingOnRelay ? 0.28 : 0.42);
+        if (dataUrl.length > maxChars) dataUrl = canvas.toDataURL('image/jpeg', 0.24);
         if (dataUrl.length <= 272_000) {
+          lastSentAt = now;
           sendWs({ type: 'board_frame', boardId, dataUrl });
         }
       } catch {
@@ -2728,7 +3001,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       screenOnRef.current = true;
       setScreenOn(true);
       selfRef.current.screenOn = true;
-      await meshRef.current?.setLocalTracks({ screen: track });
+      await Promise.all([
+        meshRef.current?.setLocalTracks({ screen: track }),
+        liveKitRef.current?.setLocalTracks({ screen: track }),
+      ]);
       sendWs({ type: 'state', screenOn: true });
     } catch {
       pushToast(tRef.current.toasts.screenDenied);
@@ -3838,7 +4114,33 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         }
 
         activeDesiredPeersRef.current = nextSet;
-        meshRef.current?.syncDesiredPeers(nextSet);
+
+        // Track when each peer entered proximity so Layer 2/3 can gracefully bridge
+        // an individual peer if LiveKit SFU happens to be blocked on their network
+        const firstSeenMap = peerFirstDesiredAtRef.current;
+        for (const pid of nextSet) {
+          if (!firstSeenMap.has(pid)) firstSeenMap.set(pid, now);
+        }
+        for (const pid of Array.from(firstSeenMap.keys())) {
+          if (!nextSet.has(pid)) firstSeenMap.delete(pid);
+        }
+
+        const lk = liveKitRef.current;
+        if (lk && lk.isConnected()) {
+          lk.syncDesiredPeers(nextSet);
+          const p2pFallback = new Set<string>();
+          for (const pid of nextSet) {
+            if (lk.isPeerConnected(pid)) continue;
+            const seenAt = firstSeenMap.get(pid) ?? now;
+            if (now - seenAt >= 5500) {
+              p2pFallback.add(pid);
+            }
+          }
+          meshRef.current?.syncDesiredPeers(p2pFallback);
+        } else {
+          lk?.syncDesiredPeers(nextSet);
+          meshRef.current?.syncDesiredPeers(nextSet);
+        }
       }
 
       // 6. Prune expired emoji reactions
@@ -8899,6 +9201,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           micLevel={hud.micLevel}
           totalOnline={hud.peerItems.length + 1}
           connectionStatus={connectionStatus}
+          voiceTransport={voiceTransport}
           graphics={{
             graphicsQuality: settings.graphicsQuality,
             shadowsEnabled: settings.shadowsEnabled,
@@ -8918,6 +9221,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       ) : (
         <BottomDock
           t={t}
+          locale={locale}
+          voiceTransport={voiceTransport}
           micOn={micOn}
           pttActive={pttActive}
           micLevel={hud.micLevel}
@@ -9052,6 +9357,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           settings={settings}
           currentMapId={mapId}
           hasTurn={hasTurn}
+          voiceTransport={voiceTransport}
           onChange={(patch) => updateSettings(patch)}
           onSelectMic={(id) => void selectMicDevice(id)}
           onSwitchMap={handleSwitchMap}

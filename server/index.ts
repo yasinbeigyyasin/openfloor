@@ -4,7 +4,12 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { WebSocketServer, type WebSocket } from 'ws';
+import { WebSocketServer, type RawData, type WebSocket } from 'ws';
+import {
+  buildLiveKitRoomName,
+  createLiveKitToken,
+  readLiveKitConfig,
+} from './livekit.js';
 import { RoomManager, sanitizeCustomMap, sanitizeRoomId } from './rooms.js';
 import type { CustomMapPatch } from '../shared/protocol.js';
 
@@ -105,6 +110,8 @@ app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     playOnly: PLAY_ONLY,
+    hasTurn: Boolean(process.env.TURN_URLS),
+    hasLiveKit: Boolean(readLiveKitConfig()),
     uptimeSec: Math.round(process.uptime()),
     ...roomManager.getStats(),
   });
@@ -154,9 +161,73 @@ app.get('/api/default-map', (req, res) => {
 });
 
 app.get('/api/ice-config', (_req, res) => {
+  const lk = readLiveKitConfig();
+  res.setHeader('Cache-Control', 'no-store');
   res.json({
     iceServers: buildIceServers(),
     hasTurn: Boolean(process.env.TURN_URLS),
+    hasLiveKit: Boolean(lk),
+    ...(lk ? { liveKitUrl: lk.url } : {}),
+  });
+});
+
+// Lightweight per-peer token rate limiter (max 8 requests per 30s)
+const lkTokenHits = new Map<string, number[]>();
+
+app.post('/api/livekit-token', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const lk = readLiveKitConfig();
+  if (!lk) {
+    res.status(503).json({ error: 'LiveKit SFU is not configured on this server' });
+    return;
+  }
+
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+    roomId?: unknown;
+    peerId?: unknown;
+    name?: unknown;
+  };
+  const rawRoomId = typeof body.roomId === 'string' ? body.roomId : '';
+  const peerId = typeof body.peerId === 'string' ? body.peerId.trim().slice(0, 64) : '';
+  if (!rawRoomId || !peerId) {
+    res.status(400).json({ error: 'Missing roomId or peerId' });
+    return;
+  }
+
+  const roomId = sanitizeRoomId(rawRoomId);
+  const activeName = roomManager.getClientName(roomId, peerId);
+  if (activeName === null) {
+    res.status(403).json({ error: 'Active room membership required before issuing media token' });
+    return;
+  }
+
+  const now = Date.now();
+  const key = `${roomId}:${peerId}`;
+  const prev = (lkTokenHits.get(key) ?? []).filter((ts) => now - ts < 30_000);
+  if (prev.length >= 8) {
+    res.status(429).json({ error: 'Too many token requests, please retry shortly' });
+    return;
+  }
+  prev.push(now);
+  if (lkTokenHits.size > 512) lkTokenHits.clear();
+  lkTokenHits.set(key, prev);
+
+  const displayName =
+    typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 48) : activeName;
+  const roomName = buildLiveKitRoomName(roomId, lk.roomPrefix);
+  const token = createLiveKitToken({
+    apiKey: lk.apiKey,
+    apiSecret: lk.apiSecret,
+    roomName,
+    identity: peerId,
+    name: displayName,
+  });
+
+  res.json({
+    url: lk.url,
+    token,
+    roomName,
+    identity: peerId,
   });
 });
 
@@ -270,6 +341,20 @@ const wss = new WebSocketServer({
   maxPayload: 1024 * 1024,
 });
 
+function rawDataToUint8Array(data: RawData): Uint8Array {
+  if (Buffer.isBuffer(data)) {
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  }
+  if (data instanceof ArrayBuffer) {
+    return new Uint8Array(data);
+  }
+  if (Array.isArray(data)) {
+    const joined = Buffer.concat(data);
+    return new Uint8Array(joined.buffer, joined.byteOffset, joined.byteLength);
+  }
+  return new Uint8Array(0);
+}
+
 wss.on('connection', (ws: AliveSocket) => {
   ws.isAlive = true;
 
@@ -277,7 +362,11 @@ wss.on('connection', (ws: AliveSocket) => {
     ws.isAlive = true;
   });
 
-  ws.on('message', (data) => {
+  ws.on('message', (data, isBinary) => {
+    if (isBinary) {
+      roomManager.handleBinaryMessage(ws, rawDataToUint8Array(data));
+      return;
+    }
     const text = typeof data === 'string' ? data : data.toString('utf8');
     roomManager.handleMessage(ws, text);
   });

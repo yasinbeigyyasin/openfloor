@@ -72,11 +72,11 @@ export class SpatialAudioEngine {
       this.ctx = new AudioCtx();
 
       this.compressor = this.ctx.createDynamicsCompressor();
-      this.compressor.threshold.value = -16;
-      this.compressor.knee.value = 18;
-      this.compressor.ratio.value = 4;
-      this.compressor.attack.value = 0.005;
-      this.compressor.release.value = 0.16;
+      this.compressor.threshold.value = -18;
+      this.compressor.knee.value = 20;
+      this.compressor.ratio.value = 3.5;
+      this.compressor.attack.value = 0.004;
+      this.compressor.release.value = 0.14;
 
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.masterVolume;
@@ -178,12 +178,18 @@ export class SpatialAudioEngine {
 
   /**
    * Builds a complete spatial audio chain:
-   * input -> lowpass occlusion filter -> HRTF panner -> gain -> compressor + optional stage reverb send
+   * input -> 85Hz highpass (rumble cleanup) -> lowpass occlusion filter -> air shelf -> HRTF panner -> gain -> compressor + optional stage reverb send
    */
   public createSpatialHandle(initialMultiplier = 1): SpatialNodeHandle {
     const ctx = this.ensureContext();
     const input = ctx.createGain();
     input.gain.value = 1;
+
+    // Clean low-end room rumble, desk bumps & breath pops (Google Meet-style vocal clarity)
+    const highpass = ctx.createBiquadFilter();
+    highpass.type = 'highpass';
+    highpass.frequency.value = 85;
+    highpass.Q.value = 0.707;
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
@@ -223,7 +229,8 @@ export class SpatialAudioEngine {
     const byteBuf = new Uint8Array(analyser.fftSize);
 
     input.connect(analyser);
-    input.connect(filter);
+    input.connect(highpass);
+    highpass.connect(filter);
     filter.connect(airShelf);
     airShelf.connect(panner);
     panner.connect(gain);
@@ -301,6 +308,7 @@ export class SpatialAudioEngine {
         try {
           input.disconnect();
           analyser.disconnect();
+          highpass.disconnect();
           filter.disconnect();
           airShelf.disconnect();
           panner.disconnect();
@@ -404,10 +412,10 @@ export class SpatialAudioEngine {
 
   /**
    * Plays a decoded WebSocket voice-relay PCM frame through the exact same spatial + wall-occlusion
-   * pipeline used by WebRTC streams (used automatically when P2P WebRTC is blocked by NAT/no TURN).
+   * pipeline used by LiveKit / WebRTC streams (Layer 3 fallback when UDP is blocked).
    *
-   * Uses an adaptive jitter buffer (150–280 ms) and sample-contiguous scheduling with NO per-frame
-   * fade-to-zero so speech sounds smooth and natural without 12–16 Hz tremolo/clicking!
+   * Uses a tight adaptive jitter buffer (75–220 ms for 40 ms binary frames, scaling cleanly for
+   * legacy 80 ms frames) with sample-contiguous scheduling and NO per-frame fade-to-zero.
    */
   public pushRelayAudio(peerId: string, samples: Float32Array, sampleRate: number, seq?: number) {
     if (samples.length === 0) return;
@@ -416,6 +424,13 @@ export class SpatialAudioEngine {
       void ctx.resume().catch(() => {});
       return;
     }
+
+    const safeSr = Math.max(6000, Math.min(48000, Math.round(sampleRate)));
+    const frameDurSec = samples.length / safeSr;
+    const minJitterSec = frameDurSec >= 0.065 ? 0.14 : 0.075;
+    const initJitterSec = frameDurSec >= 0.065 ? 0.17 : 0.095;
+    const maxJitterSec = frameDurSec >= 0.065 ? 0.28 : 0.22;
+    const maxDriftSec = frameDurSec >= 0.065 ? 0.52 : 0.34;
 
     let relay = this.relayAudios.get(peerId);
     if (!relay) {
@@ -426,7 +441,7 @@ export class SpatialAudioEngine {
         lastChunkAt: 0,
         lastLevel: 0,
         lastSeq: null,
-        jitterBufSec: 0.17,
+        jitterBufSec: initJitterSec,
         smoothCount: 0,
       };
       this.relayAudios.set(peerId, relay);
@@ -439,7 +454,6 @@ export class SpatialAudioEngine {
     }
     relay.lastLevel = Math.min(1, Math.sqrt(sumSq / samples.length) * 4.5);
 
-    const safeSr = Math.max(6000, Math.min(48000, Math.round(sampleRate)));
     const buf = ctx.createBuffer(1, samples.length, safeSr);
     const data = buf.getChannelData(0);
     data.set(samples);
@@ -447,35 +461,35 @@ export class SpatialAudioEngine {
     const nowMs = performance.now();
     const now = ctx.currentTime;
     const isSeqContiguous =
-      seq === undefined || relay.lastSeq === null ? nowMs - relay.lastChunkAt < 450 : seq === relay.lastSeq + 1;
+      seq === undefined || relay.lastSeq === null ? nowMs - relay.lastChunkAt < 400 : seq === relay.lastSeq + 1;
     const isOutOfOrderDup =
       seq !== undefined && relay.lastSeq !== null && seq <= relay.lastSeq && nowMs - relay.lastChunkAt < 2000;
     if (isOutOfOrderDup) return;
 
-    const hadUnderrun = relay.nextPlayTime <= now + 0.008;
-    const driftedTooFar = relay.nextPlayTime > now + 0.52;
-    const isNewUtterance = relay.lastChunkAt === 0 || nowMs - relay.lastChunkAt > 650 || !isSeqContiguous;
+    const hadUnderrun = relay.nextPlayTime <= now + 0.006;
+    const driftedTooFar = relay.nextPlayTime > now + maxDriftSec;
+    const isNewUtterance = relay.lastChunkAt === 0 || nowMs - relay.lastChunkAt > 560 || !isSeqContiguous;
 
     if (isNewUtterance || hadUnderrun || driftedTooFar) {
       // Adapt jitter buffer gently when network stalls mid-utterance, and relax when delivery is steady
       if (hadUnderrun && !isNewUtterance) {
-        relay.jitterBufSec = Math.min(0.28, relay.jitterBufSec + 0.035);
+        relay.jitterBufSec = Math.min(maxJitterSec, relay.jitterBufSec + 0.025);
         relay.smoothCount = 0;
       } else if (driftedTooFar) {
-        relay.jitterBufSec = 0.18;
+        relay.jitterBufSec = initJitterSec;
         relay.smoothCount = 0;
       }
       relay.nextPlayTime = now + relay.jitterBufSec;
 
-      // Soft 5ms fade-in ONLY on discontinuity / start of utterance (never between contiguous frames!)
-      const fadeInN = Math.min(Math.round(safeSr * 0.005), Math.floor(data.length / 4));
+      // Soft 4ms fade-in ONLY on discontinuity / start of utterance (never between contiguous frames!)
+      const fadeInN = Math.min(Math.round(safeSr * 0.004), Math.floor(data.length / 4));
       for (let i = 0; i < fadeInN; i++) {
         data[i] *= i / fadeInN;
       }
     } else {
       relay.smoothCount += 1;
-      if (relay.smoothCount >= 25) {
-        relay.jitterBufSec = Math.max(0.14, relay.jitterBufSec - 0.01);
+      if (relay.smoothCount >= 32) {
+        relay.jitterBufSec = Math.max(minJitterSec, relay.jitterBufSec - 0.008);
         relay.smoothCount = 0;
       }
     }

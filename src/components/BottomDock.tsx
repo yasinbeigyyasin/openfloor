@@ -17,10 +17,14 @@ import {
   Armchair,
 } from 'lucide-react';
 import { QUICK_REACTIONS } from '../../shared/protocol';
-import type { Translations } from '../i18n/translations';
+import type { VoiceTransportInfo } from '../engine/webrtc';
+import type { Locale, Translations } from '../i18n/translations';
+import { formatVoiceTransportBadge } from './SettingsModal';
 
 interface BottomDockProps {
   t: Translations;
+  locale?: Locale;
+  voiceTransport?: VoiceTransportInfo;
   micOn: boolean;
   pttActive: boolean;
   micLevel: number;
@@ -49,6 +53,8 @@ interface BottomDockProps {
 
 export const BottomDock: React.FC<BottomDockProps> = ({
   t,
+  locale = 'fa',
+  voiceTransport,
   micOn,
   pttActive,
   micLevel,
@@ -89,6 +95,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   }, [reactOpen]);
 
   const effectiveMic = micOn || pttActive;
+  const badge = formatVoiceTransportBadge(voiceTransport, locale);
 
   return (
     <div className="pointer-events-none fixed bottom-4 inset-x-3 z-30 flex flex-col items-center gap-2">
@@ -114,10 +121,10 @@ export const BottomDock: React.FC<BottomDockProps> = ({
 
       {/* Main Dock */}
       <div className="pointer-events-auto glass-strong rounded-2xl p-1.5 flex items-center gap-1 sm:gap-1.5 max-w-full">
-        {/* Mic button with live audio level fill */}
+        {/* Mic button with live audio level fill & voice transport indicator dot */}
         <DockButton
           onClick={onToggleMic}
-          title={effectiveMic ? t.dock.micOn : t.dock.micOff}
+          title={`${effectiveMic ? t.dock.micOn : t.dock.micOff} — ${badge.tooltip}`}
           active={effectiveMic}
           tone={effectiveMic ? 'dark' : 'muted'}
         >
@@ -127,6 +134,11 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             ) : (
               <MicOff className="w-[18px] h-[18px] text-[#b85450]" />
             )}
+            {badge.showCompact && (
+              <span
+                className={`absolute -top-1.5 -right-1.5 h-2 w-2 rounded-full ring-2 ring-[#1c1917]/80 ${badge.dotClass}`}
+              />
+            )}
             {effectiveMic && (
               <span
                 className="absolute -bottom-1.5 inset-x-0.5 h-[3px] rounded-full bg-[#5ce0a0] transition-transform duration-75 origin-center"
@@ -135,6 +147,18 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             )}
           </div>
         </DockButton>
+        {badge.showCompact && (
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            title={badge.tooltip}
+            dir="ltr"
+            className="hidden md:inline-flex items-center gap-1 rounded-xl px-2 py-1 font-mono text-[10px] font-bold bg-[#1c1917]/8 hover:bg-[#1c1917]/14 text-[#1c1917] transition cursor-pointer shrink-0"
+          >
+            <span className={`h-1.5 w-1.5 rounded-full ${badge.dotClass}`} />
+            <span>{badge.label}</span>
+          </button>
+        )}
 
         {/* Camera */}
         <DockButton

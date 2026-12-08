@@ -7,7 +7,100 @@ import {
   detectRecommendedDeviceQuality,
   type IndoorLightingMode,
 } from '../engine/indoorLighting';
+import type { VoiceTransportInfo } from '../engine/webrtc';
 import { toFaDigits, type Locale, type Translations } from '../i18n/translations';
+
+export function formatVoiceTransportBadge(
+  info: VoiceTransportInfo | undefined,
+  locale: Locale,
+): { label: string; tooltip: string; dotClass: string; textClass: string; showCompact: boolean } {
+  const fa = locale === 'fa';
+  if (!info) {
+    return {
+      label: 'UDP',
+      tooltip: fa ? 'آماده اتصال صوتی' : 'Voice ready',
+      dotClass: 'bg-white/45',
+      textClass: 'text-white/75',
+      showCompact: false,
+    };
+  }
+  const rttPart = info.rttMs !== null ? ` · ${info.rttMs}ms` : '';
+  if (info.mode === 'livekit') {
+    return {
+      label: `SFU HD${rttPart}`,
+      tooltip: fa
+        ? `LiveKit SFU فعال (Opus 48kHz + RED/DTX · ${info.connectedPeers} نفر هم‌محدوده${rttPart})`
+        : `LiveKit SFU active (Opus 48kHz + RED/DTX · ${info.connectedPeers} nearby${rttPart})`,
+      dotClass: 'bg-emerald-400',
+      textClass: 'text-emerald-300',
+      showCompact: true,
+    };
+  }
+  if (info.mode === 'turn') {
+    return {
+      label: `TURN HD${rttPart}`,
+      tooltip: fa
+        ? `اتصال WebRTC با TURN (Opus 48kHz + FEC/DTX · ${info.connectedPeers} نفر${rttPart})`
+        : `WebRTC TURN relay (Opus 48kHz + FEC/DTX · ${info.connectedPeers} peer${rttPart})`,
+      dotClass: 'bg-emerald-400',
+      textClass: 'text-emerald-300',
+      showCompact: true,
+    };
+  }
+  if (info.mode === 'p2p') {
+    return {
+      label: `UDP HD${rttPart}`,
+      tooltip: fa
+        ? `اتصال مستقیم P2P UDP (Opus 48kHz + FEC/DTX · ${info.connectedPeers} نفر${rttPart})`
+        : `Direct P2P UDP (Opus 48kHz + FEC/DTX · ${info.connectedPeers} peer${rttPart})`,
+      dotClass: 'bg-emerald-400',
+      textClass: 'text-emerald-300',
+      showCompact: true,
+    };
+  }
+  if (info.mode === 'relay') {
+    return {
+      label: 'Relay 16k',
+      tooltip: fa
+        ? `حالت پشتیبان باینری 16kHz (AudioWorklet · ${info.relayPeers} نفر). برای کیفیت Google Meet متغیرهای LIVEKIT یا TURN را روی سرور ست کنید.`
+        : `Binary 16kHz WS fallback (AudioWorklet · ${info.relayPeers} peer). Configure LIVEKIT or TURN env vars for Meet-grade audio.`,
+      dotClass: 'bg-amber-400',
+      textClass: 'text-amber-300',
+      showCompact: true,
+    };
+  }
+  if (info.hasLiveKit) {
+    return {
+      label: 'SFU',
+      tooltip: fa
+        ? 'سرور LiveKit SFU آماده است (Opus 48kHz + RED/DTX)'
+        : 'LiveKit SFU ready (Opus 48kHz + RED/DTX)',
+      dotClass: 'bg-emerald-400/85',
+      textClass: 'text-emerald-200/90',
+      showCompact: true,
+    };
+  }
+  if (info.hasTurn) {
+    return {
+      label: 'TURN',
+      tooltip: fa
+        ? 'سرور TURN آماده است (Opus 48kHz + FEC/DTX)'
+        : 'TURN server ready (Opus 48kHz + FEC/DTX)',
+      dotClass: 'bg-emerald-400/85',
+      textClass: 'text-emerald-200/90',
+      showCompact: false,
+    };
+  }
+  return {
+    label: 'P2P',
+    tooltip: fa
+      ? 'حالت P2P UDP (Opus 48kHz + FEC/DTX) + پشتیبان باینری 16kHz (بدون LiveKit/TURN)'
+      : 'P2P UDP (Opus 48kHz + FEC/DTX) + 16kHz binary fallback (no LiveKit/TURN)',
+    dotClass: 'bg-sky-300/80',
+    textClass: 'text-white/75',
+    showCompact: false,
+  };
+}
 
 export type GraphicsQuality = 'eco' | 'balanced' | 'high';
 
@@ -128,6 +221,7 @@ interface SettingsModalProps {
   settings: SpaceSettings;
   currentMapId: MapId;
   hasTurn: boolean;
+  voiceTransport?: VoiceTransportInfo;
   onChange: (patch: Partial<SpaceSettings>) => void;
   onSelectMic: (deviceId: string) => void;
   onSwitchMap: (mapId: MapId) => void;
@@ -141,6 +235,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   currentMapId,
   hasTurn,
+  voiceTransport,
   onChange,
   onSelectMic,
   onSwitchMap,
@@ -487,12 +582,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </section>
 
-          {/* Network info */}
-          <div className="rounded-2xl bg-[#f3ede2] border border-[#1c1917]/8 p-3 flex items-center gap-2.5 text-[11px] text-[#524b43]">
-            <Globe className={`w-4 h-4 shrink-0 ${hasTurn ? 'text-[#3fa46b]' : 'text-[#4a7c59]'}`} />
-            <div>
-              <div className="font-semibold text-[#1c1917]">{t.settings.networkTitle}</div>
-              <div>{hasTurn ? t.settings.turnReady : t.settings.stunOnly}</div>
+          {/* Network info (3-tier voice transport) */}
+          <div className="rounded-2xl bg-[#f3ede2] border border-[#1c1917]/8 p-3 flex items-start gap-2.5 text-[11px] text-[#524b43]">
+            <Globe
+              className={`w-4 h-4 shrink-0 mt-0.5 ${
+                voiceTransport?.hasLiveKit || voiceTransport?.mode === 'livekit' || hasTurn
+                  ? 'text-[#2e8b7a]'
+                  : voiceTransport?.mode === 'relay'
+                    ? 'text-[#c48b3f]'
+                    : 'text-[#4a7c59]'
+              }`}
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[#1c1917]">{t.settings.networkTitle}</span>
+                {voiceTransport && (
+                  <span
+                    dir="ltr"
+                    className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-bold ${
+                      voiceTransport.mode === 'relay'
+                        ? 'bg-amber-500/15 text-amber-800'
+                        : voiceTransport.mode === 'livekit' || voiceTransport.hasLiveKit
+                          ? 'bg-emerald-600/15 text-emerald-800'
+                          : 'bg-[#1c1917]/8 text-[#1c1917]'
+                    }`}
+                  >
+                    {formatVoiceTransportBadge(voiceTransport, locale).label}
+                  </span>
+                )}
+              </div>
+              <div className="mt-0.5 leading-snug">
+                {voiceTransport?.hasLiveKit
+                  ? locale === 'fa'
+                    ? 'لایه ۱ (LiveKit SFU) فعال — تک‌آپلود با Opus 48kHz + RED/DTX و صدای فضایی ۳بعدی.'
+                    : 'Layer 1 (LiveKit SFU) active — single-upload Opus 48kHz + RED/DTX with 3D spatial audio.'
+                  : hasTurn
+                    ? `${t.settings.turnReady} · Opus 48kHz FEC/DTX`
+                    : `${t.settings.stunOnly} · ${
+                        locale === 'fa'
+                          ? 'پشتیبان باینری 16kHz روی AudioWorklet (برای کیفیت Meet، متغیرهای LIVEKIT را ست کنید).'
+                          : '16kHz binary AudioWorklet fallback (set LIVEKIT env vars for Meet-grade group audio).'
+                      }`}
+              </div>
             </div>
           </div>
         </div>

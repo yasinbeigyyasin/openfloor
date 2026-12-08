@@ -200,7 +200,14 @@ export const Lobby: React.FC<LobbyProps> = ({
 
     try {
       const s = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        audio: {
+          sampleRate: { ideal: 48000 },
+          sampleSize: { ideal: 16 },
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
       });
       if (!previewStreamRef.current) previewStreamRef.current = new MediaStream();
       s.getAudioTracks().forEach((tr) => previewStreamRef.current!.addTrack(tr));

@@ -5630,4 +5630,246 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
       guest.sent.some((m) => m.type === 'board_updated' && m.boardId === 'cafe_live_screen' && m.state === null),
     ).toBe(false);
   });
+
+  it('63. tunes Opus SDP with FEC/DTX/mono/48kbps/20ms ptime and scales video bitrates for crowded rooms', async () => {
+    const { mungeOpusSdp, computeVideoBitrateCap } = await import('../webrtc');
+
+    const sampleSdp = [
+      'v=0',
+      'o=- 123 2 IN IP4 127.0.0.1',
+      's=-',
+      't=0 0',
+      'm=audio 9 UDP/TLS/RTP/SAVPF 0 8 111 103',
+      'c=IN IP4 0.0.0.0',
+      'a=rtpmap:0 PCMU/8000',
+      'a=rtpmap:111 opus/48000/2',
+      'a=fmtp:111 minptime=10;useinbandfec=0;stereo=1',
+      'm=video 9 UDP/TLS/RTP/SAVPF 96',
+      'a=rtpmap:96 VP8/90000',
+    ].join('\r\n');
+
+    const tuned = mungeOpusSdp(sampleSdp);
+    // Opus promoted to first payload type
+    expect(tuned).toContain('m=audio 9 UDP/TLS/RTP/SAVPF 111 0 8 103');
+    // Required Meet-grade Opus fmtp parameters
+    expect(tuned).toContain('useinbandfec=1');
+    expect(tuned).toContain('usedtx=1');
+    expect(tuned).toContain('stereo=0');
+    expect(tuned).toContain('sprop-stereo=0');
+    expect(tuned).toContain('maxaveragebitrate=48000');
+    expect(tuned).toContain('maxplaybackrate=48000');
+    expect(tuned).toContain('minptime=10');
+    expect(tuned).toContain('cbr=0');
+    expect(tuned).toContain('a=ptime:20');
+    expect(tuned).toContain('a=maxptime:40');
+    // Video section left intact
+    expect(tuned).toContain('m=video 9 UDP/TLS/RTP/SAVPF 96');
+
+    // Also inserts fmtp line cleanly when missing
+    const noFmtpSdp = [
+      'v=0',
+      'm=audio 9 UDP/TLS/RTP/SAVPF 111',
+      'a=rtpmap:111 opus/48000/2',
+    ].join('\n');
+    const tunedNoFmtp = mungeOpusSdp(noFmtpSdp, { maxAverageBitrate: 64000 });
+    expect(tunedNoFmtp).toContain('a=fmtp:111 ');
+    expect(tunedNoFmtp).toContain('maxaveragebitrate=64000');
+    expect(tunedNoFmtp).toContain('useinbandfec=1');
+
+    // Non-Opus SDP returned untouched
+    const pcmuOnly = 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 0\r\na=rtpmap:0 PCMU/8000';
+    expect(mungeOpusSdp(pcmuOnly)).toBe(pcmuOnly);
+
+    // Adaptive bitrate caps drop as group size grows (1-on-1 vs 13-seat Café)
+    expect(computeVideoBitrateCap('cam', 1)).toBeGreaterThan(computeVideoBitrateCap('cam', 6));
+    expect(computeVideoBitrateCap('cam', 6)).toBeGreaterThan(computeVideoBitrateCap('cam', 13));
+    expect(computeVideoBitrateCap('screen', 1)).toBeGreaterThan(computeVideoBitrateCap('screen', 6));
+    expect(computeVideoBitrateCap('screen', 6)).toBeGreaterThan(computeVideoBitrateCap('screen', 13));
+  });
+
+  it('64. encodes/decodes compact 16kHz binary voice relay frames and forwards strictly to targeted peers', async () => {
+    const {
+      encodeClientVoiceFrame,
+      decodeClientVoiceFrame,
+      encodeServerVoiceFrame,
+      decodeServerVoiceFrame,
+    } = await import('../../../shared/voiceBinary');
+    const { RELAY_SAMPLE_RATE, RELAY_FRAME_SAMPLES, encodeMuLaw, bytesToBase64 } = await import(
+      '../voiceRelay'
+    );
+    const { RoomManager } = await import('../../../server/rooms');
+
+    // Wideband 16 kHz / 40 ms frame geometry
+    expect(RELAY_SAMPLE_RATE).toBe(16000);
+    expect(RELAY_FRAME_SAMPLES).toBe(640);
+
+    const pcm = new Float32Array(RELAY_FRAME_SAMPLES);
+    for (let i = 0; i < pcm.length; i++) pcm[i] = Math.sin((i / pcm.length) * Math.PI * 12) * 0.4;
+    const ulaw = encodeMuLaw(pcm);
+
+    // Round-trip C2S binary frame (deduplicates repeated targets)
+    const c2s = encodeClientVoiceFrame(['peer_b', 'peer_c', 'peer_b'], 16000, 42, ulaw);
+    expect(c2s).not.toBeNull();
+    const decodedC2s = decodeClientVoiceFrame(c2s!);
+    expect(decodedC2s).not.toBeNull();
+    expect(decodedC2s!.sampleRate).toBe(16000);
+    expect(decodedC2s!.seq).toBe(42);
+    expect(decodedC2s!.targets).toEqual(['peer_b', 'peer_c']);
+    expect(decodedC2s!.audio.byteLength).toBe(640);
+    expect(decodedC2s!.audio[17]).toBe(ulaw[17]);
+
+    // Significant wire savings vs Base64 JSON framing (>= 30% smaller for 640B payload)
+    const legacyJsonBytes = Buffer.byteLength(
+      JSON.stringify({
+        type: 'voice_chunk',
+        targets: ['peer_b', 'peer_c'],
+        sr: 16000,
+        seq: 42,
+        data: bytesToBase64(ulaw),
+      }),
+      'utf8',
+    );
+    expect(c2s!.byteLength).toBeLessThan(legacyJsonBytes * 0.72);
+
+    // Round-trip S2C binary frame
+    const s2c = encodeServerVoiceFrame('peer_a', 16000, 42, ulaw);
+    expect(s2c).not.toBeNull();
+    const decodedS2c = decodeServerVoiceFrame(s2c!);
+    expect(decodedS2c!.fromId).toBe('peer_a');
+    expect(decodedS2c!.seq).toBe(42);
+    expect(decodedS2c!.audio.byteLength).toBe(640);
+
+    // Rejects malformed / oversized / invalid-rate frames
+    expect(decodeClientVoiceFrame(new Uint8Array([0x00, 0x01, 0x3e, 0x80]))).toBeNull();
+    expect(encodeClientVoiceFrame(['peer_b'], 16000, 1, new Uint8Array(3000))).toBeNull();
+    expect(encodeClientVoiceFrame([], 16000, 1, ulaw)).toBeNull();
+
+    // RoomManager.handleBinaryMessage forwards strictly to targeted peers in the same room
+    const rm = new RoomManager();
+    const makeBinSock = () => {
+      const jsonSent: Array<Record<string, unknown>> = [];
+      const binSent: Uint8Array[] = [];
+      const ws = {
+        readyState: 1,
+        bufferedAmount: 0,
+        send: (payload: string | Buffer | Uint8Array) => {
+          if (typeof payload === 'string') {
+            jsonSent.push(JSON.parse(payload) as Record<string, unknown>);
+          } else {
+            binSent.push(new Uint8Array(payload));
+          }
+        },
+      } as unknown as import('ws').WebSocket;
+      return { ws, jsonSent, binSent };
+    };
+
+    const a = makeBinSock();
+    const b = makeBinSock();
+    const c = makeBinSock();
+    rm.handleMessage(a.ws, JSON.stringify({ type: 'join', roomId: 'cafe', name: 'A', mapId: 'blank' }));
+    rm.handleMessage(b.ws, JSON.stringify({ type: 'join', roomId: 'cafe', name: 'B', mapId: 'blank' }));
+    rm.handleMessage(c.ws, JSON.stringify({ type: 'join', roomId: 'cafe', name: 'C', mapId: 'blank' }));
+
+    const idA = String(a.jsonSent.find((m) => m.type === 'welcome')?.selfId);
+    const idB = String(b.jsonSent.find((m) => m.type === 'welcome')?.selfId);
+
+    const frame = encodeClientVoiceFrame([idA, idB, idB], 16000, 100, ulaw)!;
+    rm.handleBinaryMessage(a.ws, frame);
+
+    expect(a.binSent.length).toBe(0); // never echoed back to sender
+    expect(c.binSent.length).toBe(0); // never sent to untargeted peer
+    expect(b.binSent.length).toBe(1); // deduplicated to single delivery
+    const got = decodeServerVoiceFrame(b.binSent[0])!;
+    expect(got.fromId).toBe(idA);
+    expect(got.sampleRate).toBe(16000);
+    expect(got.seq).toBe(100);
+    expect(got.audio.byteLength).toBe(640);
+
+    // Burst of 12 consecutive 40ms frames passes token bucket cleanly without drops
+    b.binSent.length = 0;
+    for (let s = 101; s <= 112; s++) {
+      rm.handleBinaryMessage(a.ws, encodeClientVoiceFrame([idB], 16000, s, ulaw)!);
+    }
+    expect(b.binSent.length).toBe(12);
+    expect(b.binSent.map((buf) => decodeServerVoiceFrame(buf)!.seq)).toEqual([
+      101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112,
+    ]);
+  });
+
+  it('65. generates & verifies official LiveKit HS256 JWT tokens and validates active room membership', async () => {
+    const {
+      normalizeLiveKitUrl,
+      readLiveKitConfig,
+      buildLiveKitRoomName,
+      createLiveKitToken,
+      verifyLiveKitToken,
+    } = await import('../../../server/livekit');
+    const { RoomManager } = await import('../../../server/rooms');
+
+    // URL normalization (supports https -> wss copy-paste from dashboards; rejects unsafe schemes)
+    expect(normalizeLiveKitUrl('https://demo.livekit.cloud/')).toBe('wss://demo.livekit.cloud');
+    expect(normalizeLiveKitUrl('http://localhost:7880/')).toBe('ws://localhost:7880');
+    expect(normalizeLiveKitUrl('wss://sfu.example.com')).toBe('wss://sfu.example.com');
+    expect(normalizeLiveKitUrl('javascript:alert(1)')).toBeNull();
+    expect(normalizeLiveKitUrl('')).toBeNull();
+
+    // Config returns null unless all 3 env vars are populated
+    expect(readLiveKitConfig({ LIVEKIT_URL: 'wss://demo.livekit.cloud' })).toBeNull();
+    const cfg = readLiveKitConfig({
+      LIVEKIT_URL: 'https://demo.livekit.cloud/',
+      LIVEKIT_API_KEY: 'APItestkey123',
+      LIVEKIT_API_SECRET: 'super-secret-value-for-hs256-signing',
+      LIVEKIT_ROOM_PREFIX: 'MySchool!',
+    });
+    expect(cfg).not.toBeNull();
+    expect(cfg!.url).toBe('wss://demo.livekit.cloud');
+    expect(cfg!.roomPrefix).toBe('myschool');
+    expect(buildLiveKitRoomName('School_01', cfg!.roomPrefix)).toBe('myschool-school_01');
+
+    // HS256 token creation & verification
+    const nowSec = 1_800_000_000;
+    const token = createLiveKitToken({
+      apiKey: cfg!.apiKey,
+      apiSecret: cfg!.apiSecret,
+      roomName: 'myschool-school',
+      identity: 'peer_42',
+      name: 'Yasin',
+      ttlSec: 3600,
+      nowSec,
+    });
+    expect(token.split('.').length).toBe(3);
+
+    const claims = verifyLiveKitToken(token, cfg!.apiSecret, nowSec + 10);
+    expect(claims).not.toBeNull();
+    expect(claims!.iss).toBe('APItestkey123');
+    expect(claims!.sub).toBe('peer_42');
+    expect(claims!.name).toBe('Yasin');
+    expect(claims!.video.roomJoin).toBe(true);
+    expect(claims!.video.room).toBe('myschool-school');
+    expect(claims!.video.canPublish).toBe(true);
+    expect(claims!.video.canSubscribe).toBe(true);
+
+    // Rejects wrong secret, tampered payload, and expired tokens
+    expect(verifyLiveKitToken(token, 'wrong-secret', nowSec + 10)).toBeNull();
+    const parts = token.split('.');
+    const tampered = `${parts[0]}.${parts[1].slice(0, -2)}AA.${parts[2]}`;
+    expect(verifyLiveKitToken(tampered, cfg!.apiSecret, nowSec + 10)).toBeNull();
+    expect(verifyLiveKitToken(token, cfg!.apiSecret, nowSec + 3601)).toBeNull();
+
+    // RoomManager membership check gates /api/livekit-token strictly to connected peers
+    const rm = new RoomManager();
+    const sent: Array<Record<string, unknown>> = [];
+    const ws = {
+      readyState: 1,
+      send: (s: string) => sent.push(JSON.parse(s) as Record<string, unknown>),
+    } as unknown as import('ws').WebSocket;
+    rm.handleMessage(ws, JSON.stringify({ type: 'join', roomId: 'school', name: 'Ali', mapId: 'blank' }));
+    const peerId = String(sent.find((m) => m.type === 'welcome')?.selfId);
+    expect(rm.hasClient('school', peerId)).toBe(true);
+    expect(rm.getClientName('school', peerId)).toBe('Ali');
+    expect(rm.hasClient('school', 'impostor')).toBe(false);
+    expect(rm.hasClient('other_room', peerId)).toBe(false);
+    rm.handleDisconnect(ws);
+    expect(rm.hasClient('school', peerId)).toBe(false);
+  });
 });

@@ -1,13 +1,16 @@
 /**
- * Clean Wideband G.711 µ-law (12 kHz) voice codec + automatic WebSocket relay fallback.
+ * Wideband HD G.711 µ-law (16 kHz) voice codec + automatic AudioWorklet WebSocket relay fallback.
  *
- * Only activates for nearby peers whose direct P2P WebRTC connection is NOT yet `connected`
- * (e.g. strict mobile 4G/5G symmetric NAT, VPNs, or deployments without a TURN server).
- * Features:
- * - Anti-aliasing low-pass filter before downsampling (eliminates harsh metallic hiss)
- * - Continuous 80 ms frames (960 B raw = ~12 KB/s only while talking; 0 B/s when silent)
- * - 1-frame pre-roll buffer so the first syllable of every word is never clipped
- * - Monotonic sequence numbers (`seq`) so the receiver schedules frames seamlessly with zero gaps/clicks
+ * Layer 3 fallback: activates ONLY for nearby peers without LiveKit SFU or direct/TURN WebRTC
+ * (e.g. strict symmetric NATs/VPNs with UDP blocked and no TURN/LiveKit configured).
+ *
+ * Key upgrades over legacy ScriptProcessor 12 kHz JSON relay:
+ * - Dedicated off-main-thread `AudioWorkletNode` capture (zero stutter when 3D WebGL FPS dips!),
+ *   with automatic fallback to `ScriptProcessorNode(2048)` on older browsers/WebViews
+ * - 16 kHz wideband speech (85 Hz high-pass rumble removal + 7.0 kHz anti-aliasing low-pass)
+ * - Short 40 ms frames (640 B raw binary, ~16 KB/s only while speaking; 0 B/s during silence)
+ * - Emits raw `Uint8Array` payloads via `onBinaryChunk` (~35-40% smaller than Base64 JSON)
+ * - 1-frame pre-roll buffer so first syllables are never clipped + monotonic `seq` numbers
  */
 
 const MULAW_BIAS = 0x84;
@@ -72,8 +75,8 @@ export function downsampleToRate(
   const ratio = inRate / outRate;
   const outLen = Math.max(1, Math.floor(input.length / ratio));
   const out = new Float32Array(outLen);
-  // Gentle single-pole smoothing tuned right below Nyquist (~0.42 * outRate)
-  const alpha = 0.72;
+  // Gentle single-pole smoothing tuned right below Nyquist (~0.44 * outRate)
+  const alpha = 0.78;
   let prev = lpState ? lpState.y : 0;
 
   for (let i = 0; i < outLen; i++) {
@@ -120,42 +123,150 @@ export function base64ToBytes(b64: string): Uint8Array {
   return new Uint8Array(Buffer.from(b64, 'base64'));
 }
 
-export const RELAY_SAMPLE_RATE = 12000; // Crisp wideband speech (~6kHz bandwidth)
-const RELAY_FRAME_SAMPLES = 960; // 80ms @ 12kHz (960B raw -> 1280 base64 chars, 12.5 fps while talking)
-const VAD_THRESHOLD = 0.0045;
-const VAD_HANGOVER_MS = 680;
+export const RELAY_SAMPLE_RATE = 16000; // Crisp HD wideband speech (~7.2 kHz bandwidth)
+export const RELAY_FRAME_SAMPLES = 640; // 40 ms @ 16 kHz (640 B raw binary, 25 fps while talking)
+const VAD_THRESHOLD = 0.0042;
+const VAD_HANGOVER_MS = 560;
+
+const WORKLET_PROCESSOR_NAME = 'openfloor-voice-relay-capture';
 
 /**
- * Captures local mic frames into continuous 12kHz µ-law chunks and invokes `onChunk`
- * ONLY when there is speech activity AND at least one nearby peer needs WebSocket relay.
+ * Self-contained AudioWorkletProcessor code that batches 128-sample WebAudio quanta
+ * into ~20 ms Float32 chunks off the main thread and transfers them with zero copy.
+ */
+const WORKLET_SOURCE = `
+class OpenFloorVoiceRelayProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this._batchSize = Math.max(512, Math.round((sampleRate || 48000) * 0.02));
+    this._buf = new Float32Array(this._batchSize);
+    this._offset = 0;
+    this._stopped = false;
+    this.port.onmessage = (e) => {
+      if (e.data === 'stop') this._stopped = true;
+    };
+  }
+  process(inputs) {
+    if (this._stopped) return false;
+    const input = inputs[0];
+    if (!input || input.length === 0) return true;
+    const ch = input[0];
+    if (!ch || ch.length === 0) return true;
+    let src = 0;
+    while (src < ch.length) {
+      const take = Math.min(ch.length - src, this._batchSize - this._offset);
+      this._buf.set(ch.subarray(src, src + take), this._offset);
+      this._offset += take;
+      src += take;
+      if (this._offset >= this._batchSize) {
+        const out = this._buf;
+        this.port.postMessage(out, [out.buffer]);
+        this._buf = new Float32Array(this._batchSize);
+        this._offset = 0;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('${WORKLET_PROCESSOR_NAME}', OpenFloorVoiceRelayProcessor);
+`;
+
+const workletReadyByCtx = new WeakMap<AudioContext, Promise<boolean>>();
+
+function ensureWorkletModule(ctx: AudioContext): Promise<boolean> {
+  const existing = workletReadyByCtx.get(ctx);
+  if (existing) return existing;
+
+  const canWorklet =
+    typeof AudioWorkletNode !== 'undefined' &&
+    Boolean(ctx.audioWorklet?.addModule) &&
+    typeof Blob !== 'undefined' &&
+    typeof URL !== 'undefined' &&
+    typeof URL.createObjectURL === 'function';
+
+  if (!canWorklet) {
+    const nope = Promise.resolve(false);
+    workletReadyByCtx.set(ctx, nope);
+    return nope;
+  }
+
+  const p = (async () => {
+    let url: string | null = null;
+    try {
+      const blob = new Blob([WORKLET_SOURCE], { type: 'application/javascript' });
+      url = URL.createObjectURL(blob);
+      await ctx.audioWorklet.addModule(url);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (url) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  })();
+
+  workletReadyByCtx.set(ctx, p);
+  return p;
+}
+
+/**
+ * Captures local mic frames on a dedicated AudioWorklet thread into 40 ms 16 kHz µ-law chunks
+ * and emits them ONLY when speech is detected AND at least one nearby peer requires WS relay.
  */
 export class VoiceRelayCapture {
   private source: MediaStreamAudioSourceNode | null = null;
-  private filter: BiquadFilterNode | null = null;
+  private highpass: BiquadFilterNode | null = null;
+  private lowpass: BiquadFilterNode | null = null;
+  private workletNode: AudioWorkletNode | null = null;
   private processor: ScriptProcessorNode | null = null;
   private silentSink: GainNode | null = null;
   private trackId: string | null = null;
-  private ring = new Float32Array(RELAY_FRAME_SAMPLES * 4);
+  private attachGen = 0;
+  private ring = new Float32Array(RELAY_FRAME_SAMPLES * 6);
   private ringLen = 0;
   private preRoll = new Float32Array(RELAY_FRAME_SAMPLES);
   private hasPreRoll = false;
   private inSpeech = false;
   private lastSpeechAt = 0;
+  private lastEmitAt = 0;
   private seq = 1;
   private lpState = { y: 0 };
 
   private readonly getRelayTargets: () => string[];
   private readonly isMicActive: () => boolean;
-  private readonly onChunk: (targets: string[], sr: number, seq: number, b64: string) => void;
+  private readonly onChunk?: (targets: string[], sr: number, seq: number, b64: string) => void;
+  private readonly onBinaryChunk?: (
+    targets: string[],
+    sr: number,
+    seq: number,
+    bytes: Uint8Array,
+  ) => void;
 
   constructor(opts: {
     getRelayTargets: () => string[];
     isMicActive: () => boolean;
-    onChunk: (targets: string[], sr: number, seq: number, b64: string) => void;
+    onChunk?: (targets: string[], sr: number, seq: number, b64: string) => void;
+    onBinaryChunk?: (targets: string[], sr: number, seq: number, bytes: Uint8Array) => void;
   }) {
     this.getRelayTargets = opts.getRelayTargets;
     this.isMicActive = opts.isMicActive;
     this.onChunk = opts.onChunk;
+    this.onBinaryChunk = opts.onBinaryChunk;
+  }
+
+  /** True when AudioWorklet off-main-thread capture is active. */
+  public isUsingWorklet(): boolean {
+    return this.workletNode !== null;
+  }
+
+  /** True while actively sending fallback voice packets over TCP (helps throttle JPEG board frames). */
+  public isTransmitting(): boolean {
+    return this.inSpeech && performance.now() - this.lastEmitAt < 500;
   }
 
   public attach(ctx: AudioContext, track: MediaStreamTrack | null) {
@@ -163,126 +274,203 @@ export class VoiceRelayCapture {
       this.detach();
       return;
     }
-    if (this.trackId === track.id && this.processor) return;
+    if (this.trackId === track.id && (this.workletNode || this.processor)) return;
     this.detach();
+
+    const gen = ++this.attachGen;
+    this.trackId = track.id;
 
     try {
       const stream = new MediaStream([track]);
       const source = ctx.createMediaStreamSource(stream);
-      // Native hardware/WebAudio anti-aliasing lowpass at 5.2 kHz before 12 kHz downsampling
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.value = 5200;
-      filter.Q.value = 0.707;
 
-      // 4096 samples @ 48kHz = 85.3ms callback cadence (ultra-low CPU overhead on mobile!)
-      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      // Remove low-frequency desk rumble, fan hum & breath pops below 85 Hz
+      const highpass = ctx.createBiquadFilter();
+      highpass.type = 'highpass';
+      highpass.frequency.value = 85;
+      highpass.Q.value = 0.707;
+
+      // Crisp wideband anti-aliasing lowpass at 7.0 kHz before 16 kHz downsampling
+      const lowpass = ctx.createBiquadFilter();
+      lowpass.type = 'lowpass';
+      lowpass.frequency.value = 7000;
+      lowpass.Q.value = 0.707;
+
       const silentSink = ctx.createGain();
       silentSink.gain.value = 0;
 
-      const inRate = ctx.sampleRate || 48000;
-      processor.onaudioprocess = (ev) => {
-        if (!this.isMicActive() || !track.enabled || track.readyState !== 'live') {
-          this.ringLen = 0;
-          this.hasPreRoll = false;
-          this.inSpeech = false;
-          return;
-        }
-        const targets = this.getRelayTargets();
-        if (targets.length === 0) {
-          this.ringLen = 0;
-          this.hasPreRoll = false;
-          this.inSpeech = false;
-          return;
-        }
-
-        const ch = ev.inputBuffer.getChannelData(0);
-        const down = downsampleToRate(ch, inRate, RELAY_SAMPLE_RATE, this.lpState);
-
-        const space = this.ring.length - this.ringLen;
-        if (down.length > space) {
-          this.ringLen = 0;
-        }
-        this.ring.set(down, this.ringLen);
-        this.ringLen += down.length;
-
-        const now = performance.now();
-        while (this.ringLen >= RELAY_FRAME_SAMPLES) {
-          const frame = this.ring.subarray(0, RELAY_FRAME_SAMPLES);
-          let sumSq = 0;
-          for (let i = 0; i < frame.length; i++) {
-            sumSq += frame[i] * frame[i];
-          }
-          const rms = Math.sqrt(sumSq / frame.length);
-          if (rms >= VAD_THRESHOLD) {
-            this.lastSpeechAt = now;
-          }
-          const active = now - this.lastSpeechAt <= VAD_HANGOVER_MS;
-
-          if (active) {
-            if (!this.inSpeech) {
-              // Start of a new utterance: skip a seq gap & emit 1 pre-roll frame so first syllables stay crisp
-              this.seq += 2;
-              this.inSpeech = true;
-              if (this.hasPreRoll) {
-                this.onChunk(
-                  targets,
-                  RELAY_SAMPLE_RATE,
-                  this.seq++,
-                  bytesToBase64(encodeMuLaw(this.preRoll)),
-                );
-                this.hasPreRoll = false;
-              }
-            }
-            this.onChunk(targets, RELAY_SAMPLE_RATE, this.seq++, bytesToBase64(encodeMuLaw(frame)));
-          } else {
-            this.inSpeech = false;
-            this.preRoll.set(frame);
-            this.hasPreRoll = true;
-          }
-
-          const rem = this.ringLen - RELAY_FRAME_SAMPLES;
-          if (rem > 0) {
-            this.ring.copyWithin(0, RELAY_FRAME_SAMPLES, this.ringLen);
-          }
-          this.ringLen = rem;
-        }
-      };
-
-      source.connect(filter);
-      filter.connect(processor);
-      processor.connect(silentSink);
-      silentSink.connect(ctx.destination);
+      source.connect(highpass);
+      highpass.connect(lowpass);
 
       this.source = source;
-      this.filter = filter;
-      this.processor = processor;
+      this.highpass = highpass;
+      this.lowpass = lowpass;
       this.silentSink = silentSink;
-      this.trackId = track.id;
+
+      const inRate = ctx.sampleRate || 48000;
+
+      void ensureWorkletModule(ctx).then((ok) => {
+        if (gen !== this.attachGen || this.lowpass !== lowpass || track.readyState !== 'live') {
+          return;
+        }
+        if (ok) {
+          try {
+            const node = new AudioWorkletNode(ctx, WORKLET_PROCESSOR_NAME, {
+              numberOfInputs: 1,
+              numberOfOutputs: 1,
+              channelCount: 1,
+            });
+            node.port.onmessage = (ev: MessageEvent<Float32Array>) => {
+              if (gen !== this.attachGen) return;
+              if (ev.data instanceof Float32Array) {
+                this.ingestSamples(ev.data, inRate, track);
+              }
+            };
+            lowpass.connect(node);
+            node.connect(silentSink);
+            silentSink.connect(ctx.destination);
+            this.workletNode = node;
+            return;
+          } catch {
+            // Fall back smoothly to ScriptProcessorNode below
+          }
+        }
+        this.attachScriptProcessorFallback(ctx, lowpass, silentSink, inRate, track, gen);
+      });
     } catch {
       this.detach();
     }
   }
 
+  private attachScriptProcessorFallback(
+    ctx: AudioContext,
+    lowpass: BiquadFilterNode,
+    silentSink: GainNode,
+    inRate: number,
+    track: MediaStreamTrack,
+    gen: number,
+  ) {
+    if (gen !== this.attachGen || typeof ctx.createScriptProcessor !== 'function') return;
+    try {
+      // 2048 samples @ 48 kHz = 42.6 ms cadence (half the latency of legacy 4096!)
+      const processor = ctx.createScriptProcessor(2048, 1, 1);
+      processor.onaudioprocess = (ev) => {
+        if (gen !== this.attachGen) return;
+        this.ingestSamples(ev.inputBuffer.getChannelData(0), inRate, track);
+      };
+      lowpass.connect(processor);
+      processor.connect(silentSink);
+      silentSink.connect(ctx.destination);
+      this.processor = processor;
+    } catch {
+      this.detach();
+    }
+  }
+
+  private emitEncoded(targets: string[], seq: number, samples: Float32Array) {
+    const encoded = encodeMuLaw(samples);
+    this.lastEmitAt = performance.now();
+    if (this.onBinaryChunk) {
+      this.onBinaryChunk(targets, RELAY_SAMPLE_RATE, seq, encoded);
+    } else if (this.onChunk) {
+      this.onChunk(targets, RELAY_SAMPLE_RATE, seq, bytesToBase64(encoded));
+    }
+  }
+
+  private ingestSamples(ch: Float32Array, inRate: number, track: MediaStreamTrack) {
+    if (!this.isMicActive() || !track.enabled || track.readyState !== 'live') {
+      this.ringLen = 0;
+      this.hasPreRoll = false;
+      this.inSpeech = false;
+      return;
+    }
+    const targets = this.getRelayTargets();
+    if (targets.length === 0) {
+      this.ringLen = 0;
+      this.hasPreRoll = false;
+      this.inSpeech = false;
+      return;
+    }
+
+    const down = downsampleToRate(ch, inRate, RELAY_SAMPLE_RATE, this.lpState);
+
+    const space = this.ring.length - this.ringLen;
+    if (down.length > space) {
+      this.ringLen = 0;
+    }
+    this.ring.set(down, this.ringLen);
+    this.ringLen += down.length;
+
+    const now = performance.now();
+    while (this.ringLen >= RELAY_FRAME_SAMPLES) {
+      const frame = this.ring.subarray(0, RELAY_FRAME_SAMPLES);
+      let sumSq = 0;
+      for (let i = 0; i < frame.length; i++) {
+        sumSq += frame[i] * frame[i];
+      }
+      const rms = Math.sqrt(sumSq / frame.length);
+      if (rms >= VAD_THRESHOLD) {
+        this.lastSpeechAt = now;
+      }
+      const active = now - this.lastSpeechAt <= VAD_HANGOVER_MS;
+
+      if (active) {
+        if (!this.inSpeech) {
+          // Start of a new utterance: skip a seq gap & emit 1 pre-roll frame so first syllables stay crisp
+          this.seq += 2;
+          this.inSpeech = true;
+          if (this.hasPreRoll) {
+            this.emitEncoded(targets, this.seq++, this.preRoll);
+            this.hasPreRoll = false;
+          }
+        }
+        this.emitEncoded(targets, this.seq++, frame);
+      } else {
+        this.inSpeech = false;
+        this.preRoll.set(frame);
+        this.hasPreRoll = true;
+      }
+
+      const rem = this.ringLen - RELAY_FRAME_SAMPLES;
+      if (rem > 0) {
+        this.ring.copyWithin(0, RELAY_FRAME_SAMPLES, this.ringLen);
+      }
+      this.ringLen = rem;
+    }
+  }
+
   public detach() {
+    this.attachGen++;
     this.trackId = null;
     this.ringLen = 0;
     this.hasPreRoll = false;
     this.inSpeech = false;
     this.lpState.y = 0;
     try {
+      if (this.workletNode) {
+        try {
+          this.workletNode.port.postMessage('stop');
+        } catch {
+          // ignore
+        }
+        this.workletNode.port.onmessage = null;
+        this.workletNode.disconnect();
+      }
       if (this.processor) {
         this.processor.onaudioprocess = null;
         this.processor.disconnect();
       }
-      this.filter?.disconnect();
+      this.lowpass?.disconnect();
+      this.highpass?.disconnect();
       this.source?.disconnect();
       this.silentSink?.disconnect();
     } catch {
       // ignore
     }
     this.source = null;
-    this.filter = null;
+    this.highpass = null;
+    this.lowpass = null;
+    this.workletNode = null;
     this.processor = null;
     this.silentSink = null;
   }

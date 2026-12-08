@@ -16,8 +16,10 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import type { VoiceTransportInfo } from '../engine/webrtc';
 import type { Locale } from '../i18n/translations';
 import {
+  formatVoiceTransportBadge,
   getPresetGraphics,
   type GraphicsOptions,
   type ResolutionScale,
@@ -187,6 +189,7 @@ interface MinimalPlayHudProps {
   micLevel: number;
   totalOnline: number;
   connectionStatus: 'connecting' | 'connected' | 'reconnecting' | 'offline';
+  voiceTransport?: VoiceTransportInfo;
   graphics: GraphicsOptions;
   fps: number;
   onChangeGraphics: (patch: Partial<GraphicsOptions>) => void;
@@ -458,6 +461,7 @@ export const MinimalPlayHud: React.FC<MinimalPlayHudProps> = ({
   micLevel,
   totalOnline,
   connectionStatus,
+  voiceTransport,
   graphics,
   fps,
   onChangeGraphics,
@@ -477,6 +481,7 @@ export const MinimalPlayHud: React.FC<MinimalPlayHudProps> = ({
       : connectionStatus === 'offline'
         ? 'bg-rose-400'
         : 'bg-amber-400 animate-pulse';
+  const voiceBadge = formatVoiceTransportBadge(voiceTransport, locale);
 
   if (isTouch) {
     // Mobile landscape: keep the entire bottom half 100% clear for joystick & thumb action buttons
@@ -505,6 +510,15 @@ export const MinimalPlayHud: React.FC<MinimalPlayHudProps> = ({
               <span>{totalOnline}</span>
               <Link2 className="h-3 w-3 text-white/55 ms-0.5" />
             </button>
+            {voiceBadge.showCompact && (
+              <span
+                title={voiceBadge.tooltip}
+                className={`inline-flex items-center gap-1 rounded-full border border-white/14 bg-[#181512]/65 px-2.5 py-1 font-mono text-[10px] font-bold backdrop-blur-md shadow-md ${voiceBadge.textClass}`}
+              >
+                <span className={`h-1.5 w-1.5 rounded-full ${voiceBadge.dotClass}`} />
+                {voiceBadge.label}
+              </span>
+            )}
             {graphics.showFps && fps > 0 && (
               <span
                 className={`rounded-full border border-white/14 bg-[#181512]/65 px-2.5 py-1 font-mono text-[10.5px] font-bold backdrop-blur-md shadow-md ${fpsTone}`}
@@ -598,6 +612,16 @@ export const MinimalPlayHud: React.FC<MinimalPlayHudProps> = ({
         dir={fa ? 'rtl' : 'ltr'}
         className="pointer-events-none fixed top-4 inset-x-4 z-30 flex items-center justify-end gap-2"
       >
+        {voiceBadge.showCompact && (
+          <span
+            dir="ltr"
+            title={voiceBadge.tooltip}
+            className={`pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-white/14 bg-[#181512]/68 px-3 py-1.5 font-mono text-[10.5px] font-bold shadow-lg backdrop-blur-md ${voiceBadge.textClass}`}
+          >
+            <span className={`h-1.5 w-1.5 rounded-full ${voiceBadge.dotClass}`} />
+            {voiceBadge.label}
+          </span>
+        )}
         {graphics.showFps && fps > 0 && (
           <span
             dir="ltr"
