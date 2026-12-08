@@ -19,8 +19,15 @@ import type { CarDriveState } from './carPhysics';
 import { isDrivableCarKind } from './carPhysics';
 import { buildPride131Model } from './pride131Model';
 import { buildIranCarModel } from './iranCarsModel';
-import { hasDriftTrack } from './driftTrack';
+import { getDriftTrackSpec, hasDriftTrack } from './driftTrack';
 import { buildDriftTrack3D, type DriftTrack3DHandle } from './driftTrack3d';
+import {
+  buildViewCullingStats,
+  selectLazyStreamBatch,
+  ViewFrustumTester,
+  type LazyStreamCandidate,
+  type ViewCullingStats,
+} from './viewCulling';
 import iranLionSunFlagUrl from '../assets/iran-lion-sun-flag.png';
 import { SkyCubeBaker } from './skyCubeBaker';
 import { CameraTimewarpFG } from './timewarpFG';
@@ -405,15 +412,87 @@ export class World3DEngine {
   private readonly tmpColFill = new THREE.Color();
   private readonly tmpCullBox = new THREE.Box3();
   private readonly tmpCullSize = new THREE.Vector3();
+  private readonly tmpWorldPos = new THREE.Vector3();
+  private readonly viewFrustum = new ViewFrustumTester();
+  private viewFrustumCulling = true;
+  private deferPhotoFrameLoads = false;
+  private streamWarmupFrames = 0;
+  private viewCullingStats: ViewCullingStats = buildViewCullingStats(0, 0, 0);
   private readonly staticChunks: Array<{
     group: THREE.Group;
     cx: number;
     cz: number;
+    minX: number;
+    minY: number;
+    minZ: number;
+    maxX: number;
+    maxY: number;
+    maxZ: number;
     level: StoryLevel;
+  }> = [];
+  private readonly archChunks: Array<{
+    group: THREE.Group;
+    minX: number;
+    minY: number;
+    minZ: number;
+    maxX: number;
+    maxY: number;
+    maxZ: number;
+    level: StoryLevel;
+  }> = [];
+  private readonly lazyOutdoorChunks: Array<{
+    key: string;
+    group: THREE.Group;
+    level: StoryLevel;
+    cx: number;
+    cz: number;
+    minX: number;
+    minY: number;
+    minZ: number;
+    maxX: number;
+    maxY: number;
+    maxZ: number;
+    pendingCount: number;
+    built: boolean;
+    visible: boolean;
+    materialize: () => void;
+  }> = [];
+  private readonly lazyCars = new Map<
+    string,
+    {
+      id: string;
+      cx: number;
+      cy: number;
+      heading: number;
+      level: StoryLevel;
+      elevY: number;
+      built: boolean;
+      materialize: () => void;
+    }
+  >();
+  private lazyDriftTrack: {
+    minX: number;
+    minY: number;
+    minZ: number;
+    maxX: number;
+    maxY: number;
+    maxZ: number;
+    cx: number;
+    cz: number;
+    built: boolean;
+    materialize: () => void;
+  } | null = null;
+  private readonly lazyPhotoFrames: Array<{
+    id: string;
+    mesh: THREE.Mesh;
+    geo: THREE.PlaneGeometry;
+    mat: THREE.MeshStandardMaterial;
+    url: string;
+    boxAspect: number;
+    loaded: boolean;
   }> = [];
   private lastSkyUpdateSec = -10;
   private lastLightCullSec = -10;
-  private lastChunkCullSec = -10;
   private shadersCompiledOnce = false;
   private ecoLambertActive = false;
   private readonly originalPbrMats = new WeakMap<THREE.Mesh, THREE.Material | THREE.Material[]>();
@@ -1388,7 +1467,11 @@ export class World3DEngine {
     return this.timewarpFg.getStats();
   }
 
-  /** Adjusts runtime GPU quality preset, lighting mode, adaptive DPR & optional Timewarp FG cleanly without rebuilding meshes. */
+  public getViewCullingStats(): ViewCullingStats {
+    return this.viewCullingStats;
+  }
+
+  /** Adjusts runtime GPU quality preset, lighting mode, adaptive DPR, view-only frustum streaming & optional Timewarp FG cleanly without rebuilding meshes. */
   public setGraphicsQuality(
     quality: 'eco' | 'balanced' | 'high',
     opts?: {
@@ -1397,6 +1480,7 @@ export class World3DEngine {
       adaptiveDpr?: boolean;
       indoorLightingMode?: IndoorLightingMode;
       frameGeneration?: boolean;
+      viewFrustumCulling?: boolean;
     },
   ) {
     if (this.disposed) return;
@@ -1407,13 +1491,16 @@ export class World3DEngine {
       opts?.indoorLightingMode !== undefined ? opts.indoorLightingMode : this.indoorLightingMode;
     const nextFrameGen =
       opts?.frameGeneration !== undefined ? opts.frameGeneration : this.frameGenEnabled;
+    const nextViewCull =
+      opts?.viewFrustumCulling !== undefined ? opts.viewFrustumCulling : this.viewFrustumCulling;
     if (
       this.graphicsQuality === quality &&
       this.shadowsEnabled === wantShadows &&
       this.resolutionScale === nextRes &&
       this.adaptiveDprEnabled === nextAdaptive &&
       this.indoorLightingMode === nextIndoorMode &&
-      this.frameGenEnabled === nextFrameGen
+      this.frameGenEnabled === nextFrameGen &&
+      this.viewFrustumCulling === nextViewCull
     ) {
       return;
     }
@@ -1423,6 +1510,7 @@ export class World3DEngine {
     this.adaptiveDprEnabled = nextAdaptive;
     this.indoorLightingMode = nextIndoorMode;
     this.frameGenEnabled = nextFrameGen;
+    this.viewFrustumCulling = nextViewCull;
     this.timewarpFg.setEnabled(nextFrameGen);
     this.skyBaker?.ensureSize(quality === 'eco' ? 256 : 512);
 
@@ -1478,7 +1566,6 @@ export class World3DEngine {
       }
     }
     this.lastLightCullSec = -10;
-    this.lastChunkCullSec = -10;
     this.forceShadowNow = true;
     this.shadowDirty = true;
   }
@@ -1532,21 +1619,528 @@ export class World3DEngine {
     }
   }
 
+  /** Returns true if an object and all of its ancestor groups are visible. */
+  private isAncestryVisible(obj: THREE.Object3D): boolean {
+    let cur: THREE.Object3D | null = obj.parent;
+    while (cur) {
+      if (!cur.visible) return false;
+      cur = cur.parent;
+    }
+    return true;
+  }
+
+  /** Fast camera-frustum visibility probe for an individual 3D object (flags, speakers, live boards). */
+  private isObjectInView(obj: THREE.Object3D, radiusM: number, maxDistM: number): boolean {
+    if (!this.viewFrustum.isReady) return true;
+    obj.getWorldPosition(this.tmpWorldPos);
+    return this.viewFrustum.isSphereInView(
+      this.tmpWorldPos.x,
+      this.tmpWorldPos.y,
+      this.tmpWorldPos.z,
+      radiusM,
+      { maxDistM, padM: 2.5, nearKeepM: 4.0 },
+    );
+  }
+
+  /** Decodes and attaches a deferred custom photo_frame image texture once the frame enters view. */
+  private loadLazyPhotoFrame(entry: {
+    mesh: THREE.Mesh;
+    geo: THREE.PlaneGeometry;
+    mat: THREE.MeshStandardMaterial;
+    url: string;
+    boxAspect: number;
+    loaded: boolean;
+  }) {
+    if (entry.loaded) return;
+    entry.loaded = true;
+    const texEntry = this.getPhotoFrameTexture(entry.url);
+    if (texEntry.loaded && !texEntry.failed) {
+      this.applyCoverUv(entry.geo, texEntry.aspect, entry.boxAspect);
+    } else if (!texEntry.loaded) {
+      texEntry.listeners.add(() => {
+        if (!this.disposed && !texEntry.failed && entry.geo.attributes.uv) {
+          this.applyCoverUv(entry.geo, texEntry.aspect, entry.boxAspect);
+        }
+      });
+    }
+    entry.mat.color.setHex(0xffffff);
+    entry.mat.map = texEntry.tex;
+    entry.mat.roughness = 0.34;
+    entry.mat.emissiveMap = texEntry.tex;
+    entry.mat.emissive.setHex(0xffffff);
+    entry.mat.emissiveIntensity = 0.14;
+    entry.mat.needsUpdate = true;
+  }
+
+  /**
+   * Executes true view-only lazy streaming & behind-camera frustum occlusion culling across:
+   *  - Enclosed interior rooms (`lazyRooms`, 1P + 3P frustum + door portals + story)
+   *  - Deferred 16m×16m hallway/outdoor furniture chunks (`lazyOutdoorChunks`)
+   *  - Eager 16m×16m static furniture chunks (`staticChunks`)
+   *  - 24m×24m architecture wall/floor chunks (`archChunks`, never distance-culled ahead!)
+   *  - The 384m 3D drift & race circuit (`lazyDriftTrack` / `driftTrackHandle`)
+   *  - All 5 drivable Iranian cars (`lazyCars` / `carRigMap`)
+   *  - Deferred custom `photo_frame` image textures (`lazyPhotoFrames`)
+   */
+  private applyViewFrustumStreamingAndCulling(ctx: {
+    buildMode: boolean;
+    isFirstPerson: boolean;
+    isEcoNow: boolean;
+    hideSkyIndoors: boolean;
+    selfX: number;
+    selfY: number;
+    selfLevel: StoryLevel;
+    isCovered: boolean;
+    inClosedRoom: boolean;
+    activeCarId: string | null;
+    isDoorOpenFast: (did: string) => boolean;
+    timeSec: number;
+  }): { visible: number; hidden: number; deferred: number } {
+    const frustumOn = !ctx.buildMode && this.viewFrustumCulling;
+    const isHigh = this.graphicsQuality === 'high';
+    const maxRoomDist = ctx.isEcoNow ? 42 : isHigh ? 92 : 62;
+    const maxChunkDist = ctx.isEcoNow ? 38 : isHigh ? 84 : 58;
+    const maxCarDist = ctx.isEcoNow ? 64 : isHigh ? 145 : 105;
+    const hideOtherStory = !ctx.buildMode && ctx.isFirstPerson && ctx.isCovered && ctx.inClosedRoom;
+    const cullOtherRoomStories = !ctx.buildMode && ctx.isFirstPerson && ctx.isCovered;
+    const pxM = ctx.selfX * this.s;
+    const pzM = ctx.selfY * this.s;
+
+    let visible = 0;
+    let hidden = 0;
+    let deferred = 0;
+    let visibilityChanged = false;
+    const streamCandidates: LazyStreamCandidate<() => void>[] = [];
+
+    // 1. Enclosed rooms (`lazyRooms`): door portals + story + 1P/3P frustum culling
+    this.closedRoomIds.clear();
+    if (!ctx.buildMode && this.lazyRooms.length > 0 && this.roomCullingIndex) {
+      const selfRoom = findEnclosedRoomAt(
+        this.roomCullingIndex,
+        ctx.selfLevel,
+        ctx.selfX,
+        ctx.selfY,
+        1,
+      );
+      for (let i = 0; i < this.lazyRooms.length; i++) {
+        const lr = this.lazyRooms[i];
+        if (!lr.built && lr.pendingCount === 0) continue;
+        if (cullOtherRoomStories && lr.room.level !== ctx.selfLevel) {
+          this.closedRoomIds.add(lr.room.id);
+          if (lr.visible) {
+            lr.group.visible = false;
+            lr.visible = false;
+            visibilityChanged = true;
+          }
+          if (lr.built) hidden++;
+          else deferred++;
+          continue;
+        }
+        let anyDoorOpen = false;
+        for (let d = 0; d < lr.room.doorIds.length; d++) {
+          if (ctx.isDoorOpenFast(lr.room.doorIds[d])) {
+            anyDoorOpen = true;
+            break;
+          }
+        }
+        const playerInside = selfRoom !== null && selfRoom.id === lr.room.id;
+        const rMinX = lr.room.minX * this.s;
+        const rMaxX = lr.room.maxX * this.s;
+        const rMinZ = lr.room.minY * this.s;
+        const rMaxZ = lr.room.maxY * this.s;
+        const rBaseY = this.storyBaseY[lr.room.level] ?? 0;
+        const rCx = (rMinX + rMaxX) * 0.5;
+        const rCz = (rMinZ + rMaxZ) * 0.5;
+
+        const inView = playerInside
+          ? true
+          : frustumOn
+            ? this.viewFrustum.isBoxInView(rMinX, rBaseY, rMinZ, rMaxX, rBaseY + 3.4, rMaxZ, {
+                maxDistM: maxRoomDist,
+                padM: 2.8,
+                nearKeepM: 4.5,
+              })
+            : Math.hypot(rCx - pxM, rCz - pzM) <= maxRoomDist;
+
+        const shouldShow = playerInside || (anyDoorOpen && inView);
+        if (shouldShow) {
+          lr.closeAfterSec = Number.POSITIVE_INFINITY;
+          if (!lr.built) {
+            if (playerInside) {
+              // Materialize immediately when player is standing inside the room!
+              lr.materialize();
+              if (this.ecoLambertActive) this.applyEcoLambertToSubtree(lr.group, true);
+              lr.built = true;
+              lr.group.visible = true;
+              lr.visible = true;
+              visibilityChanged = true;
+              visible++;
+            } else {
+              const roomRef = lr;
+              streamCandidates.push({
+                priority: this.viewFrustum.computeStreamPriority(rCx, rCz),
+                cost: 1,
+                item: () => {
+                  if (roomRef.built) return;
+                  roomRef.materialize();
+                  if (this.ecoLambertActive) this.applyEcoLambertToSubtree(roomRef.group, true);
+                  roomRef.built = true;
+                  roomRef.group.visible = true;
+                  roomRef.visible = true;
+                  this.shadowDirty = true;
+                },
+              });
+              deferred++;
+            }
+          } else {
+            if (!lr.visible) {
+              lr.group.visible = true;
+              lr.visible = true;
+              visibilityChanged = true;
+            }
+            visible++;
+          }
+        } else {
+          this.closedRoomIds.add(lr.room.id);
+          if (lr.visible) {
+            // Hide immediately when rotated out of camera view; keep 0.42s swing-close grace only when watching a door shut!
+            if (frustumOn && !inView) {
+              lr.group.visible = false;
+              lr.visible = false;
+              lr.closeAfterSec = Number.POSITIVE_INFINITY;
+              visibilityChanged = true;
+            } else if (!Number.isFinite(lr.closeAfterSec)) {
+              lr.closeAfterSec = ctx.timeSec + 0.42;
+            } else if (ctx.timeSec >= lr.closeAfterSec) {
+              lr.group.visible = false;
+              lr.visible = false;
+              lr.closeAfterSec = Number.POSITIVE_INFINITY;
+              visibilityChanged = true;
+            }
+          }
+          if (lr.built) hidden++;
+          else deferred++;
+        }
+      }
+    }
+
+    // 2. Deferred 16m×16m hallway/outdoor furniture chunks (`lazyOutdoorChunks`)
+    for (let i = 0; i < this.lazyOutdoorChunks.length; i++) {
+      const ch = this.lazyOutdoorChunks[i];
+      let show = true;
+      if (!ctx.buildMode) {
+        if (hideOtherStory && ch.level !== ctx.selfLevel) {
+          show = false;
+        } else if (frustumOn) {
+          show = this.viewFrustum.isBoxInView(
+            ch.minX,
+            ch.minY,
+            ch.minZ,
+            ch.maxX,
+            ch.maxY,
+            ch.maxZ,
+            { maxDistM: maxChunkDist, padM: 3.0, nearKeepM: 7.5 },
+          );
+        } else {
+          const dx = ch.cx - pxM;
+          const dz = ch.cz - pzM;
+          show = dx * dx + dz * dz <= maxChunkDist * maxChunkDist;
+        }
+      }
+      if (show) {
+        if (!ch.built) {
+          const ref = ch;
+          streamCandidates.push({
+            priority: this.viewFrustum.computeStreamPriority(ch.cx, ch.cz),
+            cost: 1,
+            item: () => {
+              if (ref.built) return;
+              ref.materialize();
+              ref.built = true;
+              ref.group.visible = true;
+              ref.visible = true;
+              this.shadowDirty = true;
+            },
+          });
+          deferred++;
+        } else {
+          if (!ch.visible) {
+            ch.group.visible = true;
+            ch.visible = true;
+            visibilityChanged = true;
+          }
+          visible++;
+        }
+      } else {
+        if (ch.built) {
+          if (ch.visible) {
+            ch.group.visible = false;
+            ch.visible = false;
+          }
+          hidden++;
+        } else {
+          deferred++;
+        }
+      }
+    }
+
+    // 3. Eager 16m×16m static furniture chunks (`staticChunks`)
+    const maxChunkDistSq = maxChunkDist * maxChunkDist;
+    for (let i = 0; i < this.staticChunks.length; i++) {
+      const ch = this.staticChunks[i];
+      let show = true;
+      if (!ctx.buildMode) {
+        if (hideOtherStory && ch.level !== ctx.selfLevel) {
+          show = false;
+        } else if (frustumOn) {
+          show = this.viewFrustum.isBoxInView(
+            ch.minX,
+            ch.minY,
+            ch.minZ,
+            ch.maxX,
+            ch.maxY,
+            ch.maxZ,
+            { maxDistM: maxChunkDist, padM: 2.6, nearKeepM: 6.5 },
+          );
+        } else {
+          const dx = ch.cx - pxM;
+          const dz = ch.cz - pzM;
+          show = dx * dx + dz * dz <= maxChunkDistSq;
+        }
+      }
+      if (show && !ch.group.visible) visibilityChanged = true;
+      ch.group.visible = show;
+      if (show) visible++;
+      else hidden++;
+    }
+
+    // 4. 24m×24m architecture chunks (`archChunks`): NEVER distance-culled ahead so buildings stay on the horizon,
+    //    but fully hidden behind the camera (with generous padM/nearKeepM to preserve nearby sun shadows!).
+    for (let i = 0; i < this.archChunks.length; i++) {
+      const ac = this.archChunks[i];
+      let show = true;
+      if (frustumOn) {
+        show = this.viewFrustum.isBoxInView(
+          ac.minX,
+          ac.minY,
+          ac.minZ,
+          ac.maxX,
+          ac.maxY,
+          ac.maxZ,
+          { padM: 5.5, nearKeepM: 12.0 },
+        );
+      }
+      if (show && !ac.group.visible) visibilityChanged = true;
+      ac.group.visible = show;
+      if (show) visible++;
+      else hidden++;
+    }
+
+    // 5. Outdoor 384m 3D drift & race circuit (`lazyDriftTrack` + `driftTrackHandle`)
+    if (this.lazyDriftTrack) {
+      const dt = this.lazyDriftTrack;
+      const trackInView = ctx.buildMode || !frustumOn
+        ? true
+        : !ctx.hideSkyIndoors &&
+          this.viewFrustum.isBoxInView(dt.minX, dt.minY, dt.minZ, dt.maxX, dt.maxY, dt.maxZ, {
+            padM: 7.0,
+            nearKeepM: 18.0,
+          });
+      if (!dt.built) {
+        if (trackInView) {
+          streamCandidates.push({
+            priority: Math.max(0, this.viewFrustum.computeStreamPriority(dt.cx, dt.cz) - 18),
+            cost: 2,
+            item: () => {
+              if (dt.built) return;
+              dt.built = true;
+              dt.materialize();
+              if (this.driftTrackHandle) this.driftTrackHandle.group.visible = true;
+            },
+          });
+        }
+        deferred++;
+      } else if (this.driftTrackHandle) {
+        if (trackInView && !this.driftTrackHandle.group.visible) visibilityChanged = true;
+        this.driftTrackHandle.group.visible = trackInView;
+        if (trackInView) visible++;
+        else hidden++;
+      }
+    } else if (this.driftTrackHandle) {
+      const spec = getDriftTrackSpec();
+      const fb = spec.fenceBounds;
+      const trackInView = ctx.buildMode || !frustumOn
+        ? true
+        : !ctx.hideSkyIndoors &&
+          this.viewFrustum.isBoxInView(
+            (fb.minX - 240) * this.s,
+            -0.5,
+            (fb.minY - 120) * this.s,
+            (fb.maxX + 120) * this.s,
+            11.5,
+            (fb.maxY + 120) * this.s,
+            { padM: 7.0, nearKeepM: 18.0 },
+          );
+      if (trackInView && !this.driftTrackHandle.group.visible) visibilityChanged = true;
+      this.driftTrackHandle.group.visible = trackInView;
+      if (trackInView) visible++;
+      else hidden++;
+    }
+
+    // 6. Drivable Iranian cars (`lazyCars` deferred + `carRigMap` built visibility)
+    for (const lc of this.lazyCars.values()) {
+      if (lc.built) continue;
+      const wx = lc.cx * this.s;
+      const wz = lc.cy * this.s;
+      const mustLoad =
+        ctx.buildMode ||
+        !frustumOn ||
+        ctx.activeCarId === lc.id ||
+        this.viewFrustum.isSphereInView(wx, lc.elevY + 0.9, wz, 2.7, {
+          maxDistM: maxCarDist,
+          padM: 4.5,
+          nearKeepM: 12.0,
+        });
+      if (mustLoad) {
+        const carId = lc.id;
+        streamCandidates.push({
+          priority: this.viewFrustum.computeStreamPriority(wx, wz),
+          cost: 2,
+          item: () => {
+            this.ensureCarMaterialized(carId);
+          },
+        });
+      }
+      deferred++;
+    }
+    for (const [carId, rig] of this.carRigMap.entries()) {
+      let show = true;
+      if (frustumOn && carId !== ctx.activeCarId) {
+        show =
+          !ctx.hideSkyIndoors &&
+          this.viewFrustum.isSphereInView(
+            rig.root.position.x,
+            rig.root.position.y + 0.9,
+            rig.root.position.z,
+            2.7,
+            { maxDistM: maxCarDist, padM: 4.5, nearKeepM: 10.0 },
+          );
+      }
+      if (rig.root.visible !== show) {
+        if (show) visibilityChanged = true;
+        rig.root.visible = show;
+      }
+      if (show) visible++;
+      else hidden++;
+    }
+
+    // 7. Deferred custom `photo_frame` image decoding/GPU upload (only once in view!)
+    for (let i = 0; i < this.lazyPhotoFrames.length; i++) {
+      const pf = this.lazyPhotoFrames[i];
+      if (pf.loaded) continue;
+      if (ctx.buildMode || !frustumOn) {
+        streamCandidates.push({
+          priority: 0,
+          cost: 1,
+          item: () => this.loadLazyPhotoFrame(pf),
+        });
+        deferred++;
+        continue;
+      }
+      if (!this.isAncestryVisible(pf.mesh)) {
+        deferred++;
+        continue;
+      }
+      pf.mesh.getWorldPosition(this.tmpWorldPos);
+      const inView = this.viewFrustum.isSphereInView(
+        this.tmpWorldPos.x,
+        this.tmpWorldPos.y,
+        this.tmpWorldPos.z,
+        1.4,
+        { maxDistM: 46, padM: 3.0, nearKeepM: 6.0 },
+      );
+      if (inView) {
+        streamCandidates.push({
+          priority: this.viewFrustum.computeStreamPriority(this.tmpWorldPos.x, this.tmpWorldPos.z) + 4,
+          cost: 1,
+          item: () => this.loadLazyPhotoFrame(pf),
+        });
+      }
+      deferred++;
+    }
+
+    // Materialize a bounded batch per frame so spinning the camera stays silky-smooth!
+    if (streamCandidates.length > 0) {
+      let budget = ctx.buildMode || !frustumOn ? 16 : 3;
+      if (this.streamWarmupFrames > 0) {
+        this.streamWarmupFrames--;
+        budget = Math.max(budget, 12);
+      }
+      const batch = selectLazyStreamBatch(streamCandidates, budget);
+      for (let i = 0; i < batch.length; i++) {
+        batch[i]();
+      }
+      if (batch.length > 0) {
+        visibilityChanged = true;
+      }
+    } else if (this.streamWarmupFrames > 0) {
+      this.streamWarmupFrames--;
+    }
+
+    if (visibilityChanged) {
+      this.shadowDirty = true;
+    }
+
+    return { visible, hidden, deferred };
+  }
+
+  /** Materializes a deferred drivable car on demand (e.g. when entering view or stepping into it). */
+  private ensureCarMaterialized(carId: string): CarRig3D | null {
+    const existing = this.carRigMap.get(carId);
+    if (existing) return existing;
+    const lc = this.lazyCars.get(carId);
+    if (!lc || lc.built) return null;
+    lc.built = true;
+    lc.materialize();
+    const rig = this.carRigMap.get(carId) ?? null;
+    if (rig) {
+      rig.root.position.set(lc.cx * this.s, lc.elevY, lc.cy * this.s);
+      rig.root.rotation.y = -lc.heading;
+      rig.baseY = lc.elevY;
+      rig.root.updateMatrix();
+      rig.root.updateMatrixWorld(true);
+      if (this.ecoLambertActive) this.applyEcoLambertToSubtree(rig.root, true);
+      this.shadowDirty = true;
+    }
+    return rig;
+  }
+
   /** Syncs parked drivable car transforms from a remote/undo map patch without rebuilding 3D geometry. */
   public syncCarPoses(map: MapDefinition, skipCarId?: string | null) {
-    if (this.disposed || this.carRigMap.size === 0) return;
+    if (this.disposed || (this.carRigMap.size === 0 && this.lazyCars.size === 0)) return;
     let changed = false;
     for (let i = 0; i < map.furniture.length; i++) {
       const f = map.furniture[i];
       if (!isDrivableCarKind(f.kind) || f.id === skipCarId) continue;
-      const rig = this.carRigMap.get(f.id);
-      if (!rig) continue;
       const lvl: StoryLevel = f.level === 2 ? 2 : f.level === 1 ? 1 : 0;
       const cx = f.x + f.w * 0.5;
       const cy = f.y + f.h * 0.5;
+      const nextY = getFloorElevation(map, cx, cy, undefined, lvl);
+      const rig = this.carRigMap.get(f.id);
+      if (!rig) {
+        // Keep deferred out-of-view car's latest pose without loading its 3D mesh!
+        const lc = this.lazyCars.get(f.id);
+        if (lc && !lc.built) {
+          lc.cx = cx;
+          lc.cy = cy;
+          lc.heading = f.rotation ?? 0;
+          lc.level = lvl;
+          lc.elevY = nextY;
+        }
+        continue;
+      }
       const nextX = cx * this.s;
       const nextZ = cy * this.s;
-      const nextY = getFloorElevation(map, cx, cy, undefined, lvl);
       const nextRot = -(f.rotation ?? 0);
       if (
         Math.abs(rig.root.position.x - nextX) > 0.002 ||
@@ -1585,11 +2179,22 @@ export class World3DEngine {
     dt: number,
   ) {
     if (this.disposed) return;
-    const rig = this.carRigMap.get(carId);
-    if (!rig) return;
     const f = map.furniture.find((it) => it.id === carId);
     const lvl: StoryLevel = f?.level === 2 ? 2 : f?.level === 1 ? 1 : 0;
     const elevY = getFloorElevation(map, cx, cy, undefined, lvl);
+    const rig = this.carRigMap.get(carId);
+    if (!rig) {
+      // Update cached pose for unbuilt car; it will materialize automatically once it enters view!
+      const lc = this.lazyCars.get(carId);
+      if (lc && !lc.built) {
+        lc.cx = cx;
+        lc.cy = cy;
+        lc.heading = heading;
+        lc.level = lvl;
+        lc.elevY = elevY;
+      }
+      return;
+    }
     const nextX = cx * this.s;
     const nextZ = cy * this.s;
     const nextRot = -heading;
@@ -1597,6 +2202,11 @@ export class World3DEngine {
     rig.root.position.set(nextX, elevY, nextZ);
     rig.root.rotation.y = nextRot;
     rig.baseY = elevY;
+
+    // Skip expensive wheel/body-roll animation & shadow invalidation for remote cars hidden behind the camera
+    if (this.viewFrustumCulling && !rig.root.visible) {
+      return;
+    }
 
     // Gentle body roll into turns & drifts
     const targetRoll = Math.max(-0.085, Math.min(0.085, -steerAngle * Math.min(1, speedMps / 8) * 0.14));
@@ -1821,90 +2431,8 @@ export class World3DEngine {
       }
     }
 
-    // 2b. Room/Door lazy loading & occlusion + story culling: closed classrooms stay unbuilt/hidden until opened or entered!
-    this.closedRoomIds.clear();
-    if (!buildMode && this.lazyRooms.length > 0 && this.roomCullingIndex) {
-      const selfRoom = findEnclosedRoomAt(
-        this.roomCullingIndex,
-        selfLvlNow,
-        self.renderX,
-        self.renderY,
-        1,
-      );
-      let visibilityChanged = false;
-      const cullOtherStories = isFirstPerson && indoorSample.isCovered;
-      for (let i = 0; i < this.lazyRooms.length; i++) {
-        const lr = this.lazyRooms[i];
-        if (!lr.built && lr.pendingCount === 0) continue;
-        // Skip interior rooms on other stories when player is inside under a solid ceiling slab
-        if (cullOtherStories && lr.room.level !== selfLvlNow) {
-          this.closedRoomIds.add(lr.room.id);
-          if (lr.visible) {
-            lr.group.visible = false;
-            lr.visible = false;
-            visibilityChanged = true;
-          }
-          continue;
-        }
-        let anyDoorOpen = false;
-        for (let d = 0; d < lr.room.doorIds.length; d++) {
-          if (isDoorOpenFast(lr.room.doorIds[d])) {
-            anyDoorOpen = true;
-            break;
-          }
-        }
-        const playerInside = selfRoom !== null && selfRoom.id === lr.room.id;
-        // Portal distance & behind-camera angle culling: skip open rooms far away or fully behind the player in 1st-person!
-        const rCx = (lr.room.minX + lr.room.maxX) * 0.5 * this.s;
-        const rCz = (lr.room.minY + lr.room.maxY) * 0.5 * this.s;
-        const rDx = rCx - self.renderX * this.s;
-        const rDz = rCz - self.renderY * this.s;
-        const distRoom = Math.hypot(rDx, rDz);
-        const rHalfSpan =
-          Math.hypot(lr.room.maxX - lr.room.minX, lr.room.maxY - lr.room.minY) * 0.5 * this.s;
-        let behindCamera = false;
-        if (isFirstPerson && !playerInside && distRoom > rHalfSpan + 7.0) {
-          this.camera.getWorldDirection(this.tmpCamFwd);
-          const fLen = Math.hypot(this.tmpCamFwd.x, this.tmpCamFwd.z) || 1;
-          const dot = (rDx * this.tmpCamFwd.x + rDz * this.tmpCamFwd.z) / (distRoom * fLen);
-          if (dot < -0.26) behindCamera = true;
-        }
-        const maxRoomDist =
-          this.graphicsQuality === 'eco' ? 40 : this.graphicsQuality === 'high' ? 88 : 58;
-        const shouldShow =
-          playerInside || (anyDoorOpen && !behindCamera && distRoom <= maxRoomDist);
-        if (shouldShow) {
-          lr.closeAfterSec = Number.POSITIVE_INFINITY;
-          if (!lr.built) {
-            lr.materialize();
-            if (this.ecoLambertActive) this.applyEcoLambertToSubtree(lr.group, true);
-            lr.built = true;
-            visibilityChanged = true;
-          }
-          if (!lr.visible) {
-            lr.group.visible = true;
-            lr.visible = true;
-            visibilityChanged = true;
-          }
-        } else {
-          this.closedRoomIds.add(lr.room.id);
-          if (lr.visible) {
-            if (!Number.isFinite(lr.closeAfterSec)) {
-              // Wait for hinged door swing-close animation (~0.38s) before hiding interior props
-              lr.closeAfterSec = timeSec + 0.42;
-            } else if (timeSec >= lr.closeAfterSec) {
-              lr.group.visible = false;
-              lr.visible = false;
-              lr.closeAfterSec = Number.POSITIVE_INFINITY;
-              visibilityChanged = true;
-            }
-          }
-        }
-      }
-      if (visibilityChanged) {
-        this.shadowDirty = true;
-      }
-    }
+    // 2b. Room/chunk/car/track/photo lazy streaming & view-frustum culling runs right after
+    // camera positioning (step 3d below) so every visibility check uses this exact frame's frustum!
 
     // 3. Position 3D camera smoothly with frame-rate-independent exponential damping
     const rDt = Number.isFinite(this.lastRenderSec)
@@ -2068,31 +2596,6 @@ export class World3DEngine {
       }
     }
 
-    // 3a4. Distance + Story/Floor culling on 16m×16m static furniture chunks (~10Hz)
-    if (this.staticChunks.length > 0 && timeSec - this.lastChunkCullSec >= 0.1) {
-      this.lastChunkCullSec = timeSec;
-      const pxM = self.renderX * this.s;
-      const pzM = self.renderY * this.s;
-      const maxChunkDist =
-        isEcoNow ? 36 : this.graphicsQuality === 'high' ? 80 : 54;
-      const maxChunkDistSq = maxChunkDist * maxChunkDist;
-      const hideOtherStory = !buildMode && isFirstPerson && indoorSample.isCovered && indoorSample.inClosedRoom;
-      for (let i = 0; i < this.staticChunks.length; i++) {
-        const ch = this.staticChunks[i];
-        if (buildMode) {
-          ch.group.visible = true;
-          continue;
-        }
-        if (hideOtherStory && ch.level !== selfLvlNow) {
-          ch.group.visible = false;
-          continue;
-        }
-        const dx = ch.cx - pxM;
-        const dz = ch.cz - pzM;
-        ch.group.visible = dx * dx + dz * dz <= maxChunkDistSq;
-      }
-    }
-
     this.fpCeilingGroup.visible = isFirstPerson;
     this.dimBracketGroup.visible = !isFirstPerson;
 
@@ -2121,8 +2624,9 @@ export class World3DEngine {
 
     // Pre-sync driven car transform BEFORE camera placement so 1st-person cockpit has ZERO 1-frame lag or pillar clip!
     const liveCar = !buildMode ? activeCar : null;
-    const liveCarRig = liveCar ? this.carRigMap.get(liveCar.carId) ?? null : null;
+    const liveCarRig = liveCar ? this.ensureCarMaterialized(liveCar.carId) : null;
     if (liveCar && liveCarRig) {
+      liveCarRig.root.visible = true;
       const carElevY = getFloorElevation(map, liveCar.x, liveCar.y, undefined, liveCar.level);
       liveCarRig.baseY = carElevY;
       liveCarRig.root.position.set(liveCar.x * this.s, carElevY, liveCar.y * this.s);
@@ -2156,9 +2660,7 @@ export class World3DEngine {
     }
 
     // Update Start/Finish gantry countdown lights on the outdoor Drift & Race Circuit
-    if (this.driftTrackHandle) {
-      this.driftTrackHandle.setStartLightPhase(raceCountdownPhase, timeSec);
-    }
+    // (Drift start gantry lights animate after frustum visibility check in step 3d)
 
     if (isFirstPerson && liveCar && liveCarRig) {
       // Dedicated precision 1st-person car camera (Cockpit / Racing Hood) locked directly to car chassis!
@@ -2403,6 +2905,27 @@ export class World3DEngine {
       this.gridGroup.position.set(0, activeGridY, 0);
     }
 
+    // 3d. True view-frustum lazy streaming & behind-camera occlusion culling
+    // (runs right after camera matrix finalization, before animations, avatars & shadow map pass!)
+    this.viewFrustum.updateFromCamera(this.camera);
+    const baseCullCounts = this.applyViewFrustumStreamingAndCulling({
+      buildMode,
+      isFirstPerson,
+      isEcoNow,
+      hideSkyIndoors,
+      selfX: self.renderX,
+      selfY: self.renderY,
+      selfLevel: selfLvlNow,
+      isCovered: indoorSample.isCovered,
+      inClosedRoom: indoorSample.inClosedRoom,
+      activeCarId: liveCar?.carId ?? null,
+      isDoorOpenFast,
+      timeSec,
+    });
+    if (this.driftTrackHandle && this.driftTrackHandle.group.visible) {
+      this.driftTrackHandle.setStartLightPhase(raceCountdownPhase, timeSec);
+    }
+
     // 4. Animate fountains, firepits, vinyl platters & zero-allocation hinged doors
     this.animateProps(timeSec, demoEnabled);
     if (this.activeDoorAnims > 0 && this.doorAnimEntries.length > 0) {
@@ -2555,7 +3078,8 @@ export class World3DEngine {
         peerFloorLift = getFloorElevation(map, p.renderX, p.renderY, this.peerLastElev.get(p.id));
       }
       this.peerLastElev.set(p.id, peerFloorLift);
-      // Skip rendering remote avatars sealed inside closed rooms or beyond active fog range
+      // Skip loading/rendering remote avatars sealed inside closed rooms, beyond fog range,
+      // or behind/outside the active camera frustum (spatial voice audio keeps playing unimpaired!).
       let peerVisible = true;
       if (!buildMode) {
         const peerDistM = Math.hypot(
@@ -2572,6 +3096,26 @@ export class World3DEngine {
             peerVisible = false;
           }
         }
+        if (
+          peerVisible &&
+          this.viewFrustumCulling &&
+          !this.viewFrustum.isSphereInView(
+            p.renderX * this.s,
+            peerFloorLift + 0.95,
+            p.renderY * this.s,
+            0.95,
+            { padM: 2.2, nearKeepM: 3.2 },
+          )
+        ) {
+          peerVisible = false;
+        }
+      }
+      if (peerVisible) {
+        baseCullCounts.visible++;
+      } else if (this.avatarRigs.has(p.id)) {
+        baseCullCounts.hidden++;
+      } else {
+        baseCullCounts.deferred++;
       }
       this.syncAvatarRig(p.id, {
         x: p.renderX,
@@ -2641,6 +3185,12 @@ export class World3DEngine {
         this.peerLastElev.delete(id);
       }
     }
+
+    this.viewCullingStats = buildViewCullingStats(
+      baseCullCounts.visible,
+      baseCullCounts.hidden,
+      baseCullCounts.deferred,
+    );
 
     // 9. 3D Acoustic tether arcs & wall-occlusion collision spheres (hidden in 1st-person so arcs never cross your eyes)
     this.updateAcousticArcs(
@@ -2856,6 +3406,14 @@ export class World3DEngine {
     this.trofferLedMat = null;
     this.indoorIndex = null;
     this.staticChunks.length = 0;
+    this.archChunks.length = 0;
+    this.lazyOutdoorChunks.length = 0;
+    this.lazyCars.clear();
+    this.lazyDriftTrack = null;
+    this.lazyPhotoFrames.length = 0;
+    this.deferPhotoFrameLoads = batchStaticForWalk && this.viewFrustumCulling;
+    this.streamWarmupFrames = batchStaticForWalk && this.viewFrustumCulling ? 4 : 0;
+    this.viewCullingStats = buildViewCullingStats(0, 0, 0);
     this.closedRoomIds.clear();
     this.roofMaterials.length = 0;
     this.clearBoardScreens();
@@ -2923,9 +3481,41 @@ export class World3DEngine {
 
       // Architectural concrete plinth slab underneath bounded preset maps (omitted on limitless open world!)
     if (hasDriftTrack(map)) {
-      const handle = buildDriftTrack3D(this.s, mood);
-      this.driftTrackHandle = handle;
-      this.mapGroup.add(handle.group);
+      const mountDriftTrack = () => {
+        if (this.driftTrackHandle) return;
+        const handle = buildDriftTrack3D(this.s, mood);
+        this.driftTrackHandle = handle;
+        this.mapGroup.add(handle.group);
+        if (this.ecoLambertActive) this.applyEcoLambertToSubtree(handle.group, true);
+        handle.group.updateMatrixWorld(true);
+        handle.group.traverse((node) => {
+          node.matrixAutoUpdate = false;
+        });
+        this.shadowDirty = true;
+      };
+      if (batchStaticForWalk && this.viewFrustumCulling) {
+        // True lazy-load: zero track triangles/textures are allocated until the player looks toward the east park!
+        const spec = getDriftTrackSpec();
+        const fb = spec.fenceBounds;
+        const minX = (fb.minX - 240) * this.s;
+        const maxX = (fb.maxX + 120) * this.s;
+        const minZ = (fb.minY - 120) * this.s;
+        const maxZ = (fb.maxY + 120) * this.s;
+        this.lazyDriftTrack = {
+          minX,
+          minY: -0.5,
+          minZ,
+          maxX,
+          maxY: 11.5,
+          maxZ,
+          cx: (minX + maxX) * 0.5,
+          cz: (minZ + maxZ) * 0.5,
+          built: false,
+          materialize: mountDriftTrack,
+        };
+      } else {
+        mountDriftTrack();
+      }
     }
 
     if (!this.isOpenWorld) {
@@ -3150,6 +3740,55 @@ export class World3DEngine {
       }
     }
 
+    const enableLazyWorldStream = batchStaticForWalk && this.viewFrustumCulling;
+    const OUTDOOR_CHUNK_M = 16;
+    const outdoorChunkBuckets = new Map<
+      string,
+      {
+        level: StoryLevel;
+        gx: number;
+        gz: number;
+        minX: number;
+        minZ: number;
+        maxX: number;
+        maxZ: number;
+        seats: SeatPoint[];
+        furn: FurnitureItem[];
+      }
+    >();
+    const getOutdoorBucket = (
+      lvl: StoryLevel,
+      wxM: number,
+      wzM: number,
+      halfWM = 0.6,
+      halfHM = 0.6,
+    ) => {
+      const gx = Math.floor(wxM / OUTDOOR_CHUNK_M);
+      const gz = Math.floor(wzM / OUTDOOR_CHUNK_M);
+      const key = `${lvl}:${gx}:${gz}`;
+      let b = outdoorChunkBuckets.get(key);
+      if (!b) {
+        b = {
+          level: lvl,
+          gx,
+          gz,
+          minX: wxM - halfWM,
+          minZ: wzM - halfHM,
+          maxX: wxM + halfWM,
+          maxZ: wzM + halfHM,
+          seats: [],
+          furn: [],
+        };
+        outdoorChunkBuckets.set(key, b);
+      } else {
+        if (wxM - halfWM < b.minX) b.minX = wxM - halfWM;
+        if (wzM - halfHM < b.minZ) b.minZ = wzM - halfHM;
+        if (wxM + halfWM > b.maxX) b.maxX = wxM + halfWM;
+        if (wzM + halfHM > b.maxZ) b.maxZ = wzM + halfHM;
+      }
+      return b;
+    };
+
     const mountSeat = (seat: SeatPoint, seatLvl: StoryLevel, targetParent?: THREE.Group) => {
       const obj = this.buildSeatObject(seat);
       obj.position.y = getFloorElevation(map, seat.x, seat.y, undefined, seatLvl);
@@ -3183,6 +3822,10 @@ export class World3DEngine {
           lazySeatBuckets.get(ownerRoom.id)!.push(seat);
           continue;
         }
+      }
+      if (enableLazyWorldStream) {
+        getOutdoorBucket(seatLvl, seat.x * this.s, seat.y * this.s, 0.55, 0.55).seats.push(seat);
+        continue;
       }
       mountSeat(seat, seatLvl);
     }
@@ -3495,6 +4138,28 @@ export class World3DEngine {
       else addToLevelGroup(itemLvl, obj);
     };
 
+    const canDeferOutdoorFurniture = (item: FurnitureItem): boolean =>
+      !isDoorKind(item.kind) &&
+      !isDrivableCarKind(item.kind) &&
+      item.kind !== 'firepit' &&
+      item.kind !== 'fountain' &&
+      item.kind !== 'vinyl' &&
+      item.kind !== 'wall_speaker' &&
+      item.kind !== 'pa_speaker' &&
+      item.kind !== 'flag_pole' &&
+      item.kind !== 'wall_flag' &&
+      item.kind !== 'photo_frame' &&
+      item.kind !== 'roof_slab' &&
+      item.kind !== 'rooftop_deck' &&
+      item.kind !== 'brick_balcony' &&
+      item.kind !== 'canopy' &&
+      item.kind !== 'lamp' &&
+      item.kind !== 'stairs' &&
+      item.kind !== 'step_stairs' &&
+      item.kind !== 'window_frame' &&
+      item.kind !== 'wall_window' &&
+      !isLiveBoardKind(item.kind);
+
     for (const item of map.furniture) {
       if (roomIndex) {
         const ownerRoom = findRoomForFurniture(roomIndex, item);
@@ -3503,7 +4168,89 @@ export class World3DEngine {
           continue;
         }
       }
+      if (enableLazyWorldStream && isDrivableCarKind(item.kind)) {
+        const lvl: StoryLevel = item.level === 2 ? 2 : item.level === 1 ? 1 : 0;
+        const cx = item.x + item.w * 0.5;
+        const cy = item.y + item.h * 0.5;
+        const elevY = getFloorElevation(map, cx, cy, undefined, lvl);
+        this.lazyCars.set(item.id, {
+          id: item.id,
+          cx,
+          cy,
+          heading: item.rotation ?? 0,
+          level: lvl,
+          elevY,
+          built: false,
+          materialize: () => mountFurniture(item),
+        });
+        continue;
+      }
+      if (enableLazyWorldStream && canDeferOutdoorFurniture(item)) {
+        const lvl: StoryLevel = item.level === 2 ? 2 : item.level === 1 ? 1 : 0;
+        const wxM = (item.x + item.w * 0.5) * this.s;
+        const wzM = (item.y + item.h * 0.5) * this.s;
+        const halfSpan = Math.max(item.w, item.h) * 0.5 * this.s + 0.35;
+        getOutdoorBucket(lvl, wxM, wzM, halfSpan, halfSpan).furn.push(item);
+        continue;
+      }
       mountFurniture(item);
+    }
+
+    // Register deferred 16m×16m hallway/outdoor furniture chunks: unbuilt until first entering camera view!
+    if (enableLazyWorldStream && outdoorChunkBuckets.size > 0) {
+      for (const [key, b] of outdoorChunkBuckets.entries()) {
+        if (b.seats.length === 0 && b.furn.length === 0) continue;
+        const chunkGroup = new THREE.Group();
+        chunkGroup.name = `lazy_outdoor_chunk_${key}`;
+        chunkGroup.visible = false;
+        addToLevelGroup(b.level, chunkGroup);
+        const baseY = this.storyBaseY[b.level] ?? 0;
+        const entry = {
+          key,
+          group: chunkGroup,
+          level: b.level,
+          cx: (b.minX + b.maxX) * 0.5,
+          cz: (b.minZ + b.maxZ) * 0.5,
+          minX: b.minX,
+          minY: baseY - 0.2,
+          minZ: b.minZ,
+          maxX: b.maxX,
+          maxY: baseY + 3.8,
+          maxZ: b.maxZ,
+          pendingCount: b.seats.length + b.furn.length,
+          built: false,
+          visible: false,
+          materialize: () => {
+            for (let i = 0; i < b.seats.length; i++) {
+              mountSeat(b.seats[i], b.level, chunkGroup);
+            }
+            for (let i = 0; i < b.furn.length; i++) {
+              mountFurniture(b.furn[i], chunkGroup);
+            }
+            b.seats.length = 0;
+            b.furn.length = 0;
+            this.pruneSmallShadowCasters(chunkGroup);
+            this.bakeStaticLayerBatch(chunkGroup, b.level, false);
+            if (this.ecoLambertActive) this.applyEcoLambertToSubtree(chunkGroup, true);
+            chunkGroup.updateMatrixWorld(true);
+            this.tmpCullBox.setFromObject(chunkGroup);
+            if (!this.tmpCullBox.isEmpty()) {
+              entry.minX = this.tmpCullBox.min.x;
+              entry.minY = this.tmpCullBox.min.y;
+              entry.minZ = this.tmpCullBox.min.z;
+              entry.maxX = this.tmpCullBox.max.x;
+              entry.maxY = this.tmpCullBox.max.y;
+              entry.maxZ = this.tmpCullBox.max.z;
+              entry.cx = (entry.minX + entry.maxX) * 0.5;
+              entry.cz = (entry.minZ + entry.maxZ) * 0.5;
+            }
+            chunkGroup.traverse((node) => {
+              node.matrixAutoUpdate = false;
+            });
+          },
+        };
+        this.lazyOutdoorChunks.push(entry);
+      }
     }
 
     // Register deferred per-room containers: zero geometry is allocated for closed classrooms until opened!
@@ -3649,9 +4396,9 @@ export class World3DEngine {
     // 1) Architecture (walls, corner posts, non-base floors) into 24m×24m UV-baked chunks (frustum-culled, NEVER distance-culled!)
     // 2) Repeated chairs, desks, shelves & static props per story into 16m×16m frustum & distance-culled chunks!
     if (batchStaticForWalk) {
-      this.bakeArchitectureLayerBatch(this.mapGroup);
-      this.bakeArchitectureLayerBatch(this.upperFloorGroup);
-      this.bakeArchitectureLayerBatch(this.rooftopGroup);
+      this.bakeArchitectureLayerBatch(this.mapGroup, 0);
+      this.bakeArchitectureLayerBatch(this.upperFloorGroup, 1);
+      this.bakeArchitectureLayerBatch(this.rooftopGroup, 2);
       this.bakeStaticLayerBatch(this.mapGroup, 0);
       this.bakeStaticLayerBatch(this.upperFloorGroup, 1);
       this.bakeStaticLayerBatch(this.rooftopGroup, 2);
@@ -3708,7 +4455,6 @@ export class World3DEngine {
       }
     }
     this.lastLightCullSec = -10;
-    this.lastChunkCullSec = -10;
   }
 
   private buildFloorMesh(region: FloorRegion, index: number): THREE.Object3D {
@@ -9389,38 +10135,59 @@ export class World3DEngine {
           group.add(matBoard);
         }
 
-        // Photo artwork plane with object-fit: cover UV mapping so images never stretch
+        // Photo artwork plane with object-fit: cover UV mapping so images never stretch.
+        // In view-only streaming mode, defer decoding/uploading large custom image URLs until first entering view!
         const artW = Math.max(0.08, innerW - matPad * 2);
         const artH = Math.max(0.08, innerH - matPad * 2);
         const boxAspect = artW / artH;
         const artGeo = new THREE.PlaneGeometry(artW, artH);
         const safeUrl = sanitizePhotoImageUrl(item.imageUrl);
-        const texEntry = this.getPhotoFrameTexture(safeUrl);
-        if (safeUrl && texEntry.loaded && !texEntry.failed) {
-          this.applyCoverUv(artGeo, texEntry.aspect, boxAspect);
-        } else if (safeUrl && !texEntry.loaded) {
-          const onReady = () => {
-            if (!texEntry.failed && artGeo.attributes.uv) {
-              this.applyCoverUv(artGeo, texEntry.aspect, boxAspect);
-            }
-          };
-          texEntry.listeners.add(onReady);
+        let artMat: THREE.MeshStandardMaterial;
+        const deferDecode = Boolean(!ghost && this.deferPhotoFrameLoads && safeUrl);
+        if (deferDecode && safeUrl) {
+          artMat = new THREE.MeshStandardMaterial({
+            color: '#E6E0D6',
+            roughness: 0.7,
+            metalness: 0.02,
+          });
+        } else {
+          const texEntry = this.getPhotoFrameTexture(safeUrl);
+          if (safeUrl && texEntry.loaded && !texEntry.failed) {
+            this.applyCoverUv(artGeo, texEntry.aspect, boxAspect);
+          } else if (safeUrl && !texEntry.loaded) {
+            const onReady = () => {
+              if (!texEntry.failed && artGeo.attributes.uv) {
+                this.applyCoverUv(artGeo, texEntry.aspect, boxAspect);
+              }
+            };
+            texEntry.listeners.add(onReady);
+          }
+          artMat = new THREE.MeshStandardMaterial({
+            map: texEntry.tex,
+            roughness: 0.34,
+            metalness: 0.02,
+            emissiveMap: texEntry.tex,
+            emissive: new THREE.Color(0xffffff),
+            emissiveIntensity: 0.14,
+            transparent: ghost,
+            opacity: ghost ? 0.84 : 1,
+          });
         }
-
-        const artMat = new THREE.MeshStandardMaterial({
-          map: texEntry.tex,
-          roughness: 0.34,
-          metalness: 0.02,
-          emissiveMap: texEntry.tex,
-          emissive: new THREE.Color(0xffffff),
-          emissiveIntensity: 0.14,
-          transparent: ghost,
-          opacity: ghost ? 0.84 : 1,
-        });
         const artMesh = new THREE.Mesh(artGeo, artMat);
         artMesh.position.set(0, cyFrame, zMat + (showMat ? 0.0025 : 0.001));
         artMesh.receiveShadow = !ghost;
         group.add(artMesh);
+        if (deferDecode && safeUrl) {
+          this.lazyPhotoFrames.push({
+            id: item.id,
+            mesh: artMesh,
+            geo: artGeo,
+            mat: artMat,
+            url: safeUrl,
+            boxAspect,
+            loaded: false,
+          });
+        }
 
         // Thin hairline shadow recess around mat cutout when passe-partout is active
         if (showMat) {
@@ -11797,6 +12564,9 @@ export class World3DEngine {
             (0.032 + Math.min(0.055, this.speakersLevel * 0.06))
         : 1;
       for (const sp of this.speakerRigs) {
+        if (this.viewFrustumCulling && !this.isObjectInView(sp.woofer, 1.2, 42)) {
+          continue;
+        }
         sp.woofer.scale.set(pulse, 1, pulse);
         const targetGlow = this.speakersActive
           ? 1.15 + Math.sin(timeSec * 7.2) * 0.35
@@ -11808,9 +12578,16 @@ export class World3DEngine {
       }
     }
 
-    // Gentle lightweight wind wave across hoisted yard flags (~45 vertices per flag)
+    // Gentle lightweight wind wave across hoisted yard flags (~45 vertices per flag) — skipped when behind camera!
     for (let fi = 0; fi < this.wavingFlags.length; fi++) {
       const fl = this.wavingFlags[fi];
+      if (this.viewFrustumCulling) {
+        const flagVisible = this.isObjectInView(fl.mesh, Math.max(1.8, fl.width * 1.4), 115);
+        fl.mesh.visible = flagVisible;
+        if (!flagVisible) continue;
+      } else if (!fl.mesh.visible) {
+        fl.mesh.visible = true;
+      }
       const pos = fl.mesh.geometry.attributes.position as THREE.BufferAttribute;
       const bx = fl.baseX;
       const by = fl.baseY;
@@ -12782,6 +13559,8 @@ export class World3DEngine {
   ) {
     let rig = this.avatarRigs.get(id);
     if (!rig) {
+      // Defer creating 3D rig & nameplate canvas for out-of-view remote peers until they first enter view!
+      if (!opts.visible && !opts.isSelf && this.viewFrustumCulling) return;
       rig = this.createAvatarRig(id, opts.color, opts.isSelf);
       rig.lastX = opts.x * this.s;
       rig.lastZ = opts.y * this.s;
@@ -12793,7 +13572,13 @@ export class World3DEngine {
     }
 
     rig.root.visible = opts.visible;
-    if (!opts.visible) return;
+    if (!opts.visible) {
+      // Track latest world coords quietly so turning back doesn't spike walk speed
+      rig.lastX = opts.x * this.s;
+      rig.lastZ = opts.y * this.s;
+      rig.visualFacing = opts.facing;
+      return;
+    }
 
     const dt = Math.min(0.05, Math.max(0.001, opts.dt));
     const damp = (rate: number) => 1 - Math.exp(-rate * dt);
@@ -15527,7 +16312,7 @@ export class World3DEngine {
    * Unlike furniture `staticChunks`, architecture chunks are NEVER distance-culled so buildings
    * never pop out on the horizon — they stay frustum-culled with ~70–85% fewer draw calls!
    */
-  private bakeArchitectureLayerBatch(layerGroup: THREE.Group) {
+  private bakeArchitectureLayerBatch(layerGroup: THREE.Group, level: StoryLevel) {
     const targets: THREE.Object3D[] = [];
     for (let i = 0; i < layerGroup.children.length; i++) {
       const ch = layerGroup.children[i];
@@ -15573,6 +16358,20 @@ export class World3DEngine {
         if (ch instanceof THREE.Group && ch.children.length === 0) {
           container.remove(ch);
         }
+      }
+      container.updateMatrixWorld(true);
+      tmpBox.setFromObject(container);
+      if (!tmpBox.isEmpty()) {
+        this.archChunks.push({
+          group: container,
+          minX: tmpBox.min.x,
+          minY: tmpBox.min.y,
+          minZ: tmpBox.min.z,
+          maxX: tmpBox.max.x,
+          maxY: tmpBox.max.y,
+          maxZ: tmpBox.max.z,
+          level,
+        });
       }
     }
   }
@@ -15627,10 +16426,20 @@ export class World3DEngine {
         }
       }
       if (registerForDistanceCull) {
+        batchContainer.updateMatrixWorld(true);
+        this.tmpCullBox.setFromObject(batchContainer);
+        const baseY = this.storyBaseY[level] ?? 0;
+        const hasBox = !this.tmpCullBox.isEmpty();
         this.staticChunks.push({
           group: batchContainer,
-          cx: (gx + 0.5) * CHUNK_M,
-          cz: (gz + 0.5) * CHUNK_M,
+          cx: hasBox ? (this.tmpCullBox.min.x + this.tmpCullBox.max.x) * 0.5 : (gx + 0.5) * CHUNK_M,
+          cz: hasBox ? (this.tmpCullBox.min.z + this.tmpCullBox.max.z) * 0.5 : (gz + 0.5) * CHUNK_M,
+          minX: hasBox ? this.tmpCullBox.min.x : gx * CHUNK_M,
+          minY: hasBox ? this.tmpCullBox.min.y : baseY,
+          minZ: hasBox ? this.tmpCullBox.min.z : gz * CHUNK_M,
+          maxX: hasBox ? this.tmpCullBox.max.x : (gx + 1) * CHUNK_M,
+          maxY: hasBox ? this.tmpCullBox.max.y : baseY + 3.5,
+          maxZ: hasBox ? this.tmpCullBox.max.z : (gz + 1) * CHUNK_M,
           level,
         });
       }
@@ -16519,6 +17328,14 @@ export class World3DEngine {
           this.releaseBoardActiveMedia(entry);
         }
         continue;
+      }
+
+      // Skip loading/decoding heavy video textures & screen frames for boards behind the camera
+      // or hidden inside closed rooms (audio continues cleanly through SpatialAudioEngine / persistent iframe!).
+      if (this.viewFrustumCulling && this.viewFrustum.isReady) {
+        if (!this.isAncestryVisible(entry.mesh) || !this.isObjectInView(entry.mesh, 3.2, 68)) {
+          continue;
+        }
       }
 
       if (state.mode === 'screen') {

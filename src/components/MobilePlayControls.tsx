@@ -199,6 +199,8 @@ interface MinimalPlayHudProps {
   voiceTransport?: VoiceTransportInfo;
   graphics: GraphicsOptions;
   fps: number;
+  /** Percentage (0..100) of world chunks/cars/rooms/photos/peers skipped outside camera view. */
+  culledPct?: number;
   thirdPerson: boolean;
   sfxEnabled: boolean;
   onToggleThirdPerson: () => void;
@@ -452,6 +454,35 @@ const GraphicsPopoverCard: React.FC<{
 
         <button
           type="button"
+          onClick={() => onChange({ viewFrustumCulling: !graphics.viewFrustumCulling })}
+          className="flex items-center justify-between rounded-xl px-1.5 py-1 hover:bg-white/8 transition cursor-pointer"
+          title={
+            fa
+              ? 'فقط اشیا، ماشین‌ها، عکس‌ها، پیست و بازیکنان جلوی دید لود و رندر می‌شوند (صدا قطع نمی‌شود)'
+              : 'Only load & render objects, cars, photos, track & peers inside camera view (audio unaffected)'
+          }
+        >
+          <span className="flex items-center gap-1.5 text-[11px] font-medium text-white/90">
+            <span>{fa ? 'لود فقط محدوده دید' : 'View-only loading'}</span>
+            <span className="rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] font-semibold text-emerald-200">
+              {fa ? 'بهینه' : 'FAST'}
+            </span>
+          </span>
+          <span
+            className={`relative h-5 w-9 rounded-full transition-colors ${
+              graphics.viewFrustumCulling ? 'bg-emerald-500' : 'bg-white/20'
+            }`}
+          >
+            <span
+              className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                graphics.viewFrustumCulling ? 'translate-x-4' : 'translate-x-0'
+              }`}
+            />
+          </span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => onChange({ frameGeneration: !graphics.frameGeneration })}
           className="flex items-center justify-between rounded-xl px-1.5 py-1 hover:bg-white/8 transition cursor-pointer"
         >
@@ -534,6 +565,7 @@ export const MinimalPlayHud: React.FC<MinimalPlayHudProps> = ({
   voiceTransport,
   graphics,
   fps,
+  culledPct = 0,
   thirdPerson,
   sfxEnabled,
   onToggleThirdPerson,
@@ -598,6 +630,7 @@ export const MinimalPlayHud: React.FC<MinimalPlayHudProps> = ({
                 className={`rounded-full border border-white/14 bg-[#181512]/65 px-2.5 py-1 font-mono text-[10.5px] font-bold backdrop-blur-md shadow-md ${fpsTone}`}
               >
                 {fps} FPS
+                {graphics.viewFrustumCulling && culledPct > 0 ? ` · ${culledPct}%` : ''}
               </span>
             )}
           </div>
@@ -706,6 +739,7 @@ export const MinimalPlayHud: React.FC<MinimalPlayHudProps> = ({
             className={`pointer-events-none rounded-full border border-white/14 bg-[#181512]/68 px-3 py-1.5 font-mono text-[11px] font-bold shadow-lg backdrop-blur-md ${fpsTone}`}
           >
             {fps} FPS
+            {graphics.viewFrustumCulling && culledPct > 0 ? ` · ${culledPct}% culled` : ''}
           </span>
         )}
         <button

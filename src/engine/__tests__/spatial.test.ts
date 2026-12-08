@@ -7063,4 +7063,112 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(g5.rpmNorm).toBeGreaterThanOrEqual(0.5);
     expect(g5.rpmNorm).toBeLessThanOrEqual(1);
   });
+
+  it('73. View-only frustum streaming & behind-camera culling skips rear objects, prioritizes ahead & defaults ON', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const THREE = await import('three');
+    const { ViewFrustumTester, selectLazyStreamBatch, buildViewCullingStats } = await import('../viewCulling');
+    const { getDriftTrackSpec } = await import('../driftTrack');
+    const { detectEnclosedRooms } = await import('../roomCulling');
+    const { loadSavedGraphics } = await import('../../components/SettingsModal');
+
+    // 1. Default graphics preference keeps view-only loading enabled automatically
+    expect(loadSavedGraphics().viewFrustumCulling).toBe(true);
+
+    // 2. Camera at origin looking toward -Z (north)
+    const cam = new THREE.PerspectiveCamera(62, 16 / 9, 0.1, 300);
+    cam.position.set(0, 1.6, 0);
+    cam.lookAt(0, 1.6, -20);
+    const tester = new ViewFrustumTester();
+    tester.updateFromCamera(cam);
+    expect(tester.isReady).toBe(true);
+
+    // Ahead vs behind vs far off-axis vs maxDist vs nearKeep
+    expect(tester.isSphereInView(0, 1.2, -18, 1.5)).toBe(true);
+    expect(tester.isSphereInView(0, 1.2, 18, 1.5, { padM: 2.2, nearKeepM: 3.2 })).toBe(false);
+    expect(tester.isSphereInView(45, 1.2, -5, 1.5, { padM: 2.0 })).toBe(false);
+    expect(tester.isSphereInView(0, 1.2, -90, 1.5, { maxDistM: 60 })).toBe(false);
+    expect(tester.isSphereInView(0, 1.2, 2.0, 0.8, { nearKeepM: 3.2 })).toBe(true);
+    expect(tester.isBehindCameraXZ(0, 15, 1)).toBe(true);
+    expect(tester.isBehindCameraXZ(0, -15, 1)).toBe(false);
+
+    // AABB checks: ahead visible, strictly behind culled
+    expect(tester.isBoxInView(-4, 0, -25, 4, 3, -15, { padM: 2.5 })).toBe(true);
+    expect(tester.isBoxInView(-4, 0, 18, 4, 3, 28, { padM: 2.5, nearKeepM: 5 })).toBe(false);
+
+    // Priority favors objects close & directly ahead over peripheral or distant ones
+    const pCenter = tester.computeStreamPriority(0, -15);
+    const pSide = tester.computeStreamPriority(14, -5);
+    const pFar = tester.computeStreamPriority(0, -45);
+    expect(pCenter).toBeLessThan(pSide);
+    expect(pCenter).toBeLessThan(pFar);
+
+    // 3. Budgeted lazy streaming prevents frame spikes & never starves heavy items
+    const batch = selectLazyStreamBatch(
+      [
+        { item: 'far_room', priority: 40, cost: 1 },
+        { item: 'near_car', priority: 6, cost: 2 },
+        { item: 'mid_photo', priority: 14, cost: 1 },
+        { item: 'second_car', priority: 18, cost: 2 },
+      ],
+      3,
+    );
+    expect(batch).toEqual(['near_car', 'mid_photo']);
+    // Even if budget=1 and only item costs 2, at least 1 candidate streams (no starvation)
+    expect(selectLazyStreamBatch([{ item: 'drift_track', priority: 5, cost: 2 }], 1)).toEqual([
+      'drift_track',
+    ]);
+
+    // 4. Stats summary computes skippedPct accurately
+    const st = buildViewCullingStats(12, 18, 10);
+    expect(st.total).toBe(40);
+    expect(st.skippedPct).toBe(70);
+
+    // 5. Real online school + drift map: facing WEST hides east drift circuit; facing EAST reveals it & hides west rooms
+    const raw = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'public/online-map.openfloor.json'), 'utf8'),
+    );
+    const map = applyCustomMapPatch(raw.patch);
+    const s = 1 / 44;
+    const fb = getDriftTrackSpec().fenceBounds;
+    const tMinX = (fb.minX - 240) * s;
+    const tMaxX = (fb.maxX + 120) * s;
+    const tMinZ = (fb.minY - 120) * s;
+    const tMaxZ = (fb.maxY + 120) * s;
+
+    // Stand in courtyard (x=8800, y=7600) facing WEST (-X)
+    const yardX = 8800 * s;
+    const yardZ = 7600 * s;
+    cam.position.set(yardX, 1.6, yardZ);
+    cam.lookAt(yardX - 30, 1.6, yardZ);
+    tester.updateFromCamera(cam);
+    expect(
+      tester.isBoxInView(tMinX, -0.5, tMinZ, tMaxX, 11.5, tMaxZ, { padM: 7.0, nearKeepM: 18.0 }),
+    ).toBe(false);
+
+    // Rotate camera EAST (+X) toward the gate & drift circuit
+    cam.lookAt(yardX + 40, 1.6, yardZ);
+    tester.updateFromCamera(cam);
+    expect(
+      tester.isBoxInView(tMinX, -0.5, tMinZ, tMaxX, 11.5, tMaxZ, { padM: 7.0, nearKeepM: 18.0 }),
+    ).toBe(true);
+
+    // Verify a substantial portion of enclosed rooms behind the camera are culled when facing EAST
+    const rIdx = detectEnclosedRooms(map);
+    let hiddenRooms = 0;
+    for (const r of rIdx.rooms) {
+      const inView = tester.isBoxInView(
+        r.minX * s,
+        r.level * 3,
+        r.minY * s,
+        r.maxX * s,
+        r.level * 3 + 3.4,
+        r.maxY * s,
+        { maxDistM: 62, padM: 2.8, nearKeepM: 4.5 },
+      );
+      if (!inView) hiddenRooms++;
+    }
+    expect(hiddenRooms).toBeGreaterThan(Math.floor(rIdx.rooms.length * 0.5));
+  });
 });

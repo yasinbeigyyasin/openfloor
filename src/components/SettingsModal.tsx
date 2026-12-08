@@ -117,6 +117,8 @@ export interface GraphicsOptions {
   fpsCap: FpsCapOption;
   indoorLightingMode: IndoorLightingMode;
   frameGeneration: boolean;
+  /** True view-only lazy streaming & behind-camera frustum occlusion culling (default: true). */
+  viewFrustumCulling: boolean;
 }
 
 const GRAPHICS_STORAGE_KEY = 'openfloor:graphics_v1';
@@ -143,6 +145,7 @@ export function loadSavedGraphics(): GraphicsOptions {
     fpsCap: auto.recommendedFpsCap,
     indoorLightingMode: 'dim',
     frameGeneration: false,
+    viewFrustumCulling: true,
   };
   if (typeof window === 'undefined') return fallback;
   try {
@@ -174,6 +177,8 @@ export function loadSavedGraphics(): GraphicsOptions {
       fpsCap,
       indoorLightingMode,
       frameGeneration: Boolean(p.frameGeneration),
+      viewFrustumCulling:
+        typeof p.viewFrustumCulling === 'boolean' ? p.viewFrustumCulling : true,
     };
   } catch {
     return fallback;
@@ -543,6 +548,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 }
                 checked={settings.adaptiveDpr}
                 onChange={(v) => onChange({ adaptiveDpr: v })}
+              />
+              <ToggleRow
+                label={
+                  locale === 'fa'
+                    ? 'لود هوشمند فقط محدوده دید (مخفی‌سازی پشت سر)'
+                    : 'Smart view-only loading (hide behind camera)'
+                }
+                checked={settings.viewFrustumCulling}
+                onChange={(v) => onChange({ viewFrustumCulling: v })}
               />
               <ToggleRow
                 label={

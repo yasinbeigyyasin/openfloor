@@ -283,6 +283,7 @@ const DEFAULT_SETTINGS: SpaceSettings = {
   fpsCap: 0,
   indoorLightingMode: 'dim',
   frameGeneration: false,
+  viewFrustumCulling: true,
 };
 
 export const SpaceView: React.FC<SpaceViewProps> = ({
@@ -445,6 +446,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   const localScreenMonitorRef = useRef(false);
   const lastFootPosRef = useRef<{ x: number; y: number }>({ x: Number.NaN, y: Number.NaN });
   const [liveFps, setLiveFps] = useState(0);
+  const [liveCulledPct, setLiveCulledPct] = useState(0);
   const updateSettings = useCallback((patch: Partial<SpaceSettings>) => {
     setSettings((prev) => {
       const next = { ...prev, ...patch };
@@ -467,7 +469,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         patch.adaptiveDpr !== undefined ||
         patch.fpsCap !== undefined ||
         patch.indoorLightingMode !== undefined ||
-        patch.frameGeneration !== undefined
+        patch.frameGeneration !== undefined ||
+        patch.viewFrustumCulling !== undefined
       ) {
         saveGraphicsOptions({
           graphicsQuality: next.graphicsQuality,
@@ -478,6 +481,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           fpsCap: next.fpsCap,
           indoorLightingMode: next.indoorLightingMode,
           frameGeneration: next.frameGeneration,
+          viewFrustumCulling: next.viewFrustumCulling,
         });
       }
       return next;
@@ -4063,6 +4067,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         fpsFrames = 0;
         fpsWindowStart = now;
         setLiveFps((prev) => (prev === measured ? prev : measured));
+        const cullPct = world3dRef.current?.getViewCullingStats().skippedPct ?? 0;
+        setLiveCulledPct((prev) => (prev === cullPct ? prev : cullPct));
       }
       const doAcoustic = now - lastAcousticSync >= 60;
       if (doAcoustic) lastAcousticSync = now;
@@ -5142,6 +5148,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 adaptiveDpr: curSettings.adaptiveDpr,
                 indoorLightingMode: curSettings.indoorLightingMode,
                 frameGeneration: curSettings.frameGeneration,
+                viewFrustumCulling: curSettings.viewFrustumCulling,
               });
               world3dRef.current.resize(vw, vh);
               world3dRef.current.render({
@@ -10366,6 +10373,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           }`}
         >
           {liveFps} FPS
+          {settings.viewFrustumCulling && liveCulledPct > 0 ? ` · ${liveCulledPct}% culled` : ''}
         </div>
       )}
 
@@ -10389,8 +10397,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             fpsCap: settings.fpsCap,
             indoorLightingMode: settings.indoorLightingMode,
             frameGeneration: settings.frameGeneration,
+            viewFrustumCulling: settings.viewFrustumCulling,
           }}
           fps={liveFps}
+          culledPct={liveCulledPct}
           thirdPerson={cameraMode === 'orbit'}
           sfxEnabled={(settings.sfxVolume ?? 0.48) > 0.01}
           onToggleThirdPerson={toggleCameraMode}
