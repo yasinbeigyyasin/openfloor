@@ -298,7 +298,8 @@ export function buildIndoorLightingIndex(
     const isCovered = upperFloorRects.some(
       (uf) => uf.level > r.level && pointInRect((r.x1 + r.x2) * 0.5, (r.y1 + r.y2) * 0.5, uf),
     );
-    const slabThick = isCovered || roofLocalH < defaultRoofY - 0.05 ? 0.06 : 0.18;
+    const slabThick =
+      isCovered || (r.level !== 2 && roofLocalH < defaultRoofY - 0.05) ? 0.06 : 0.18;
     const ceilYM = baseY + roofLocalH - slabThick - 0.015;
 
     const isHall =

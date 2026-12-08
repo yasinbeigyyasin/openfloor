@@ -10272,7 +10272,9 @@ export class World3DEngine {
           item.heightM >= 1.5 &&
           item.heightM <= 6.5;
         const roofY = hasCustomCeilingH ? item.heightM! : defaultRoofY;
-        const isInteriorCeiling = coveredByUpperFloor || (hasCustomCeilingH && roofY < defaultRoofY - 0.05);
+        const isInteriorCeiling =
+          coveredByUpperFloor ||
+          (item.level !== 2 && hasCustomCeilingH && roofY < defaultRoofY - 0.05);
         const slabMat = new THREE.MeshStandardMaterial({
           color: item.color ?? '#E7E2D8',
           roughness: 0.84,

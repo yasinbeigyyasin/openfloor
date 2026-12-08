@@ -6147,4 +6147,196 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(mapMsg?.customMap?.furniture?.find((f) => f.id === 'table_spoof')?.imageUrl).toBeUndefined();
     expect(mapMsg?.customMap?.furniture?.find((f) => f.id === 'pf_xss')?.imageUrl).toBeUndefined();
   });
+
+  it('#68 rooftop school map (school-rooftop-2026-12-08): aligned stories, continuous F1->F2->Rooftop stair walk, brick penthouse & door, culling & lighting', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const { applyCustomMapPatch, parseMapFile } = await import('../../maps');
+    const {
+      elevationToStoryLevel,
+      getFloorElevation,
+      getStoryBaseY,
+      getWallEffectiveHeightM,
+      getWallWorldBaseY,
+      resolveCollisions,
+    } = await import('../geometry');
+    const { detectEnclosedRooms } = await import('../roomCulling');
+    const { buildIndoorLightingIndex, sampleIndoorLighting } = await import('../indoorLighting');
+    const { RoomManager } = await import('../../../server/rooms');
+
+    const rawText = fs.readFileSync(
+      path.resolve(process.cwd(), 'public/school-rooftop-2026-12-08.openfloor.json'),
+      'utf8',
+    );
+    const parsed = parseMapFile(rawText);
+    expect(parsed).toBeTruthy();
+    const map = applyCustomMapPatch(parsed!.patch);
+
+    // Preserves all 8 custom photo_frames and 141 seats
+    const frames = map.furniture.filter((f) => f.kind === 'photo_frame');
+    expect(frames.length).toBe(8);
+    for (const pf of frames) {
+      expect(pf.imageUrl?.startsWith('data:image/webp;base64,')).toBe(true);
+    }
+    expect(map.seats.length).toBe(141);
+
+    // Story elevations: F1=0, F2=4.05m (walkable 4.45m), Roof=8.05m (walkable 8.45m)
+    expect(getStoryBaseY(map, 0)).toBe(0);
+    expect(getStoryBaseY(map, 1)).toBeCloseTo(4.05, 2);
+    expect(getStoryBaseY(map, 2)).toBeCloseTo(8.05, 2);
+
+    // Bug fix check: fl_west_wing aligns strictly with 7744..9856 building footprint
+    const westFl = map.floors.find((f) => f.id === 'fl_west_wing');
+    expect(westFl).toMatchObject({ x: 7584, y: 7744, w: 416, h: 2112, elevM: 0.45 });
+
+    // Every L1 building wall tops flush at 8.05m (including north wall & stairwell window!)
+    for (const w of map.walls) {
+      if (w.level !== 1) continue;
+      if (w.x1 < 7580 || w.x2 < 7580) continue; // skip outer double-height yard fence
+      const topY = getWallWorldBaseY(map, w) + getWallEffectiveHeightM(w);
+      expect(topY, `L1 wall ${w.id} topY`).toBeCloseTo(8.05, 2);
+    }
+
+    // Every L2 parapet tops at 9.40m (8.45 + 0.95) and every penthouse wall tops at 11.15m (8.45 + 2.70)
+    for (const w of map.walls) {
+      if (w.level !== 2) continue;
+      const topY = getWallWorldBaseY(map, w) + getWallEffectiveHeightM(w);
+      if (w.id.startsWith('wall_roof_parapet_')) {
+        expect(topY, `parapet ${w.id}`).toBeCloseTo(9.4, 2);
+      } else if (w.id.startsWith('wall_roof_pent_') || w.id === 'win_u_roof_pent_n') {
+        expect(topY, `penthouse ${w.id}`).toBeCloseTo(11.15, 2);
+      }
+    }
+
+    // Second-floor stairs sit directly stacked over first-floor stairs
+    const f1Stair1 = map.furniture.find((f) => f.id === 'item_mxd593do_dws8')!;
+    const f2Stair1 = map.furniture.find((f) => f.id === 'stair_roof_1')!;
+    expect(f2Stair1.x).toBe(f1Stair1.x);
+    expect(f2Stair1.y).toBe(f1Stair1.y);
+    expect(f2Stair1.level).toBe(1);
+
+    // Step-by-step continuous player walk simulation: F1 -> F2 -> F2 stairs -> Penthouse -> Roof -> Back down!
+    const walkSegment = (
+      state: { x: number; y: number; elev: number },
+      tx: number,
+      ty: number,
+      steps = 24,
+    ) => {
+      const stepX = (tx - state.x) / steps;
+      const stepY = (ty - state.y) / steps;
+      for (let i = 1; i <= steps; i++) {
+        const nx = state.x + stepX;
+        const ny = state.y + stepY;
+        const lvl = elevationToStoryLevel(state.elev, map);
+        const res = resolveCollisions(map, nx, ny, 14, lvl);
+        const nextElev = getFloorElevation(map, res.x, res.y, state.elev);
+        expect(
+          Math.abs(nextElev - state.elev),
+          `smooth step near (${res.x.toFixed(0)},${res.y.toFixed(0)}) from ${state.elev.toFixed(2)} to ${nextElev.toFixed(2)}`,
+        ).toBeLessThanOrEqual(0.35);
+        state.x = res.x;
+        state.y = res.y;
+        state.elev = nextElev;
+      }
+    };
+
+    const player = { x: 8256, y: 8130, elev: 0.45 };
+    expect(getFloorElevation(map, player.x, player.y, 0.45)).toBeCloseTo(0.45, 2);
+
+    // Climb F1 -> F2
+    walkSegment(player, 8256, 7840, 40);
+    expect(player.elev).toBeCloseTo(3.45, 2);
+    walkSegment(player, 8144, 7840, 20);
+    expect(player.elev).toBeCloseTo(3.45, 2);
+    walkSegment(player, 8144, 8040, 30);
+    expect(player.elev).toBeCloseTo(4.45, 2);
+
+    // Move across F2 hall to the base of the rooftop stairs
+    walkSegment(player, 8144, 8120, 16);
+    walkSegment(player, 8256, 8120, 20);
+    expect(player.elev).toBeCloseTo(4.45, 2);
+
+    // Climb F2 -> Rooftop inside brick penthouse
+    walkSegment(player, 8256, 7840, 48);
+    expect(player.elev).toBeCloseTo(7.45, 2);
+    walkSegment(player, 8144, 7840, 20);
+    expect(player.elev).toBeCloseTo(7.45, 2);
+    walkSegment(player, 8144, 8040, 32);
+    expect(player.elev).toBeCloseTo(8.45, 2);
+    expect(elevationToStoryLevel(player.elev, map)).toBe(2);
+
+    // Closed penthouse door blocks exiting onto open roof
+    const pentDoor = map.furniture.find((f) => f.id === 'door_roof_penthouse')!;
+    expect(pentDoor.doorOpen).toBe(false);
+    const blocked = { ...player };
+    walkSegment(blocked, 8144, 8240, 25);
+    expect(blocked.y).toBeLessThan(8152);
+
+    // Safety guard wall inside penthouse blocks stepping sideways into the stairwell drop
+    const guardTry = { ...player };
+    walkSegment(guardTry, 8260, 8040, 20);
+    expect(guardTry.x).toBeLessThan(8196);
+
+    // Open penthouse door -> walk straight out onto open rooftop deck (all wings at 8.45m!)
+    pentDoor.doorOpen = true;
+    walkSegment(player, 8144, 8260, 28);
+    expect(player.y).toBeGreaterThan(8240);
+    expect(player.elev).toBeCloseTo(8.45, 2);
+
+    walkSegment(player, 7800, 8600, 30);
+    expect(player.elev).toBeCloseTo(8.45, 2);
+    walkSegment(player, 8520, 8600, 40);
+    expect(player.elev).toBeCloseTo(8.45, 2);
+    walkSegment(player, 8144, 9600, 40);
+    expect(player.elev).toBeCloseTo(8.45, 2);
+
+    // Parapet keeps player safely inside rooftop bounds
+    const edgeTry = { ...player };
+    walkSegment(edgeTry, 8144, 9960, 24);
+    expect(edgeTry.y).toBeLessThan(9850);
+
+    // Walk back down Rooftop -> Penthouse -> F2
+    walkSegment(player, 8144, 8220, 40);
+    walkSegment(player, 8144, 8040, 24);
+    walkSegment(player, 8144, 7840, 32);
+    expect(player.elev).toBeCloseTo(7.45, 2);
+    walkSegment(player, 8256, 7840, 20);
+    walkSegment(player, 8256, 8120, 48);
+    expect(player.elev).toBeCloseTo(4.45, 2);
+    expect(elevationToStoryLevel(player.elev, map)).toBe(1);
+
+    // Re-close door for culling/lighting checks
+    pentDoor.doorOpen = false;
+    const rIdx = detectEnclosedRooms(map);
+    expect(rIdx.rooms.length).toBeGreaterThanOrEqual(16);
+    const lIdx = buildIndoorLightingIndex(map, rIdx);
+    // F2 classroom (west wing #2) is now properly covered by the new F2 ceiling + rooftop
+    const f2Sample = sampleIndoorLighting(lIdx, 7800, 8550, 1, () => false);
+    expect(f2Sample.isCovered).toBe(true);
+    // Open rooftop deck is outdoors (uncovered)
+    const roofOpenSample = sampleIndoorLighting(lIdx, 7800, 8600, 2, () => false);
+    expect(roofOpenSample.isCovered).toBe(false);
+    // Inside brick penthouse IS covered by roof_penthouse
+    const pentSample = sampleIndoorLighting(lIdx, 8144, 8040, 2, () => false);
+    expect(pentSample.isCovered).toBe(true);
+
+    // Fits comfortably inside online multiplayer update_map broadcast
+    const rm = new RoomManager();
+    const sent: Array<Record<string, unknown>> = [];
+    const s1 = { readyState: 1, send: () => {} } as unknown as import('ws').WebSocket;
+    const s2 = {
+      readyState: 1,
+      send: (s: string) => sent.push(JSON.parse(s) as Record<string, unknown>),
+    } as unknown as import('ws').WebSocket;
+    rm.handleMessage(s1, JSON.stringify({ type: 'join', roomId: 'r_roof', name: 'A', mapId: 'blank' }));
+    rm.handleMessage(s2, JSON.stringify({ type: 'join', roomId: 'r_roof', name: 'B', mapId: 'blank' }));
+    rm.handleMessage(s1, JSON.stringify({ type: 'update_map', customMap: parsed!.patch }));
+    const synced = sent.find((m) => m.type === 'map_updated') as
+      | { customMap?: { furniture?: Array<{ kind: string; imageUrl?: string }> } }
+      | undefined;
+    expect(
+      synced?.customMap?.furniture?.filter((f) => f.kind === 'photo_frame' && Boolean(f.imageUrl))
+        .length,
+    ).toBe(8);
+  });
 });
