@@ -7171,4 +7171,57 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     }
     expect(hiddenRooms).toBeGreaterThan(Math.floor(rIdx.rooms.length * 0.5));
   });
+
+  it('74. Responsive adaptive pixel-ratio controller ignores single hitches, scales fast under 12-48 FPS & respects 30 FPS cap', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const { createAdaptiveDprState, stepAdaptiveDpr } = await import('../indoorLighting');
+
+    // 1. Single GC/shader hitch must NOT drop resolution
+    const hitchState = createAdaptiveDprState(1.5);
+    hitchState.cooldownSec = 0;
+    expect(stepAdaptiveDpr(hitchState, 0.14, 1.5, 0.52, true, 60)).toBeNull();
+    expect(hitchState.currentDpr).toBe(1.5);
+
+    // 2. Potato-laptop fill-rate simulation: starts at 1.5x (~21 FPS, equivalent to 12 FPS at 2x)
+    //    Within ~4.5s simulated time, adaptive DPR drops down to rescue framerate without resizing every frame
+    const potato = createAdaptiveDprState(1.5);
+    let simSec = 0;
+    let resizeCount = 0;
+    while (simSec < 4.5) {
+      // Frame time scales ~proportionally to pixel count (dpr^2): 12 FPS at dpr=2 => baseDt = (1/12)*(dpr/2)^2
+      const fillDt = Math.max(1 / 60, (1 / 12) * Math.pow(potato.currentDpr / 2, 2));
+      const changed = stepAdaptiveDpr(potato, fillDt, 1.5, 0.52, true, 60);
+      if (changed !== null) resizeCount++;
+      simSec += fillDt;
+    }
+    expect(potato.currentDpr).toBeLessThan(1.0);
+    expect(potato.currentDpr).toBeGreaterThanOrEqual(0.52);
+    // Quantized stepping: only a handful of canvas resizes (NOT every single frame!)
+    expect(resizeCount).toBeGreaterThanOrEqual(3);
+    expect(resizeCount).toBeLessThan(14);
+
+    // 3. Respects 30 FPS cap: running steady at 30 FPS must NOT needlessly downscale resolution
+    const capped = createAdaptiveDprState(1.25);
+    capped.emaFps = 30;
+    capped.cooldownSec = 0;
+    for (let i = 0; i < 180; i++) {
+      expect(stepAdaptiveDpr(capped, 1 / 30, 1.25, 0.52, true, 30)).toBeNull();
+    }
+    expect(capped.currentDpr).toBe(1.25);
+
+    // 4. Gentle recovery when sustained 60 FPS headroom returns
+    const recovery = createAdaptiveDprState(0.68);
+    recovery.cooldownSec = 0;
+    for (let i = 0; i < 240; i++) {
+      stepAdaptiveDpr(recovery, 1 / 60, 1.25, 0.52, true, 60);
+    }
+    expect(recovery.currentDpr).toBeGreaterThan(0.68);
+    expect(recovery.currentDpr).toBeLessThanOrEqual(1.25);
+
+    // 5. Regression guard: World3DEngine.resize() must preserve adaptiveDprState.currentDpr (never overwrite back to baseDpr!)
+    const w3dSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/engine/world3d.ts'), 'utf8');
+    const resizeMatch = w3dSrc.match(/public resize\(width: number, height: number\)[\s\S]{0,600}/);
+    expect(resizeMatch?.[0]).toContain('this.adaptiveDprState.currentDpr');
+  });
 });

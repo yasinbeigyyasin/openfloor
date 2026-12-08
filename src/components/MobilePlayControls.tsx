@@ -201,6 +201,8 @@ interface MinimalPlayHudProps {
   fps: number;
   /** Percentage (0..100) of world chunks/cars/rooms/photos/peers skipped outside camera view. */
   culledPct?: number;
+  /** Current live WebGL pixel ratio (reflects real-time adaptive DPR scaling). */
+  effectiveDpr?: number;
   thirdPerson: boolean;
   sfxEnabled: boolean;
   onToggleThirdPerson: () => void;
@@ -566,6 +568,7 @@ export const MinimalPlayHud: React.FC<MinimalPlayHudProps> = ({
   graphics,
   fps,
   culledPct = 0,
+  effectiveDpr = 0,
   thirdPerson,
   sfxEnabled,
   onToggleThirdPerson,
@@ -739,6 +742,7 @@ export const MinimalPlayHud: React.FC<MinimalPlayHudProps> = ({
             className={`pointer-events-none rounded-full border border-white/14 bg-[#181512]/68 px-3 py-1.5 font-mono text-[11px] font-bold shadow-lg backdrop-blur-md ${fpsTone}`}
           >
             {fps} FPS
+            {effectiveDpr > 0 ? ` · ${effectiveDpr.toFixed(2)}x` : ''}
             {graphics.viewFrustumCulling && culledPct > 0 ? ` · ${culledPct}% culled` : ''}
           </span>
         )}

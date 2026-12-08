@@ -447,6 +447,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   const lastFootPosRef = useRef<{ x: number; y: number }>({ x: Number.NaN, y: Number.NaN });
   const [liveFps, setLiveFps] = useState(0);
   const [liveCulledPct, setLiveCulledPct] = useState(0);
+  const [liveDpr, setLiveDpr] = useState(0);
   const updateSettings = useCallback((patch: Partial<SpaceSettings>) => {
     setSettings((prev) => {
       const next = { ...prev, ...patch };
@@ -4069,6 +4070,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         setLiveFps((prev) => (prev === measured ? prev : measured));
         const cullPct = world3dRef.current?.getViewCullingStats().skippedPct ?? 0;
         setLiveCulledPct((prev) => (prev === cullPct ? prev : cullPct));
+        const curDpr = Number((world3dRef.current?.getEffectiveDpr() ?? 0).toFixed(2));
+        setLiveDpr((prev) => (prev === curDpr ? prev : curDpr));
       }
       const doAcoustic = now - lastAcousticSync >= 60;
       if (doAcoustic) lastAcousticSync = now;
@@ -5149,6 +5152,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 indoorLightingMode: curSettings.indoorLightingMode,
                 frameGeneration: curSettings.frameGeneration,
                 viewFrustumCulling: curSettings.viewFrustumCulling,
+                fpsCap: curSettings.fpsCap,
               });
               world3dRef.current.resize(vw, vh);
               world3dRef.current.render({
@@ -10373,6 +10377,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           }`}
         >
           {liveFps} FPS
+          {liveDpr > 0 ? ` · ${liveDpr.toFixed(2)}x` : ''}
           {settings.viewFrustumCulling && liveCulledPct > 0 ? ` · ${liveCulledPct}% culled` : ''}
         </div>
       )}
@@ -10401,6 +10406,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           }}
           fps={liveFps}
           culledPct={liveCulledPct}
+          effectiveDpr={liveDpr}
           thirdPerson={cameraMode === 'orbit'}
           sfxEnabled={(settings.sfxVolume ?? 0.48) > 0.01}
           onToggleThirdPerson={toggleCameraMode}

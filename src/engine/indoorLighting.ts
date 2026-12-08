@@ -683,25 +683,30 @@ export function detectRecommendedDeviceQuality(probe?: DeviceCapabilityProbe): {
 
 export function createAdaptiveDprState(initialDpr: number): AdaptiveDprState {
   return {
-    currentDpr: Math.max(0.6, initialDpr),
+    currentDpr: Math.max(0.5, initialDpr),
     emaFps: 60,
     lowFpsSec: 0,
     highFpsSec: 0,
-    cooldownSec: 1.5,
+    cooldownSec: 0.6,
   };
 }
 
 /**
- * Smooth hysteresis-based dynamic resolution controller.
- * Drops DPR in discrete steps when sustained FPS < 42, and gently recovers toward `baseDpr` when FPS >= 56.
- * Returns the new DPR when a resize is warranted, or `null` when unchanged.
+ * Fast, smooth hysteresis-based dynamic pixel-ratio controller (inspired by adaptive dt scaling).
+ * - Smooths real (unclamped) frame time via EMA so a single GC/compile hitch never drops resolution.
+ * - Drops pixelRatio promptly in quantized steps when sustained FPS dips below ~88% of `targetFps`
+ *   (e.g. < 52.8 FPS at 60Hz, or < 26.4 FPS when capped at 30 FPS) to stay silky-smooth on weak GPUs.
+ * - Gently recovers toward `baseDpr` once FPS holds comfortably above ~96% of `targetFps`.
+ * - Returns the new DPR ONLY when a meaningful change (>= 0.04) is warranted, avoiding per-frame
+ *   canvas reallocations.
  */
 export function stepAdaptiveDpr(
   state: AdaptiveDprState,
   dtSec: number,
   baseDpr: number,
-  minDpr = 0.62,
+  minDpr = 0.52,
   enabled = true,
+  targetFps = 60,
 ): number | null {
   const safeBase = Math.max(minDpr, Math.min(2, Number.isFinite(baseDpr) ? baseDpr : 1));
   if (!enabled) {
@@ -713,10 +718,21 @@ export function stepAdaptiveDpr(
     }
     return null;
   }
-  if (!Number.isFinite(dtSec) || dtSec <= 0.001 || dtSec > 0.25) return null;
+  if (!Number.isFinite(dtSec) || dtSec <= 0.001 || dtSec > 0.4) return null;
+
+  // Keep currentDpr clamped if baseDpr was reduced manually
+  if (state.currentDpr > safeBase + 0.01) {
+    state.currentDpr = Number(safeBase.toFixed(2));
+    return state.currentDpr;
+  }
+
+  const safeTarget = targetFps === 30 ? 30 : 60;
+  const lowFpsGate = safeTarget * 0.88;   // 52.8 FPS @ 60Hz, 26.4 FPS @ 30Hz
+  const highFpsGate = safeTarget * 0.96;  // 57.6 FPS @ 60Hz, 28.8 FPS @ 30Hz
 
   const instFps = Math.min(120, 1 / dtSec);
-  const alpha = 1 - Math.exp(-dtSec * 2.2);
+  // Responsive ~220ms time-constant EMA ignores single-frame hitches while reacting quickly to real slowdowns
+  const alpha = 1 - Math.exp(-dtSec * 4.5);
   state.emaFps += (instFps - state.emaFps) * alpha;
 
   if (state.cooldownSec > 0) {
@@ -724,34 +740,36 @@ export function stepAdaptiveDpr(
     return null;
   }
 
-  if (state.emaFps < 42 && state.currentDpr > minDpr + 0.02) {
+  if (state.emaFps < lowFpsGate && state.currentDpr > minDpr + 0.015) {
     state.lowFpsSec += dtSec;
     state.highFpsSec = 0;
-    if (state.lowFpsSec >= 2.2) {
-      const step = state.emaFps < 28 ? 0.18 : 0.1;
+    const ratio = state.emaFps / safeTarget;
+    const holdNeeded = ratio < 0.55 ? 0.24 : 0.42;
+    if (state.lowFpsSec >= holdNeeded) {
+      const step = ratio < 0.48 ? 0.14 : ratio < 0.72 ? 0.09 : 0.06;
       const next = Number(Math.max(minDpr, state.currentDpr - step).toFixed(2));
       state.lowFpsSec = 0;
-      state.cooldownSec = 2.0;
-      if (Math.abs(next - state.currentDpr) >= 0.04) {
+      state.cooldownSec = ratio < 0.55 ? 0.36 : 0.48;
+      if (Math.abs(next - state.currentDpr) >= 0.04 || (next === minDpr && state.currentDpr > minDpr + 0.015)) {
         state.currentDpr = next;
         return next;
       }
     }
-  } else if (state.emaFps >= 55 && state.currentDpr < safeBase - 0.02) {
+  } else if (state.emaFps >= highFpsGate && state.currentDpr < safeBase - 0.015) {
     state.highFpsSec += dtSec;
     state.lowFpsSec = 0;
-    if (state.highFpsSec >= 4.0) {
-      const next = Number(Math.min(safeBase, state.currentDpr + 0.08).toFixed(2));
+    if (state.highFpsSec >= 2.2) {
+      const next = Number(Math.min(safeBase, state.currentDpr + 0.05).toFixed(2));
       state.highFpsSec = 0;
-      state.cooldownSec = 2.8;
-      if (Math.abs(next - state.currentDpr) >= 0.04) {
+      state.cooldownSec = 1.8;
+      if (Math.abs(next - state.currentDpr) >= 0.04 || (next === safeBase && state.currentDpr < safeBase - 0.015)) {
         state.currentDpr = next;
         return next;
       }
     }
   } else {
-    state.lowFpsSec = Math.max(0, state.lowFpsSec - dtSec * 0.5);
-    state.highFpsSec = Math.max(0, state.highFpsSec - dtSec * 0.5);
+    state.lowFpsSec = Math.max(0, state.lowFpsSec - dtSec * 0.6);
+    state.highFpsSec = Math.max(0, state.highFpsSec - dtSec * 0.6);
   }
   return null;
 }

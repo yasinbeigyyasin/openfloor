@@ -491,6 +491,11 @@ export class World3DEngine {
     boxAspect: number;
     loaded: boolean;
   }> = [];
+  private readonly minAdaptiveDpr = 0.52;
+  private targetFpsCap: 0 | 30 | 60 = 0;
+  private autoLowShaderActive = false;
+  private autoShadowDownscaled = false;
+  private readonly doorOpenFallbackMap = new Map<string, boolean>();
   private lastSkyUpdateSec = -10;
   private lastLightCullSec = -10;
   private shadersCompiledOnce = false;
@@ -760,7 +765,29 @@ export class World3DEngine {
       preserveDrawingBuffer: false,
     });
     this.timewarpFg = new CameraTimewarpFG(this.renderer);
-    const initialDpr = Math.min(window.devicePixelRatio || 1, devCap.quality === 'eco' ? 1 : 1.5);
+    // Probe real GPU renderer string when available so software / integrated GPUs start crisp & smooth immediately
+    let weakIntegratedGpu = false;
+    try {
+      const gl = this.renderer.getContext();
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      const rName = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
+      if (
+        /SwiftShader|llvmpipe|Software|Microsoft Basic Render|Intel\(R\) (HD|UHD) Graphics|Mali-4|Mali-T|Adreno \(TM\) [3456]/i.test(
+          rName,
+        )
+      ) {
+        weakIntegratedGpu = true;
+      }
+    } catch {
+      // Ignore restricted privacy contexts
+    }
+    // Cap pixel ratio at 1.5 max (saves 44% pixels on 2x Retina & 75% on 3x phones!)
+    const cappedRawDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const initialDpr = weakIntegratedGpu
+      ? Math.min(cappedRawDpr, 0.85)
+      : devCap.quality === 'eco'
+        ? Math.min(cappedRawDpr, 1)
+        : cappedRawDpr;
     this.renderer.setPixelRatio(initialDpr);
     this.lastDpr = initialDpr;
     this.adaptiveDprState = createAdaptiveDprState(initialDpr);
@@ -801,7 +828,7 @@ export class World3DEngine {
     this.scene.add(this.skyDomeMesh);
     // Amortized Sky CubeMap Baker: replaces per-pixel 3×FBM (12×noise2) sky shader with 1 hardware cubemap lookup!
     try {
-      this.skyBaker = new SkyCubeBaker(this.skyShaderMat, devCap.quality === 'eco' ? 256 : 512);
+      this.skyBaker = new SkyCubeBaker(this.skyShaderMat, devCap.quality === 'high' ? 512 : 256);
     } catch {
       this.skyBaker = null;
     }
@@ -1481,6 +1508,7 @@ export class World3DEngine {
       indoorLightingMode?: IndoorLightingMode;
       frameGeneration?: boolean;
       viewFrustumCulling?: boolean;
+      fpsCap?: 0 | 30 | 60;
     },
   ) {
     if (this.disposed) return;
@@ -1493,6 +1521,10 @@ export class World3DEngine {
       opts?.frameGeneration !== undefined ? opts.frameGeneration : this.frameGenEnabled;
     const nextViewCull =
       opts?.viewFrustumCulling !== undefined ? opts.viewFrustumCulling : this.viewFrustumCulling;
+    const nextFpsCap: 0 | 30 | 60 =
+      opts?.fpsCap === 30 || opts?.fpsCap === 60 || opts?.fpsCap === 0
+        ? opts.fpsCap
+        : this.targetFpsCap;
     if (
       this.graphicsQuality === quality &&
       this.shadowsEnabled === wantShadows &&
@@ -1500,10 +1532,17 @@ export class World3DEngine {
       this.adaptiveDprEnabled === nextAdaptive &&
       this.indoorLightingMode === nextIndoorMode &&
       this.frameGenEnabled === nextFrameGen &&
-      this.viewFrustumCulling === nextViewCull
+      this.viewFrustumCulling === nextViewCull &&
+      this.targetFpsCap === nextFpsCap
     ) {
       return;
     }
+    const prevQuality = this.graphicsQuality;
+    const prevRes = this.resolutionScale;
+    const dprAnchorChanged =
+      prevQuality !== quality ||
+      prevRes !== nextRes ||
+      this.adaptiveDprEnabled !== nextAdaptive;
     this.graphicsQuality = quality;
     this.shadowsEnabled = wantShadows;
     this.resolutionScale = nextRes;
@@ -1511,24 +1550,35 @@ export class World3DEngine {
     this.indoorLightingMode = nextIndoorMode;
     this.frameGenEnabled = nextFrameGen;
     this.viewFrustumCulling = nextViewCull;
+    this.targetFpsCap = nextFpsCap;
     this.timewarpFg.setEnabled(nextFrameGen);
-    this.skyBaker?.ensureSize(quality === 'eco' ? 256 : 512);
+    this.skyBaker?.ensureSize(quality === 'high' ? 512 : 256);
 
-    const rawDpr = window.devicePixelRatio || 1;
-    const nextDpr = this.resolveTargetDpr(rawDpr);
-    this.adaptiveDprState.currentDpr = nextDpr;
-    this.adaptiveDprState.lowFpsSec = 0;
-    this.adaptiveDprState.highFpsSec = 0;
-    this.adaptiveDprState.cooldownSec = 1.5;
-    if (Math.abs(nextDpr - this.lastDpr) > 0.005) {
-      this.lastDpr = nextDpr;
-      this.renderer.setPixelRatio(nextDpr);
-      if (this.lastWidth > 0 && this.lastHeight > 0) {
-        this.renderer.setSize(this.lastWidth, this.lastHeight, false);
+    if (dprAnchorChanged) {
+      const rawDpr = window.devicePixelRatio || 1;
+      const baseDpr = this.resolveTargetDpr(rawDpr);
+      // Reset auto-relief flags when user explicitly changes quality/scale
+      this.autoLowShaderActive = false;
+      this.autoShadowDownscaled = false;
+      const isInitialSync = prevRes === undefined && this.lastWidth === 0;
+      const nextDpr =
+        nextAdaptive && isInitialSync
+          ? Number(Math.min(baseDpr, Math.max(this.minAdaptiveDpr, this.lastDpr)).toFixed(2))
+          : baseDpr;
+      this.adaptiveDprState.currentDpr = nextDpr;
+      this.adaptiveDprState.lowFpsSec = 0;
+      this.adaptiveDprState.highFpsSec = 0;
+      this.adaptiveDprState.cooldownSec = 0.6;
+      if (Math.abs(nextDpr - this.lastDpr) > 0.005) {
+        this.lastDpr = nextDpr;
+        this.renderer.setPixelRatio(nextDpr);
+        if (this.lastWidth > 0 && this.lastHeight > 0) {
+          this.renderer.setSize(this.lastWidth, this.lastHeight, false);
+        }
       }
     }
 
-    const isEco = quality === 'eco';
+    const isEco = quality === 'eco' || this.autoLowShaderActive;
     // Toggle PMREM IBL cubemap reflections & secondary fill light (huge GPU win on mobile/integrated GPUs!)
     this.scene.environment = isEco ? null : (this.envRT?.texture ?? null);
     this.fillLight.visible = !isEco;
@@ -1572,16 +1622,13 @@ export class World3DEngine {
 
   private resolveTargetDpr(rawDpr: number): number {
     const safeRaw = Number.isFinite(rawDpr) && rawDpr > 0 ? rawDpr : 1;
+    // Cap pixel ratio at 1.5 max on Retina / 3x mobile displays (44–75% fewer fragment pixels shaded!)
+    const maxCap = Math.min(safeRaw, 1.5);
     if (typeof this.resolutionScale === 'number' && Number.isFinite(this.resolutionScale)) {
-      const s = Math.max(0.55, Math.min(2, this.resolutionScale));
-      const cap = this.graphicsQuality === 'high' ? Math.min(safeRaw, 2) : Math.min(safeRaw, 1.5);
-      return Number(Math.max(0.6, s <= 1 ? s : Math.min(cap, s)).toFixed(2));
+      const s = Math.max(this.minAdaptiveDpr, Math.min(1.5, this.resolutionScale));
+      return Number(Math.max(this.minAdaptiveDpr, s <= 1 ? s : Math.min(maxCap, s)).toFixed(2));
     }
-    return this.graphicsQuality === 'eco'
-      ? 1
-      : this.graphicsQuality === 'high'
-        ? Math.min(safeRaw, 2)
-        : Math.min(safeRaw, 1.5);
+    return this.graphicsQuality === 'eco' ? Math.min(safeRaw, 1) : maxCap;
   }
 
   /**
@@ -1590,6 +1637,7 @@ export class World3DEngine {
    */
   public setDoorOpen(doorId: string, isOpen: boolean) {
     if (this.disposed) return;
+    this.doorOpenFallbackMap.set(doorId, isOpen);
     const entry = this.doorAnimById.get(doorId);
     if (!entry) return;
     if (entry.targetOpen === isOpen) return;
@@ -1605,9 +1653,10 @@ export class World3DEngine {
     for (let i = 0; i < map.furniture.length; i++) {
       const f = map.furniture[i];
       if (!isDoorKind(f.kind)) continue;
+      const nextOpen = f.doorOpen !== false;
+      this.doorOpenFallbackMap.set(f.id, nextOpen);
       const entry = this.doorAnimById.get(f.id);
       if (!entry) continue;
-      const nextOpen = f.doorOpen !== false;
       if (entry.targetOpen !== nextOpen) {
         entry.targetOpen = nextOpen;
         changed = true;
@@ -1885,6 +1934,13 @@ export class World3DEngine {
     }
 
     // 3. Eager 16m×16m static furniture chunks (`staticChunks`)
+    const nearShadowBox = (minX: number, minZ: number, maxX: number, maxZ: number): boolean => {
+      const qx = Math.max(minX, Math.min(pxM, maxX));
+      const qz = Math.max(minZ, Math.min(pzM, maxZ));
+      const dx = qx - pxM;
+      const dz = qz - pzM;
+      return dx * dx + dz * dz <= 54 * 54;
+    };
     const maxChunkDistSq = maxChunkDist * maxChunkDist;
     for (let i = 0; i < this.staticChunks.length; i++) {
       const ch = this.staticChunks[i];
@@ -1908,7 +1964,9 @@ export class World3DEngine {
           show = dx * dx + dz * dz <= maxChunkDistSq;
         }
       }
-      if (show && !ch.group.visible) visibilityChanged = true;
+      if (show && !ch.group.visible && nearShadowBox(ch.minX, ch.minZ, ch.maxX, ch.maxZ)) {
+        visibilityChanged = true;
+      }
       ch.group.visible = show;
       if (show) visible++;
       else hidden++;
@@ -1930,7 +1988,9 @@ export class World3DEngine {
           { padM: 5.5, nearKeepM: 12.0 },
         );
       }
-      if (show && !ac.group.visible) visibilityChanged = true;
+      if (show && !ac.group.visible && nearShadowBox(ac.minX, ac.minZ, ac.maxX, ac.maxZ)) {
+        visibilityChanged = true;
+      }
       ac.group.visible = show;
       if (show) visible++;
       else hidden++;
@@ -2069,12 +2129,13 @@ export class World3DEngine {
       deferred++;
     }
 
-    // Materialize a bounded batch per frame so spinning the camera stays silky-smooth!
+    // Materialize a bounded batch per frame so spinning the camera stays silky-smooth
+    // (budget = 2 => at most ONE heavy 3D car/track OR two light chunks/photos per frame)!
     if (streamCandidates.length > 0) {
-      let budget = ctx.buildMode || !frustumOn ? 16 : 3;
+      let budget = ctx.buildMode || !frustumOn ? 16 : 2;
       if (this.streamWarmupFrames > 0) {
         this.streamWarmupFrames--;
-        budget = Math.max(budget, 12);
+        budget = Math.max(budget, 8);
       }
       const batch = selectLazyStreamBatch(streamCandidates, budget);
       for (let i = 0; i < batch.length; i++) {
@@ -2087,6 +2148,10 @@ export class World3DEngine {
       this.streamWarmupFrames--;
     }
 
+    // Also throttle far drift-track & car shadow invalidation to only objects inside shadow frustum
+    if (visibilityChanged && !this.shadowsEnabled) {
+      visibilityChanged = false;
+    }
     if (visibilityChanged) {
       this.shadowDirty = true;
     }
@@ -2281,13 +2346,17 @@ export class World3DEngine {
   public resize(width: number, height: number) {
     if (this.disposed || width <= 0 || height <= 0) return;
     const rawDpr = window.devicePixelRatio || 1;
-    const targetDpr = this.resolveTargetDpr(rawDpr);
+    const baseDpr = this.resolveTargetDpr(rawDpr);
+    // CRITICAL: respect the live adaptive DPR instead of overwriting it back to baseDpr every frame!
+    const targetDpr = this.adaptiveDprEnabled
+      ? Number(Math.min(baseDpr, Math.max(this.minAdaptiveDpr, this.adaptiveDprState.currentDpr)).toFixed(2))
+      : baseDpr;
     if (width === this.lastWidth && height === this.lastHeight && Math.abs(targetDpr - this.lastDpr) <= 0.005) {
       return;
     }
     this.lastWidth = width;
     this.lastHeight = height;
-    if (targetDpr !== this.lastDpr) {
+    if (Math.abs(targetDpr - this.lastDpr) > 0.005) {
       this.lastDpr = targetDpr;
       this.renderer.setPixelRatio(targetDpr);
     }
@@ -2373,8 +2442,7 @@ export class World3DEngine {
     const isDoorOpenFast = (did: string): boolean => {
       const anim = this.doorAnimById.get(did);
       if (anim) return anim.targetOpen;
-      const df = map.furniture.find((f) => f.id === did);
-      return Boolean(df && df.doorOpen !== false);
+      return this.doorOpenFallbackMap.get(did) ?? false;
     };
     const indoorSample = this.indoorIndex
       ? sampleIndoorLighting(this.indoorIndex, self.renderX, self.renderY, selfLvlNow, isDoorOpenFast)
@@ -2394,7 +2462,8 @@ export class World3DEngine {
         this.scene.background = this.indoorBgColor;
       }
     } else {
-      const cubeInterval = this.graphicsQuality === 'eco' ? 0.72 : 0.42;
+      const cubeInterval =
+        this.graphicsQuality === 'eco' ? 2.4 : this.graphicsQuality === 'high' ? 0.75 : 1.25;
       if (this.skyBaker?.isSupported()) {
         this.skyBaker.update(this.renderer, timeSec, cubeInterval);
       }
@@ -2435,25 +2504,69 @@ export class World3DEngine {
     // camera positioning (step 3d below) so every visibility check uses this exact frame's frustum!
 
     // 3. Position 3D camera smoothly with frame-rate-independent exponential damping
-    const rDt = Number.isFinite(this.lastRenderSec)
-      ? Math.min(0.05, Math.max(0.001, timeSec - this.lastRenderSec))
+    const rawDt = Number.isFinite(this.lastRenderSec)
+      ? Math.max(0.001, timeSec - this.lastRenderSec)
       : 1 / 60;
+    const rDt = Math.min(0.05, rawDt);
     this.lastRenderSec = timeSec;
 
-    // 3a. Dynamic adaptive DPR (silently steps pixelRatio down under 42 FPS and restores above 55 FPS)
+    // 3a. Dynamic adaptive pixel ratio (uses real unclamped frame time so 10–30 FPS drops react fast!)
     if (this.lastWidth > 0 && this.lastHeight > 0) {
       const baseDpr = this.resolveTargetDpr(window.devicePixelRatio || 1);
+      const effectiveTargetFps = this.targetFpsCap === 30 ? 30 : 60;
       const nextAdaptiveDpr = stepAdaptiveDpr(
         this.adaptiveDprState,
-        rDt,
+        rawDt,
         baseDpr,
-        0.62,
+        this.minAdaptiveDpr,
         this.adaptiveDprEnabled,
+        effectiveTargetFps,
       );
       if (nextAdaptiveDpr !== null && Math.abs(nextAdaptiveDpr - this.lastDpr) >= 0.03) {
         this.lastDpr = nextAdaptiveDpr;
         this.renderer.setPixelRatio(nextAdaptiveDpr);
         this.renderer.setSize(this.lastWidth, this.lastHeight, false);
+      }
+      // Automatic GPU pressure relief when adaptive DPR is active:
+      // 1) Step 2048px High shadow map down to 1024px (4x fewer shadow pixels) once DPR dips below 0.78
+      if (this.adaptiveDprEnabled && this.shadowsEnabled && this.graphicsQuality === 'high') {
+        const curDpr = this.adaptiveDprState.currentDpr;
+        if (!this.autoShadowDownscaled && curDpr <= 0.78) {
+          this.autoShadowDownscaled = true;
+          this.sunLight.shadow.mapSize.set(1024, 1024);
+          this.sunLight.shadow.radius = 1.5;
+          if (this.sunLight.shadow.map) {
+            this.sunLight.shadow.map.dispose();
+            this.sunLight.shadow.map = null;
+          }
+          this.forceShadowNow = true;
+        } else if (this.autoShadowDownscaled && curDpr >= 1.12 && this.adaptiveDprState.emaFps >= effectiveTargetFps * 0.95) {
+          this.autoShadowDownscaled = false;
+          this.sunLight.shadow.mapSize.set(2048, 2048);
+          this.sunLight.shadow.radius = 2.2;
+          if (this.sunLight.shadow.map) {
+            this.sunLight.shadow.map.dispose();
+            this.sunLight.shadow.map = null;
+          }
+          this.forceShadowNow = true;
+        }
+      }
+      // 2) On severe sustained fill-rate strain (already near floor DPR & still < 58% target FPS),
+      //    temporarily swap matte PBR materials to fast Lambert + disable PMREM IBL (~2.5x lighter shader).
+      if (this.adaptiveDprEnabled && this.graphicsQuality !== 'eco') {
+        const curDpr = this.adaptiveDprState.currentDpr;
+        const ema = this.adaptiveDprState.emaFps;
+        if (!this.autoLowShaderActive && curDpr <= this.minAdaptiveDpr + 0.08 && ema < effectiveTargetFps * 0.58) {
+          this.autoLowShaderActive = true;
+          this.scene.environment = null;
+          this.fillLight.visible = false;
+          this.applyEcoLambertMode(true);
+        } else if (this.autoLowShaderActive && curDpr >= 0.85 && ema >= effectiveTargetFps * 0.94) {
+          this.autoLowShaderActive = false;
+          this.scene.environment = this.envRT?.texture ?? null;
+          this.fillLight.visible = true;
+          this.applyEcoLambertMode(false);
+        }
       }
     }
 
@@ -3225,16 +3338,22 @@ export class World3DEngine {
       const selfPart = hideSelfBody
         ? 'fp'
         : `${Math.round(self.renderX * 0.4)},${Math.round(self.renderY * 0.4)},${Math.round((selfElevM ?? 0) * 10)}`;
-      let actorHash = `${selfPart}|${peers.length}|${activeCar ? `${Math.round(activeCar.x * 0.4)},${Math.round(activeCar.y * 0.4)},${Math.round(activeCar.heading * 12)}` : '0'}`;
+      let actorHash = `${selfPart}|${activeCar ? `${Math.round(activeCar.x * 0.4)},${Math.round(activeCar.y * 0.4)},${Math.round(activeCar.heading * 12)}` : '0'}`;
+      const shadowMaxDistPxSq = (52 / this.s) * (52 / this.s);
       for (let i = 0; i < peers.length; i++) {
         const p = peers[i];
-        actorHash += `|${Math.round(p.renderX * 0.4)},${Math.round(p.renderY * 0.4)}`;
+        const rig = this.avatarRigs.get(p.id);
+        if (!rig || !rig.root.visible) continue;
+        const dpx = p.renderX - self.renderX;
+        const dpy = p.renderY - self.renderY;
+        if (dpx * dpx + dpy * dpy > shadowMaxDistPxSq) continue;
+        actorHash += `|${p.id}:${Math.round(p.renderX * 0.4)},${Math.round(p.renderY * 0.4)}`;
       }
       if (actorHash !== this.lastShadowActorHash) {
         this.lastShadowActorHash = actorHash;
         this.shadowDirty = true;
       }
-      const shadowInterval = this.graphicsQuality === 'high' ? 0.06 : 0.16;
+      const shadowInterval = this.graphicsQuality === 'high' ? 0.11 : 0.24;
       if (this.forceShadowNow || (this.shadowDirty && timeSec - this.lastShadowUpdateSec >= shadowInterval)) {
         this.renderer.shadowMap.needsUpdate = true;
         this.shadowDirty = false;
@@ -3425,9 +3544,15 @@ export class World3DEngine {
     this.activeCockpitCarId = null;
     this.driftTrackHandle = null;
     this.activeDoorAnims = 0;
-    const validDoorIds = new Set(
-      map.furniture.filter((f) => isDoorKind(f.kind)).map((f) => f.id),
-    );
+    const validDoorIds = new Set<string>();
+    this.doorOpenFallbackMap.clear();
+    for (let i = 0; i < map.furniture.length; i++) {
+      const f = map.furniture[i];
+      if (isDoorKind(f.kind)) {
+        validDoorIds.add(f.id);
+        this.doorOpenFallbackMap.set(f.id, f.doorOpen !== false);
+      }
+    }
     for (const id of this.doorAnimProgress.keys()) {
       if (!validDoorIds.has(id)) this.doorAnimProgress.delete(id);
     }
