@@ -51,8 +51,10 @@ export class SpatialAudioEngine {
 
   private masterVolume = 0.85;
   private peerAudios = new Map<string, RemotePeerAudio>();
+  private screenAudios = new Map<string, RemotePeerAudio>();
   private relayAudios = new Map<string, RelayPeerAudio>();
   private peerVolumeOverrides = new Map<string, number>();
+  private screenVolumeOverrides = new Map<string, number>();
   private pxPerMeter = PX_PER_METER;
 
   public setPxPerMeter(ppm: number) {
@@ -113,6 +115,11 @@ export class SpatialAudioEngine {
       }
       // Also kick any <audio> element whose autoplay was deferred prior to a touch gesture
       for (const rec of this.peerAudios.values()) {
+        if (rec.keepAliveAudio.paused) {
+          void rec.keepAliveAudio.play().catch(() => {});
+        }
+      }
+      for (const rec of this.screenAudios.values()) {
         if (rec.keepAliveAudio.paused) {
           void rec.keepAliveAudio.play().catch(() => {});
         }
@@ -178,17 +185,21 @@ export class SpatialAudioEngine {
 
   /**
    * Builds a complete spatial audio chain:
-   * input -> 85Hz highpass (rumble cleanup) -> lowpass occlusion filter -> air shelf -> HRTF panner -> gain -> compressor + optional stage reverb send
+   * input -> highpass (85Hz voice / 35Hz media) -> lowpass occlusion filter -> air shelf -> HRTF panner -> gain -> compressor + optional stage reverb send
    */
-  public createSpatialHandle(initialMultiplier = 1): SpatialNodeHandle {
+  public createSpatialHandle(
+    initialMultiplier = 1,
+    opts?: { isMedia?: boolean },
+  ): SpatialNodeHandle {
+    const isMedia = Boolean(opts?.isMedia);
     const ctx = this.ensureContext();
     const input = ctx.createGain();
     input.gain.value = 1;
 
-    // Clean low-end room rumble, desk bumps & breath pops (Google Meet-style vocal clarity)
+    // 85 Hz cuts mic rumble/desk bumps for speech; 35 Hz preserves full bass for shared tab movies & music
     const highpass = ctx.createBiquadFilter();
     highpass.type = 'highpass';
-    highpass.frequency.value = 85;
+    highpass.frequency.value = isMedia ? 35 : 85;
     highpass.Q.value = 0.707;
 
     const filter = ctx.createBiquadFilter();
@@ -281,8 +292,9 @@ export class SpatialAudioEngine {
             : -Math.min(5.5, Math.max(0, link.distanceMeters - 1.0) * 0.72);
         airShelf.gain.setTargetAtTime(airDb, now, 0.06);
 
-        // Continuous direct-to-reverberant room send for authentic depth inside the room
-        const revAmt = link.audible ? Math.max(0, Math.min(0.45, link.roomReverb)) : 0;
+        // Continuous direct-to-reverberant room send for authentic depth inside the room (kept tighter for media/movies)
+        const baseRev = link.audible ? Math.max(0, Math.min(0.45, link.roomReverb)) : 0;
+        const revAmt = isMedia ? baseRev * 0.42 : baseRev;
         roomSend.gain.setTargetAtTime(revAmt, now, 0.07);
       },
       getLevel() {
@@ -408,6 +420,118 @@ export class SpatialAudioEngine {
     if (!relay) return;
     this.relayAudios.delete(peerId);
     relay.handle.dispose();
+  }
+
+  /**
+   * Attaches a remote presenter's live tab/screen audio track into its own full-range (35 Hz highpass)
+   * 3D spatial handle so viewers hear shared videos/music emanating from the 3D board or presenter.
+   * Never call this for the local presenter's own track (keeps their own board silent in-game!).
+   */
+  public attachScreenAudio(peerId: string, stream: MediaStream) {
+    const audioTracks = stream.getAudioTracks();
+    if (audioTracks.length === 0) return;
+    const primaryTrack = audioTracks[0];
+    const existing = this.screenAudios.get(peerId);
+    if (existing && existing.trackId === primaryTrack.id && primaryTrack.readyState === 'live') {
+      if (existing.keepAliveAudio.paused) {
+        void existing.keepAliveAudio.play().catch(() => {});
+      }
+      return;
+    }
+    if (existing) {
+      this.detachScreenAudio(peerId);
+    }
+
+    const ctx = this.ensureContext();
+    const audioOnly = new MediaStream([primaryTrack]);
+    const directFallback = isIOSDevice();
+
+    const keepAliveAudio = document.createElement('audio');
+    keepAliveAudio.srcObject = audioOnly;
+    keepAliveAudio.muted = !directFallback;
+    keepAliveAudio.volume = directFallback ? 0 : 1;
+    keepAliveAudio.autoplay = true;
+    keepAliveAudio.setAttribute('playsinline', 'true');
+    keepAliveAudio.setAttribute('webkit-playsinline', 'true');
+    keepAliveAudio.style.display = 'none';
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.appendChild(keepAliveAudio);
+    }
+    void keepAliveAudio.play().catch(() => {});
+
+    const mult = this.screenVolumeOverrides.get(peerId) ?? 1;
+    const handle = this.createSpatialHandle(mult, { isMedia: true });
+    let source: MediaStreamAudioSourceNode | null = null;
+    if (!directFallback) {
+      try {
+        source = ctx.createMediaStreamSource(audioOnly);
+        source.connect(handle.input);
+      } catch {
+        keepAliveAudio.muted = false;
+        keepAliveAudio.volume = 0;
+        source = null;
+      }
+    }
+
+    this.screenAudios.set(peerId, {
+      trackId: primaryTrack.id,
+      stream,
+      source,
+      keepAliveAudio,
+      handle,
+      directFallback: directFallback || source === null,
+    });
+  }
+
+  public detachScreenAudio(peerId: string) {
+    const rec = this.screenAudios.get(peerId);
+    if (!rec) return;
+    this.screenAudios.delete(peerId);
+    try {
+      rec.source?.disconnect();
+    } catch {
+      // ignore
+    }
+    rec.handle.dispose();
+    rec.keepAliveAudio.pause();
+    rec.keepAliveAudio.srcObject = null;
+    try {
+      rec.keepAliveAudio.remove();
+    } catch {
+      // ignore
+    }
+  }
+
+  public hasScreenAudio(peerId: string): boolean {
+    return this.screenAudios.has(peerId);
+  }
+
+  public setScreenAudioVolume(peerId: string, mult: number) {
+    const clamped = Math.max(0, Math.min(2, mult));
+    this.screenVolumeOverrides.set(peerId, clamped);
+    const rec = this.screenAudios.get(peerId);
+    if (rec) {
+      rec.handle.setVolumeMultiplier(clamped);
+    }
+  }
+
+  public updateScreenAudioSpatial(peerId: string, x: number, y: number, link: AcousticLink) {
+    const rec = this.screenAudios.get(peerId);
+    if (!rec) return;
+    const mult = this.screenVolumeOverrides.get(peerId) ?? 1;
+    const ctxRunning = this.ctx && this.ctx.state === 'running';
+    if (rec.directFallback || !ctxRunning) {
+      rec.keepAliveAudio.muted = false;
+      const targetVol = link.audible
+        ? Math.max(0, Math.min(1, link.gain * mult * this.masterVolume))
+        : 0;
+      rec.keepAliveAudio.volume = targetVol;
+    } else {
+      if (!rec.keepAliveAudio.muted) {
+        rec.keepAliveAudio.muted = true;
+      }
+      rec.handle.updateSpatial(x, y, link);
+    }
   }
 
   /**
@@ -617,6 +741,9 @@ export class SpatialAudioEngine {
   public dispose() {
     for (const id of Array.from(this.peerAudios.keys())) {
       this.detachPeerStream(id);
+    }
+    for (const id of Array.from(this.screenAudios.keys())) {
+      this.detachScreenAudio(id);
     }
     for (const id of Array.from(this.relayAudios.keys())) {
       this.detachPeerRelay(id);

@@ -14,6 +14,7 @@ import {
 import type { LiveBoardState } from '../../shared/protocol';
 import {
   LIVE_BOARD_RESOLUTIONS,
+  buildBoardIframeUrl,
   parseLiveBoardUrl,
   type LiveBoardResolution,
 } from '../engine/liveBoard';
@@ -30,6 +31,11 @@ interface LiveBoardModalProps {
   localScreenStream: MediaStream | null;
   remoteScreenStreams: Map<string, MediaStream>;
   fallbackFrameUrl?: string;
+  /** Controlled per-board mute flag shared with the 3D spatial audio engine. */
+  boardMuted?: boolean;
+  onToggleBoardMute?: () => void;
+  /** True when the remote screen share includes a live tab/system audio track. */
+  hasScreenAudio?: boolean;
   initialView: 'controls' | 'theater';
   onCastUrl: (boardId: string, url: string, label?: string) => void;
   onStartScreenCast: (boardId: string, resolution: LiveBoardResolution) => Promise<void> | void;
@@ -55,6 +61,9 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
   localScreenStream,
   remoteScreenStreams,
   fallbackFrameUrl,
+  boardMuted,
+  onToggleBoardMute,
+  hasScreenAudio,
   initialView,
   onCastUrl,
   onStartScreenCast,
@@ -62,6 +71,7 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
   onClose,
 }) => {
   const fa = locale === 'fa';
+  const isPresenter = Boolean(state && state.presenterId === selfId);
   const [view, setView] = useState<'controls' | 'theater'>(
     initialView === 'theater' && state ? 'theater' : 'controls',
   );
@@ -69,7 +79,9 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
   const [labelInput, setLabelInput] = useState(state?.label ?? '');
   const [error, setError] = useState<string | null>(null);
   const [busyScreen, setBusyScreen] = useState(false);
-  const [muted, setMuted] = useState(false);
+  const [localMuted, setLocalMuted] = useState(false);
+  const muted = boardMuted !== undefined ? boardMuted : localMuted;
+  const toggleMute = onToggleBoardMute ?? (() => setLocalMuted((m) => !m));
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const canShareTab =
@@ -91,12 +103,14 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
     if (!v) return;
     if (state?.mode === 'screen' && activeStream) {
       v.srcObject = activeStream;
-      v.muted = state.presenterId === selfId ? true : muted;
+      // Presenter's own cast stays strictly silent inside the game (zero echo);
+      // viewers hear remote screen audio through SpatialAudioEngine (zero double audio).
+      v.muted = true;
       void v.play().catch(() => undefined);
     } else {
       v.srcObject = null;
     }
-  }, [state, activeStream, selfId, muted, view]);
+  }, [state, activeStream, view]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -173,15 +187,45 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
             </span>
           </div>
           <div className="flex items-center gap-1.5">
-            {(state.mode === 'screen' || parsedActive?.mediaKind === 'video') && (
-              <button
-                type="button"
-                onClick={() => setMuted((m) => !m)}
-                className="flex h-8 items-center gap-1 rounded-lg border border-white/15 bg-white/8 px-2.5 text-xs hover:bg-white/15 cursor-pointer"
-                title={muted ? (fa ? 'وصل صدا' : 'Unmute') : (fa ? 'بی‌صدا' : 'Mute')}
+            {isPresenter ? (
+              <span
+                className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-white/12 bg-white/6 px-2.5 py-1.5 text-[11px] text-white/70"
+                title={
+                  fa
+                    ? 'چون خودتان پخش را گذاشته‌اید، صدای داخل بازی برای شما بی‌صداست تا اکو نشود.'
+                    : 'Your own cast is muted in-game to prevent echo.'
+                }
               >
-                {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
-              </button>
+                <VolumeX className="h-3.5 w-3.5 text-amber-300" />
+                {fa ? 'بدون اکو (بی‌صدا برای شما)' : 'Muted for you'}
+              </span>
+            ) : (
+              (state.mode === 'screen' || parsedActive?.mediaKind === 'video' || parsedActive?.mediaKind === 'iframe') && (
+                <button
+                  type="button"
+                  onClick={toggleMute}
+                  className="flex h-8 items-center gap-1 rounded-lg border border-white/15 bg-white/8 px-2.5 text-xs hover:bg-white/15 cursor-pointer"
+                  title={
+                    state.mode === 'screen' && hasScreenAudio === false
+                      ? fa
+                        ? 'ارائه‌دهنده صدای تب را شیر نکرده است'
+                        : 'Presenter did not share tab audio'
+                      : muted
+                        ? fa
+                          ? 'وصل صدای تخته'
+                          : 'Unmute board audio'
+                        : fa
+                          ? 'بی‌صدا کردن تخته'
+                          : 'Mute board audio'
+                  }
+                >
+                  {muted || (state.mode === 'screen' && hasScreenAudio === false) ? (
+                    <VolumeX className="h-3.5 w-3.5 text-white/65" />
+                  ) : (
+                    <Volume2 className="h-3.5 w-3.5 text-emerald-300" />
+                  )}
+                </button>
+              )
             )}
             {parsedActive && (
               <a
@@ -221,7 +265,7 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
                 autoPlay
                 playsInline
                 controls
-                muted={state.presenterId === selfId ? true : muted}
+                muted
                 className="max-h-full max-w-full rounded-xl border border-white/10 bg-black shadow-2xl"
               />
             ) : fallbackFrameUrl ? (
@@ -247,7 +291,7 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
               loop
               controls
               playsInline
-              muted={muted}
+              muted={isPresenter || muted}
               className="max-h-full max-w-full rounded-xl border border-white/10 bg-black shadow-2xl"
             />
           ) : parsedActive?.mediaKind === 'image' ? (
@@ -259,7 +303,10 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
           ) : parsedActive ? (
             <div className="relative aspect-video max-h-full w-full max-w-[min(100%,calc((100vh-88px)*16/9))] overflow-hidden rounded-xl border border-white/15 bg-white shadow-2xl">
               <iframe
-                src={parsedActive.embedUrl}
+                src={buildBoardIframeUrl(parsedActive.embedUrl, {
+                  muted: isPresenter || muted,
+                  autoplay: true,
+                })}
                 title={state.label || parsedActive.host}
                 className="h-full w-full border-0"
                 allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
@@ -393,8 +440,8 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
                 </div>
                 <p className="mt-1 text-[11px] leading-relaxed text-white/70">
                   {fa
-                    ? 'برای گوگل، یوتیوب، آپارات، اینستاگرام، فیلم، PDF یا هر سایتی با اسکرول و موس ۱۰۰٪ زنده روی خود صفحهٔ ۳بعدی (به‌همراه رله پشتیبان برای موبایل).'
-                    : 'Streams any tab, app, or site directly onto the 3D big screen with real-time scroll, mouse & audio (includes fallback relay for mobile).'}
+                    ? 'برای گوگل، یوتیوب، آپارات، فیلم، PDF یا هر سایتی با اسکرول، موس و صدا ۱۰۰٪ زنده روی صفحهٔ ۳بعدی. موقع انتخاب تب تیک «اشتراک صدای تب / Share tab audio» را روشن بگذارید (صدای داخل بازی برای خودتان بی‌صداست تا اکو نشود).'
+                    : 'Streams any tab, app, or site directly onto the 3D big screen with real-time scroll, mouse & spatial audio. Keep "Share tab audio" checked so others hear it (muted in-game for you to prevent echo).'}
                 </p>
               </div>
             </div>

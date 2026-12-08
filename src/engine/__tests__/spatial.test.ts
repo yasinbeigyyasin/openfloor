@@ -5872,4 +5872,66 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     rm.handleDisconnect(ws);
     expect(rm.hasClient('school', peerId)).toBe(false);
   });
+
+  it('66. builds presenter-muted / viewer-audible iframe embed URLs and relays screenAudioTrackId signaling', async () => {
+    const { buildBoardIframeUrl, parseLiveBoardUrl } = await import('../liveBoard');
+    const { RoomManager } = await import('../../../server/rooms');
+
+    // YouTube: viewer gets autoplay with audio; presenter gets mute=1 (zero local echo!)
+    const yt = parseLiveBoardUrl('https://youtu.be/dQw4w9WgXcQ')!;
+    const ytViewer = new URL(buildBoardIframeUrl(yt.embedUrl, { muted: false, autoplay: true }));
+    expect(ytViewer.searchParams.get('autoplay')).toBe('1');
+    expect(ytViewer.searchParams.get('mute')).toBeNull();
+    expect(ytViewer.searchParams.get('playsinline')).toBe('1');
+
+    const ytPresenter = new URL(buildBoardIframeUrl(yt.embedUrl, { muted: true, autoplay: true }));
+    expect(ytPresenter.searchParams.get('autoplay')).toBe('1');
+    expect(ytPresenter.searchParams.get('mute')).toBe('1');
+
+    // Vimeo
+    const vm = parseLiveBoardUrl('https://vimeo.com/123456789')!;
+    expect(buildBoardIframeUrl(vm.embedUrl, { muted: true, autoplay: true })).toContain('muted=1');
+    expect(buildBoardIframeUrl(vm.embedUrl, { muted: false, autoplay: true })).not.toContain('muted=1');
+
+    // Aparat
+    const ap = parseLiveBoardUrl('https://www.aparat.com/v/abc1234')!;
+    expect(buildBoardIframeUrl(ap.embedUrl, { muted: true, autoplay: true })).toContain('muted=true');
+    expect(buildBoardIframeUrl(ap.embedUrl, { muted: false, autoplay: true })).not.toContain('muted=true');
+
+    // Generic website & invalid input remain untouched
+    expect(buildBoardIframeUrl('https://example.com/page', { muted: true, autoplay: true })).toBe(
+      'https://example.com/page',
+    );
+    expect(buildBoardIframeUrl('not-a-url', { muted: true })).toBe('not-a-url');
+
+    // WebRTC signaling preserves screenAudioTrackId so P2P peers separate tab audio from mic audio
+    const rm = new RoomManager();
+    const makeSock = () => {
+      const sent: Array<Record<string, unknown>> = [];
+      const ws = {
+        readyState: 1,
+        send: (s: string) => sent.push(JSON.parse(s) as Record<string, unknown>),
+      } as unknown as import('ws').WebSocket;
+      return { ws, sent };
+    };
+    const host = makeSock();
+    const viewer = makeSock();
+    rm.handleMessage(host.ws, JSON.stringify({ type: 'join', roomId: 'cafe', name: 'Host', mapId: 'blank' }));
+    rm.handleMessage(viewer.ws, JSON.stringify({ type: 'join', roomId: 'cafe', name: 'Viewer', mapId: 'blank' }));
+    const viewerId = String(viewer.sent.find((m) => m.type === 'welcome')?.selfId);
+
+    rm.handleMessage(
+      host.ws,
+      JSON.stringify({
+        type: 'signal',
+        targetId: viewerId,
+        payload: { screenTrackId: 'vid-tab-1', screenAudioTrackId: 'aud-tab-1' },
+      }),
+    );
+    const sig = viewer.sent.find((m) => m.type === 'signal') as
+      | { payload?: { screenTrackId?: string; screenAudioTrackId?: string } }
+      | undefined;
+    expect(sig?.payload?.screenTrackId).toBe('vid-tab-1');
+    expect(sig?.payload?.screenAudioTrackId).toBe('aud-tab-1');
+  });
 });

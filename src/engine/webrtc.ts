@@ -13,6 +13,7 @@ export interface VoiceTransportInfo {
 
 export interface RemoteMediaBundle {
   audioStream: MediaStream | null;
+  screenAudioStream: MediaStream | null;
   camStream: MediaStream | null;
   screenStream: MediaStream | null;
   connectionState: RTCPeerConnectionState;
@@ -191,7 +192,7 @@ export function computeVideoBitrateCap(kind: 'cam' | 'screen', peerCount: number
 
 async function tuneSenderParameters(
   sender: RTCRtpSender | null,
-  kind: 'audio' | 'cam' | 'screen',
+  kind: 'audio' | 'screenAudio' | 'cam' | 'screen',
   peerCount: number,
 ): Promise<void> {
   if (!sender || typeof sender.getParameters !== 'function' || typeof sender.setParameters !== 'function') {
@@ -209,6 +210,10 @@ async function tuneSenderParameters(
       enc.maxBitrate = 52_000;
       enc.priority = 'high';
       enc.networkPriority = 'high';
+    } else if (kind === 'screenAudio') {
+      enc.maxBitrate = peerCount <= 4 ? 96_000 : 64_000;
+      enc.priority = 'medium';
+      enc.networkPriority = 'medium';
     } else if (kind === 'cam') {
       enc.maxBitrate = computeVideoBitrateCap('cam', peerCount);
       enc.priority = 'low';
@@ -229,7 +234,13 @@ async function tuneSenderParameters(
         params.encodings = [{}];
       }
       params.encodings[0].maxBitrate =
-        kind === 'audio' ? 52_000 : computeVideoBitrateCap(kind, peerCount);
+        kind === 'audio'
+          ? 52_000
+          : kind === 'screenAudio'
+            ? peerCount <= 4
+              ? 96_000
+              : 64_000
+            : computeVideoBitrateCap(kind, peerCount);
       await sender.setParameters(params);
     } catch {
       // ignore unsupported setParameters
@@ -246,11 +257,15 @@ interface PeerConnEntry {
   ignoreOffer: boolean;
   audioSender: RTCRtpSender | null;
   audioTransceiver: RTCRtpTransceiver | null;
+  screenAudioSender: RTCRtpSender | null;
   camSender: RTCRtpSender | null;
   screenSender: RTCRtpSender | null;
-  remoteAudioTrack: MediaStreamTrack | null;
+  remoteAudioTracks: Map<string, MediaStreamTrack>;
   remoteAudioTrackId: string | null;
   remoteAudioStream: MediaStream | null;
+  remoteScreenAudioTrackId: string | null;
+  remoteScreenAudioStreamTrackId: string | null;
+  remoteScreenAudioStream: MediaStream | null;
   remoteVideoTracks: Map<string, MediaStreamTrack>;
   remoteScreenTrackId: string | null;
   pendingCandidates: RTCIceCandidateInit[];
@@ -282,6 +297,7 @@ export class WebRTCMesh {
   private entries = new Map<string, PeerConnEntry>();
 
   private audioTrack: MediaStreamTrack | null = null;
+  private screenAudioTrack: MediaStreamTrack | null = null;
   private camTrack: MediaStreamTrack | null = null;
   private screenTrack: MediaStreamTrack | null = null;
 
@@ -443,6 +459,7 @@ export class WebRTCMesh {
 
   public async setLocalTracks(tracks: {
     audio?: MediaStreamTrack | null;
+    screenAudio?: MediaStreamTrack | null;
     cam?: MediaStreamTrack | null;
     screen?: MediaStreamTrack | null;
   }) {
@@ -451,6 +468,16 @@ export class WebRTCMesh {
       if (tracks.audio) {
         try {
           if ('contentHint' in tracks.audio) tracks.audio.contentHint = 'speech';
+        } catch {
+          // ignore
+        }
+      }
+    }
+    if (tracks.screenAudio !== undefined) {
+      this.screenAudioTrack = tracks.screenAudio;
+      if (tracks.screenAudio) {
+        try {
+          if ('contentHint' in tracks.screenAudio) tracks.screenAudio.contentHint = 'music';
         } catch {
           // ignore
         }
@@ -498,10 +525,18 @@ export class WebRTCMesh {
         }
         void this.syncLocalTracksToPeer(entry, {
           audio: this.audioTrack,
+          screenAudio: this.screenAudioTrack,
           cam: this.camTrack,
           screen: this.screenTrack,
         });
-        if (!entry.polite && !entry.audioSender && !this.audioTrack && !this.camTrack && !this.screenTrack) {
+        if (
+          !entry.polite &&
+          !entry.audioSender &&
+          !this.audioTrack &&
+          !this.screenAudioTrack &&
+          !this.camTrack &&
+          !this.screenTrack
+        ) {
           try {
             entry.pc.createDataChannel('keepalive');
           } catch {
@@ -540,13 +575,22 @@ export class WebRTCMesh {
       entry = this.createEntry(fromId);
       void this.syncLocalTracksToPeer(entry, {
         audio: this.audioTrack,
+        screenAudio: this.screenAudioTrack,
         cam: this.camTrack,
         screen: this.screenTrack,
       });
     }
 
+    let metaChanged = false;
     if (payload.screenTrackId !== undefined) {
       entry.remoteScreenTrackId = payload.screenTrackId;
+      metaChanged = true;
+    }
+    if (payload.screenAudioTrackId !== undefined) {
+      entry.remoteScreenAudioTrackId = payload.screenAudioTrackId;
+      metaChanged = true;
+    }
+    if (metaChanged) {
       this.emitBundle(entry);
     }
 
@@ -603,6 +647,7 @@ export class WebRTCMesh {
                 sdp: pc.localDescription.sdp ? mungeOpusSdp(pc.localDescription.sdp) : pc.localDescription.sdp,
               },
               screenTrackId: this.screenTrack ? this.screenTrack.id : null,
+              screenAudioTrackId: this.screenAudioTrack ? this.screenAudioTrack.id : null,
             });
           }
         }
@@ -681,11 +726,15 @@ export class WebRTCMesh {
       ignoreOffer: false,
       audioSender: null,
       audioTransceiver: null,
+      screenAudioSender: null,
       camSender: null,
       screenSender: null,
-      remoteAudioTrack: null,
+      remoteAudioTracks: new Map(),
       remoteAudioTrackId: null,
       remoteAudioStream: null,
+      remoteScreenAudioTrackId: null,
+      remoteScreenAudioStreamTrackId: null,
+      remoteScreenAudioStream: null,
       remoteVideoTracks: new Map(),
       remoteScreenTrackId: null,
       pendingCandidates: [],
@@ -703,6 +752,7 @@ export class WebRTCMesh {
               sdp: pc.localDescription.sdp ? mungeOpusSdp(pc.localDescription.sdp) : pc.localDescription.sdp,
             },
             screenTrackId: this.screenTrack ? this.screenTrack.id : null,
+            screenAudioTrackId: this.screenAudioTrack ? this.screenAudioTrack.id : null,
           });
         }
       } catch {
@@ -740,6 +790,9 @@ export class WebRTCMesh {
         // Re-apply sender bitrates & audio priority once transport negotiates
         const count = Math.max(1, this.entries.size);
         void tuneSenderParameters(entry.audioSender, 'audio', count);
+        if (entry.screenAudioSender && this.screenAudioTrack) {
+          void tuneSenderParameters(entry.screenAudioSender, 'screenAudio', count);
+        }
         if (entry.camSender && this.camTrack) void tuneSenderParameters(entry.camSender, 'cam', count);
         if (entry.screenSender && this.screenTrack) void tuneSenderParameters(entry.screenSender, 'screen', count);
       } else if (pc.connectionState === 'failed') {
@@ -760,19 +813,20 @@ export class WebRTCMesh {
     pc.ontrack = (event) => {
       const track = event.track;
       if (track.kind === 'audio') {
-        entry.remoteAudioTrack = track;
-        if (entry.remoteAudioTrackId !== track.id) {
-          entry.remoteAudioTrackId = track.id;
-          entry.remoteAudioStream = event.streams?.[0] ?? new MediaStream([track]);
-        }
+        entry.remoteAudioTracks.set(track.id, track);
         track.onended = () => {
-          if (entry.remoteAudioTrack?.id === track.id) {
-            entry.remoteAudioTrack = null;
+          entry.remoteAudioTracks.delete(track.id);
+          if (entry.remoteAudioTrackId === track.id) {
             entry.remoteAudioTrackId = null;
             entry.remoteAudioStream = null;
-            this.emitBundle(entry);
           }
+          if (entry.remoteScreenAudioStreamTrackId === track.id) {
+            entry.remoteScreenAudioStreamTrackId = null;
+            entry.remoteScreenAudioStream = null;
+          }
+          this.emitBundle(entry);
         };
+        track.onmute = () => this.emitBundle(entry);
         track.onunmute = () => this.emitBundle(entry);
       } else if (track.kind === 'video') {
         entry.remoteVideoTracks.set(track.id, track);
@@ -794,6 +848,7 @@ export class WebRTCMesh {
     entry: PeerConnEntry,
     tracks: {
       audio?: MediaStreamTrack | null;
+      screenAudio?: MediaStreamTrack | null;
       cam?: MediaStreamTrack | null;
       screen?: MediaStreamTrack | null;
     },
@@ -805,7 +860,9 @@ export class WebRTCMesh {
     try {
       if (tracks.audio !== undefined) {
         if (!entry.audioSender && typeof pc.getTransceivers === 'function') {
-          const existingTx = pc.getTransceivers().find((tx) => tx.receiver?.track?.kind === 'audio');
+          const existingTx = pc
+            .getTransceivers()
+            .find((tx) => tx.receiver?.track?.kind === 'audio' && tx.sender !== entry.screenAudioSender);
           if (existingTx) {
             entry.audioTransceiver = existingTx;
             entry.audioSender = existingTx.sender;
@@ -827,6 +884,21 @@ export class WebRTCMesh {
         if (entry.audioSender) {
           void tuneSenderParameters(entry.audioSender, 'audio', count);
         }
+      }
+
+      if (tracks.screenAudio !== undefined) {
+        if (entry.screenAudioSender) {
+          await entry.screenAudioSender.replaceTrack(tracks.screenAudio);
+        } else if (tracks.screenAudio) {
+          const screenAudioStream = new MediaStream([tracks.screenAudio]);
+          entry.screenAudioSender = pc.addTrack(tracks.screenAudio, screenAudioStream);
+        }
+        if (entry.screenAudioSender && tracks.screenAudio) {
+          void tuneSenderParameters(entry.screenAudioSender, 'screenAudio', count);
+        }
+        this.sendSignal(entry.peerId, {
+          screenAudioTrackId: tracks.screenAudio ? tracks.screenAudio.id : null,
+        });
       }
 
       if (tracks.cam !== undefined) {
@@ -860,13 +932,44 @@ export class WebRTCMesh {
   }
 
   private emitBundle(entry: PeerConnEntry) {
+    let micTrack: MediaStreamTrack | null = null;
+    let scrAudioTrack: MediaStreamTrack | null = null;
+    const primaryRecvId = entry.audioTransceiver?.receiver?.track?.id ?? null;
+
+    for (const [id, tr] of entry.remoteAudioTracks.entries()) {
+      if (tr.readyState !== 'live') continue;
+      if (entry.remoteScreenAudioTrackId && id === entry.remoteScreenAudioTrackId) {
+        scrAudioTrack = tr;
+      } else if (primaryRecvId && id === primaryRecvId) {
+        micTrack = tr;
+      } else if (!micTrack) {
+        micTrack = tr;
+      } else if (!scrAudioTrack) {
+        scrAudioTrack = tr;
+      }
+    }
+
+    // If presenter explicitly stopped tab audio (`remoteScreenAudioTrackId === null`), drop secondary audio track
+    if (entry.remoteScreenAudioTrackId === null) {
+      scrAudioTrack = null;
+    }
+
     let audioStream: MediaStream | null = null;
-    if (entry.remoteAudioTrack && entry.remoteAudioTrack.readyState === 'live') {
-      if (!entry.remoteAudioStream || entry.remoteAudioTrackId !== entry.remoteAudioTrack.id) {
-        entry.remoteAudioTrackId = entry.remoteAudioTrack.id;
-        entry.remoteAudioStream = new MediaStream([entry.remoteAudioTrack]);
+    if (micTrack) {
+      if (!entry.remoteAudioStream || entry.remoteAudioTrackId !== micTrack.id) {
+        entry.remoteAudioTrackId = micTrack.id;
+        entry.remoteAudioStream = new MediaStream([micTrack]);
       }
       audioStream = entry.remoteAudioStream;
+    }
+
+    let screenAudioStream: MediaStream | null = null;
+    if (scrAudioTrack && !scrAudioTrack.muted) {
+      if (!entry.remoteScreenAudioStream || entry.remoteScreenAudioStreamTrackId !== scrAudioTrack.id) {
+        entry.remoteScreenAudioStreamTrackId = scrAudioTrack.id;
+        entry.remoteScreenAudioStream = new MediaStream([scrAudioTrack]);
+      }
+      screenAudioStream = entry.remoteScreenAudioStream;
     }
 
     let camTrack: MediaStreamTrack | null = null;
@@ -888,6 +991,7 @@ export class WebRTCMesh {
 
     this.onRemoteMedia(entry.peerId, {
       audioStream,
+      screenAudioStream,
       camStream,
       screenStream,
       connectionState: entry.pc.connectionState,

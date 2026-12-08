@@ -15945,6 +15945,38 @@ export class World3DEngine {
   }
 
   /**
+   * Updates in-world audio gain/mute for direct-URL HTML5 videos (`mp4/webm/ogg`) playing on a 3D board.
+   * Screen-cast `<video>` textures always stay muted here because their audio track is routed through
+   * `SpatialAudioEngine` (preventing double audio and keeping the presenter's own board silent in-game).
+   */
+  public setBoardVideoAudio(boardId: string, opts: { muted: boolean; volume: number }) {
+    const entry = this.boardScreens.get(boardId);
+    if (!entry?.videoEl) return;
+    const v = entry.videoEl;
+    if (!entry.activeKey.startsWith('url:video:')) {
+      if (!v.muted) v.muted = true;
+      return;
+    }
+    const clampedVol = Math.max(0, Math.min(1, Number.isFinite(opts.volume) ? opts.volume : 0));
+    const shouldMute = opts.muted || clampedVol <= 0.005;
+    if (shouldMute) {
+      if (!v.muted) v.muted = true;
+      return;
+    }
+    v.volume = clampedVol;
+    if (v.muted) {
+      v.muted = false;
+      if (v.paused) {
+        void v.play().catch(() => {
+          // Autoplay with sound blocked prior to user gesture — stay muted until next tap
+          v.muted = true;
+          void v.play().catch(() => undefined);
+        });
+      }
+    }
+  }
+
+  /**
    * Projects a 3D board screen plane into a CSS `matrix3d(...)` homography matching the live camera,
    * returning `null` whenever the board is hidden, behind a wall/closed door, facing away, clipped, or too far.
    * Used for zero-React-rerender 60fps DOM iframe alignment inside the 3D screen bezel!

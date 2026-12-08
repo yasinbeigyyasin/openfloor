@@ -27,6 +27,7 @@ import {
 } from '../../shared/protocol';
 import {
   LIVE_BOARD_RESOLUTIONS,
+  buildBoardIframeUrl,
   isLiveBoardKind,
   parseLiveBoardUrl,
   type LiveBoardResolution,
@@ -554,9 +555,19 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   const localAudioTrackRef = useRef<MediaStreamTrack | null>(null);
   const localCamTrackRef = useRef<MediaStreamTrack | null>(null);
   const localScreenTrackRef = useRef<MediaStreamTrack | null>(null);
+  const localScreenAudioTrackRef = useRef<MediaStreamTrack | null>(null);
   const localCamStreamRef = useRef<MediaStream | null>(null);
   const localScreenStreamRef = useRef<MediaStream | null>(null);
   const localVideoElRef = useRef<HTMLVideoElement | null>(null);
+  const [mutedBoards, setMutedBoards] = useState<Record<string, boolean>>({});
+  const mutedBoardsRef = useRef<Record<string, boolean>>({});
+  const toggleBoardMute = useCallback((boardId: string) => {
+    setMutedBoards((prev) => {
+      const next = { ...prev, [boardId]: !prev[boardId] };
+      mutedBoardsRef.current = next;
+      return next;
+    });
+  }, []);
 
   const micOnRef = useRef(config.micOn);
   const pttRef = useRef(false);
@@ -1777,9 +1788,11 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       voiceRelayRef.current?.detach();
       localCamTrackRef.current?.stop();
       localScreenTrackRef.current?.stop();
+      localScreenAudioTrackRef.current?.stop();
       localAudioTrackRef.current = null;
       localCamTrackRef.current = null;
       localScreenTrackRef.current = null;
+      localScreenAudioTrackRef.current = null;
       audioEngine.attachLocalMic(null);
       attachLocalVideoPreview(null);
     };
@@ -1824,6 +1837,13 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         audioEngine.detachPeerStream(peerId);
       }
 
+      // Remote presenter's shared tab/screen audio — NEVER attach for self (prevents local echo!)
+      if (bundle.screenAudioStream && peerId !== selfRef.current.id) {
+        audioEngine.attachScreenAudio(peerId, bundle.screenAudioStream);
+      } else {
+        audioEngine.detachScreenAudio(peerId);
+      }
+
       const peer = peersRef.current.get(peerId);
       if (bundle.camStream) {
         let vid = remoteVideoElsRef.current.get(peerId);
@@ -1856,6 +1876,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       ownerMap.delete(peerId);
       remoteMediaRef.current.delete(peerId);
       audioEngine.detachPeerStream(peerId);
+      audioEngine.detachScreenAudio(peerId);
       const vid = remoteVideoElsRef.current.get(peerId);
       if (vid) {
         vid.pause();
@@ -1962,6 +1983,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       audio: localAudioTrackRef.current,
       cam: localCamTrackRef.current,
       screen: localScreenTrackRef.current,
+      screenAudio: localScreenAudioTrackRef.current,
     };
     void mesh.setLocalTracks(initialTracks);
     void livekit.setLocalTracks(initialTracks);
@@ -2271,6 +2293,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             }
             meshRef.current?.closePeer(msg.peerId);
             audioEngine.detachPeerStream(msg.peerId);
+            audioEngine.detachScreenAudio(msg.peerId);
             break;
           }
 
@@ -2733,13 +2756,18 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       localScreenTrackRef.current.stop();
       localScreenTrackRef.current = null;
     }
+    if (localScreenAudioTrackRef.current) {
+      localScreenAudioTrackRef.current.onended = null;
+      localScreenAudioTrackRef.current.stop();
+      localScreenAudioTrackRef.current = null;
+    }
     localScreenStreamRef.current = null;
     screenOnRef.current = false;
     setScreenOn(false);
     selfRef.current.screenOn = false;
     await Promise.all([
-      meshRef.current?.setLocalTracks({ screen: null }),
-      liveKitRef.current?.setLocalTracks({ screen: null }),
+      meshRef.current?.setLocalTracks({ screen: null, screenAudio: null }),
+      liveKitRef.current?.setLocalTracks({ screen: null, screenAudio: null }),
     ]);
     sendWs({ type: 'state', screenOn: false });
     if (activeCastBoardIdRef.current) {
@@ -2802,52 +2830,106 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         pushToast(tRef.current.toasts.screenDenied);
         throw new Error('unsupported');
       }
-      // Replace any previous screen track cleanly
+      // Replace any previous screen video + audio tracks cleanly
       if (localScreenTrackRef.current) {
         localScreenTrackRef.current.onended = null;
         localScreenTrackRef.current.stop();
         localScreenTrackRef.current = null;
       }
+      if (localScreenAudioTrackRef.current) {
+        localScreenAudioTrackRef.current.onended = null;
+        localScreenAudioTrackRef.current.stop();
+        localScreenAudioTrackRef.current = null;
+      }
       const dims = LIVE_BOARD_RESOLUTIONS[resolution];
+      const videoConstraints: MediaTrackConstraints = {
+        width: { ideal: dims.width },
+        height: { ideal: dims.height },
+        aspectRatio: { ideal: 16 / 9 },
+        frameRate: { ideal: 24 },
+      };
+      const isUserCancel = (err: unknown) => {
+        const name = err instanceof DOMException ? err.name : '';
+        return name === 'NotAllowedError' || name === 'AbortError' || name === 'NotFoundError';
+      };
       let s: MediaStream;
       try {
-        s = await navigator.mediaDevices.getDisplayMedia({
-          video: {
-            width: { ideal: dims.width },
-            height: { ideal: dims.height },
-            aspectRatio: { ideal: 16 / 9 },
-            frameRate: { ideal: 24 },
-          },
-          audio: true,
-        });
-      } catch {
-        s = await navigator.mediaDevices.getDisplayMedia({
-          video: {
-            width: { ideal: dims.width },
-            height: { ideal: dims.height },
-            aspectRatio: { ideal: 16 / 9 },
-            frameRate: { ideal: 20 },
-          },
-          audio: false,
-        });
+        // Music-grade tab/system audio capture; keep presenter's original tab audible and mute in-game playback!
+        const opts = {
+          video: videoConstraints,
+          audio: {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+            suppressLocalAudioPlayback: false,
+          } as MediaTrackConstraints,
+          systemAudio: 'include',
+        } as DisplayMediaStreamOptions;
+        s = await navigator.mediaDevices.getDisplayMedia(opts);
+      } catch (err1) {
+        if (isUserCancel(err1)) throw err1;
+        try {
+          s = await navigator.mediaDevices.getDisplayMedia({
+            video: videoConstraints,
+            audio: true,
+          });
+        } catch (err2) {
+          if (isUserCancel(err2)) throw err2;
+          s = await navigator.mediaDevices.getDisplayMedia({
+            video: { ...videoConstraints, frameRate: { ideal: 20 } },
+            audio: false,
+          });
+        }
       }
       const track = s.getVideoTracks()[0];
       if (!track) throw new Error('no_track');
+      const screenAudioTrack = s.getAudioTracks()[0] ?? null;
+      if (screenAudioTrack) {
+        try {
+          if ('contentHint' in screenAudioTrack) screenAudioTrack.contentHint = 'music';
+        } catch {
+          // ignore
+        }
+        screenAudioTrack.onended = () => {
+          if (localScreenAudioTrackRef.current?.id === screenAudioTrack.id) {
+            localScreenAudioTrackRef.current = null;
+            void meshRef.current?.setLocalTracks({ screenAudio: null });
+            void liveKitRef.current?.setLocalTracks({ screenAudio: null });
+          }
+        };
+      }
       track.onended = () => {
         void stopScreenShare();
       };
       localScreenTrackRef.current = track;
-      localScreenStreamRef.current = s;
+      localScreenAudioTrackRef.current = screenAudioTrack;
+      // Keep local preview video-only so the presenter NEVER hears their own cast inside the game!
+      localScreenStreamRef.current = new MediaStream([track]);
       screenOnRef.current = true;
       setScreenOn(true);
       selfRef.current.screenOn = true;
       activeCastBoardIdRef.current = boardId;
 
       await Promise.all([
-        meshRef.current?.setLocalTracks({ screen: track }),
-        liveKitRef.current?.setLocalTracks({ screen: track }),
+        meshRef.current?.setLocalTracks({ screen: track, screenAudio: screenAudioTrack }),
+        liveKitRef.current?.setLocalTracks({ screen: track, screenAudio: screenAudioTrack }),
       ]);
       sendWs({ type: 'state', screenOn: true });
+
+      const fa = localeRef.current === 'fa';
+      if (screenAudioTrack) {
+        pushToast(
+          fa
+            ? '🔊 پخش زنده با صدا برای بقیه فعال شد (برای شما از داخل بازی بی‌صداست تا اکو نشود)'
+            : '🔊 Live cast with audio active for others (muted in-game for you)',
+        );
+      } else {
+        pushToast(
+          fa
+            ? '🔇 صدای تب انتخاب نشد — برای پخش صدا، هنگام انتخاب تب تیک «Share tab audio» را بزنید'
+            : '🔇 No tab audio captured — check "Share tab audio" in the picker to share sound',
+        );
+      }
 
       const label =
         track.label && track.label.trim().length > 0
@@ -2987,23 +3069,56 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       return;
     }
     try {
-      const s = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: { ideal: 20 } },
-        audio: false,
-      });
+      let s: MediaStream;
+      try {
+        s = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: { ideal: 20 } },
+          audio: {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+            suppressLocalAudioPlayback: false,
+          } as MediaTrackConstraints,
+          systemAudio: 'include',
+        } as DisplayMediaStreamOptions);
+      } catch (err1) {
+        const name = err1 instanceof DOMException ? err1.name : '';
+        if (name === 'NotAllowedError' || name === 'AbortError' || name === 'NotFoundError') throw err1;
+        s = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: { ideal: 20 } },
+          audio: false,
+        });
+      }
       const track = s.getVideoTracks()[0];
       if (!track) return;
+      const screenAudioTrack = s.getAudioTracks()[0] ?? null;
+      if (screenAudioTrack) {
+        try {
+          if ('contentHint' in screenAudioTrack) screenAudioTrack.contentHint = 'music';
+        } catch {
+          // ignore
+        }
+        screenAudioTrack.onended = () => {
+          if (localScreenAudioTrackRef.current?.id === screenAudioTrack.id) {
+            localScreenAudioTrackRef.current = null;
+            void meshRef.current?.setLocalTracks({ screenAudio: null });
+            void liveKitRef.current?.setLocalTracks({ screenAudio: null });
+          }
+        };
+      }
       track.onended = () => {
         void stopScreenShare();
       };
       localScreenTrackRef.current = track;
+      localScreenAudioTrackRef.current = screenAudioTrack;
+      // Keep local preview video-only so the presenter never hears their own shared audio in-game
       localScreenStreamRef.current = new MediaStream([track]);
       screenOnRef.current = true;
       setScreenOn(true);
       selfRef.current.screenOn = true;
       await Promise.all([
-        meshRef.current?.setLocalTracks({ screen: track }),
-        liveKitRef.current?.setLocalTracks({ screen: track }),
+        meshRef.current?.setLocalTracks({ screen: track, screenAudio: screenAudioTrack }),
+        liveKitRef.current?.setLocalTracks({ screen: track, screenAudio: screenAudioTrack }),
       ]);
       sendWs({ type: 'state', screenOn: true });
     } catch {
@@ -4057,6 +4172,85 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         peersArr.push(p);
       }
 
+      // 3b. Spatial audio for live screens / whiteboards (emanates from the 3D board itself;
+      // strictly muted inside the game for the presenter who put it up!)
+      if (doAcoustic) {
+        const activeBoards = liveBoardsRef.current;
+        const boardHandledPresenters = new Set<string>();
+        const openModal = openBoardModalRef.current;
+
+        for (const st of Object.values(activeBoards)) {
+          const isSelfPresenter = st.presenterId === self.id;
+          const isMutedByViewer = Boolean(mutedBoardsRef.current[st.boardId]);
+          const inTheater = openModal?.boardId === st.boardId && openModal.view === 'theater';
+          const furn = curMap.furniture.find((it) => it.id === st.boardId);
+          const bx = furn ? furn.x + furn.w * 0.5 : self.renderX;
+          const by = furn ? furn.y + furn.h * 0.5 : self.renderY;
+          const bZoneId = furn ? findZoneAt(curMap, bx, by)?.id ?? null : null;
+          const isBigCinema = Boolean(furn && furn.kind === 'screen' && furn.w >= 140);
+          const boardMaxDist = Math.max(
+            effectiveHearingPx,
+            Math.round((isBigCinema ? 1150 : 880) * scaleFactor),
+          );
+
+          const boardLink = computeAcousticLink({
+            map: curMap,
+            listenerX: self.renderX,
+            listenerY: self.renderY,
+            listenerFacing: earFacing,
+            listenerZoneId: self.zoneId,
+            sourceX: bx,
+            sourceY: by,
+            sourceZoneId: bZoneId,
+            maxDistance: boardMaxDist,
+            wallOcclusionEnabled: curSettings.wallOcclusion,
+            headTracked: earHeadTracked,
+          });
+
+          if (st.mode === 'screen') {
+            boardHandledPresenters.add(st.presenterId);
+            if (!isSelfPresenter && audioEngine.hasScreenAudio(st.presenterId)) {
+              const effLink = isMutedByViewer
+                ? { ...boardLink, audible: false, gain: 0 }
+                : inTheater
+                  ? {
+                      ...boardLink,
+                      audible: true,
+                      gain: 0.95,
+                      filterHz: 20000,
+                      occludedCount: 0,
+                      roomReverb: 0,
+                    }
+                  : boardLink;
+              audioEngine.updateScreenAudioSpatial(
+                st.presenterId,
+                inTheater ? self.renderX : bx,
+                inTheater ? self.renderY : by,
+                effLink,
+              );
+            }
+          } else if (st.mode === 'url' && st.url) {
+            const parsed = parseLiveBoardUrl(st.url);
+            if (parsed?.mediaKind === 'video') {
+              // Keep presenter's own video muted in-game; mute 3D texture while Theater modal plays its own <video>
+              const mute3d = isSelfPresenter || isMutedByViewer || inTheater || !boardLink.audible;
+              world3dRef.current?.setBoardVideoAudio(st.boardId, {
+                muted: mute3d,
+                volume: mute3d ? 0 : Math.min(1, boardLink.gain * curSettings.masterVolume),
+              });
+            }
+          }
+        }
+
+        // Regular non-board screen share audio follows the presenter's own spatial link
+        for (const p of peersArr) {
+          if (boardHandledPresenters.has(p.id)) continue;
+          if (p.id !== self.id && audioEngine.hasScreenAudio(p.id) && p.link) {
+            audioEngine.updateScreenAudioSpatial(p.id, p.renderX, p.renderY, p.link);
+          }
+        }
+      }
+
       // 4. Update synthesized spatial Demo Sources through exact same HRTF + wall occlusion (throttled ~16Hz)
       const demoRenderList: RenderDemoSource[] = [];
       const demoCtrl = demoCtrlRef.current;
@@ -4110,6 +4304,22 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
           if (samePrivate || eitherStage || d <= threshold || screenVisible) {
             nextSet.add(p.id);
+          }
+        }
+
+        // Also subscribe to any live board screen presenter when standing inside the board's room/zone or near the screen
+        for (const st of Object.values(liveBoardsRef.current)) {
+          if (st.mode !== 'screen' || !st.presenterId || st.presenterId === self.id) continue;
+          if (!peersRef.current.has(st.presenterId)) continue;
+          const furn = curMap.furniture.find((it) => it.id === st.boardId);
+          if (!furn) continue;
+          const bx = furn.x + furn.w * 0.5;
+          const by = furn.y + furn.h * 0.5;
+          const bZone = findZoneAt(curMap, bx, by);
+          const sameBoardZone = Boolean(selfZone && bZone && selfZone.id === bZone.id);
+          const nearBoardScreen = Math.hypot(bx - self.x, by - self.y) <= disconnectDist + 260;
+          if (sameBoardZone || nearBoardScreen) {
+            nextSet.add(st.presenterId);
           }
         }
 
@@ -8019,9 +8229,21 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             if (st.mode !== 'url' || !st.url) return null;
             const parsed = parseLiveBoardUrl(st.url);
             if (!parsed || parsed.mediaKind !== 'iframe') return null;
+            // If this board sits inside an enclosed private zone (e.g. Café), only mount the live iframe
+            // when the player is inside that zone so its audio doesn't bleed across the entire campus!
+            const bFurn = map.furniture.find((it) => it.id === st.boardId);
+            const bZone = bFurn
+              ? findZoneAt(map, bFurn.x + bFurn.w * 0.5, bFurn.y + bFurn.h * 0.5)
+              : null;
+            if (bZone?.kind === 'private' && hud.zoneId !== bZone.id) return null;
+            const iframeMuted = st.presenterId === selfId || Boolean(mutedBoards[st.boardId]);
+            const iframeSrc = buildBoardIframeUrl(parsed.embedUrl, {
+              muted: iframeMuted,
+              autoplay: true,
+            });
             return (
               <div
-                key={`${st.boardId}:${parsed.embedUrl}`}
+                key={`${st.boardId}:${iframeSrc}`}
                 ref={(el) => {
                   if (el) iframeOverlayElsRef.current.set(st.boardId, el);
                   else iframeOverlayElsRef.current.delete(st.boardId);
@@ -8041,7 +8263,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 }}
               >
                 <iframe
-                  src={parsed.embedUrl}
+                  src={iframeSrc}
                   title={st.label || parsed.host}
                   className="pointer-events-none h-full w-full border-0"
                   allow="autoplay; picture-in-picture; encrypted-media"
@@ -9294,6 +9516,24 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                   </kbd>
                 )}
               </button>
+              {bState && bState.presenterId !== selfId && (
+                <button
+                  type="button"
+                  onClick={() => toggleBoardMute(bId)}
+                  title={
+                    mutedBoards[bId]
+                      ? locale === 'fa'
+                        ? 'وصل صدای صفحه'
+                        : 'Unmute screen audio'
+                      : locale === 'fa'
+                        ? 'بی‌صدا کردن صفحه'
+                        : 'Mute screen audio'
+                  }
+                  className="inline-flex items-center justify-center rounded-full border border-white/20 bg-white/12 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/22 transition cursor-pointer"
+                >
+                  {mutedBoards[bId] ? '🔇' : '🔊'}
+                </button>
+              )}
               {bState && (
                 <button
                   type="button"
@@ -9323,22 +9563,32 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             : locale === 'fa'
               ? 'تخته وایت‌برد زنده'
               : 'Live Whiteboard');
+        const activeBoardState = liveBoards[bId] ?? null;
         const rStreams = new Map<string, MediaStream>();
         for (const [pid, m] of remoteMediaRef.current.entries()) {
           if (m.screenStream) rStreams.set(pid, m.screenStream);
         }
+        const remoteHasScreenAudio = Boolean(
+          activeBoardState?.mode === 'screen' &&
+            activeBoardState.presenterId !== selfId &&
+            (remoteMediaRef.current.get(activeBoardState.presenterId)?.screenAudioStream ||
+              audioEngine.hasScreenAudio(activeBoardState.presenterId)),
+        );
         return (
           <LiveBoardModal
             locale={locale}
             boardId={bId}
             boardTitle={title}
-            state={liveBoards[bId] ?? null}
+            state={activeBoardState}
             selfId={selfId}
             resolution={boardResolution}
             onChangeResolution={setBoardResolution}
             localScreenStream={localScreenStreamRef.current}
             remoteScreenStreams={rStreams}
             fallbackFrameUrl={boardFallbackFrames[bId] ?? boardFallbackFramesRef.current[bId]}
+            boardMuted={Boolean(mutedBoards[bId])}
+            onToggleBoardMute={() => toggleBoardMute(bId)}
+            hasScreenAudio={remoteHasScreenAudio}
             initialView={openBoardModal.view}
             onCastUrl={castBoardUrl}
             onStartScreenCast={startBoardScreenCast}

@@ -179,6 +179,58 @@ export function parseLiveBoardUrl(raw: string): ParsedLiveBoardUrl | null {
   };
 }
 
+/**
+ * Decorates an embed iframe URL with provider-aware `mute`/`autoplay` query parameters
+ * so viewers hear live boards inside the world while the presenter's own board stays
+ * muted in-game (zero echo/double audio).
+ */
+export function buildBoardIframeUrl(
+  embedUrl: string,
+  opts: { muted: boolean; autoplay?: boolean },
+): string {
+  if (!embedUrl || typeof embedUrl !== 'string') return embedUrl;
+  try {
+    const u = new URL(embedUrl);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return embedUrl;
+    const host = u.hostname.replace(/^www\./i, '').toLowerCase();
+
+    if ((host === 'youtube.com' || host === 'youtube-nocookie.com') && u.pathname.startsWith('/embed/')) {
+      if (opts.autoplay) u.searchParams.set('autoplay', '1');
+      if (opts.muted) {
+        u.searchParams.set('mute', '1');
+      } else {
+        u.searchParams.delete('mute');
+      }
+      u.searchParams.set('playsinline', '1');
+      return u.toString();
+    }
+
+    if (host === 'player.vimeo.com' && u.pathname.startsWith('/video/')) {
+      if (opts.autoplay) u.searchParams.set('autoplay', '1');
+      if (opts.muted) {
+        u.searchParams.set('muted', '1');
+      } else {
+        u.searchParams.delete('muted');
+      }
+      return u.toString();
+    }
+
+    if (host === 'aparat.com' && u.pathname.includes('/embed/')) {
+      if (opts.autoplay) u.searchParams.set('autoplay', 'true');
+      if (opts.muted) {
+        u.searchParams.set('muted', 'true');
+      } else {
+        u.searchParams.delete('muted');
+      }
+      return u.toString();
+    }
+
+    return embedUrl;
+  } catch {
+    return embedUrl;
+  }
+}
+
 export interface Point2D {
   x: number;
   y: number;

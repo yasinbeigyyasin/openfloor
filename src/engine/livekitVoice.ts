@@ -38,14 +38,17 @@ export class LiveKitVoiceClient {
   private audioTrack: MediaStreamTrack | null = null;
   private camTrack: MediaStreamTrack | null = null;
   private screenTrack: MediaStreamTrack | null = null;
+  private screenAudioTrack: MediaStreamTrack | null = null;
 
   private audioPub: LocalTrackPublication | null = null;
   private camPub: LocalTrackPublication | null = null;
   private screenPub: LocalTrackPublication | null = null;
+  private screenAudioPub: LocalTrackPublication | null = null;
 
   private publishedAudioTrackId: string | null = null;
   private publishedCamTrackId: string | null = null;
   private publishedScreenTrackId: string | null = null;
+  private publishedScreenAudioTrackId: string | null = null;
 
   private syncQueue: Promise<void> = Promise.resolve();
 
@@ -186,6 +189,7 @@ export class LiveKitVoiceClient {
     audio?: MediaStreamTrack | null;
     cam?: MediaStreamTrack | null;
     screen?: MediaStreamTrack | null;
+    screenAudio?: MediaStreamTrack | null;
   }): Promise<void> {
     if (tracks.audio !== undefined) {
       this.audioTrack = tracks.audio;
@@ -203,6 +207,16 @@ export class LiveKitVoiceClient {
       if (tracks.screen) {
         try {
           if ('contentHint' in tracks.screen) tracks.screen.contentHint = 'detail';
+        } catch {
+          // ignore
+        }
+      }
+    }
+    if (tracks.screenAudio !== undefined) {
+      this.screenAudioTrack = tracks.screenAudio;
+      if (tracks.screenAudio) {
+        try {
+          if ('contentHint' in tracks.screenAudio) tracks.screenAudio.contentHint = 'music';
         } catch {
           // ignore
         }
@@ -337,9 +351,11 @@ export class LiveKitVoiceClient {
       this.audioPub = null;
       this.camPub = null;
       this.screenPub = null;
+      this.screenAudioPub = null;
       this.publishedAudioTrackId = null;
       this.publishedCamTrackId = null;
       this.publishedScreenTrackId = null;
+      this.publishedScreenAudioTrackId = null;
       this.clearRemotePeers();
       this.setStatus('disconnected');
     });
@@ -383,6 +399,7 @@ export class LiveKitVoiceClient {
     if (!this.desiredPeers.has(peerId)) return;
 
     let audioTrack: MediaStreamTrack | null = null;
+    let screenAudioTrack: MediaStreamTrack | null = null;
     let camTrack: MediaStreamTrack | null = null;
     let screenTrack: MediaStreamTrack | null = null;
 
@@ -390,7 +407,9 @@ export class LiveKitVoiceClient {
       const mTrack = pub.track?.mediaStreamTrack;
       if (!mTrack || mTrack.readyState !== 'live') continue;
       if (pub.kind === lk.Track.Kind.Audio) {
-        if (!audioTrack || pub.source === lk.Track.Source.Microphone) {
+        if (pub.source === lk.Track.Source.ScreenShareAudio) {
+          if (!pub.isMuted) screenAudioTrack = mTrack;
+        } else if (!audioTrack || pub.source === lk.Track.Source.Microphone) {
           audioTrack = mTrack;
         }
       } else if (pub.kind === lk.Track.Kind.Video) {
@@ -406,6 +425,7 @@ export class LiveKitVoiceClient {
     this.publishedPeerIds.add(peerId);
     this.onRemoteMedia(peerId, {
       audioStream: audioTrack ? new MediaStream([audioTrack]) : null,
+      screenAudioStream: screenAudioTrack ? new MediaStream([screenAudioTrack]) : null,
       camStream: camTrack ? new MediaStream([camTrack]) : null,
       screenStream: screenTrack ? new MediaStream([screenTrack]) : null,
       connectionState: 'connected',
@@ -505,6 +525,35 @@ export class LiveKitVoiceClient {
         }
       }
     }
+    // 4. Screen share tab/system audio (music-grade 96 kbps Opus + RED, DTX off so quiet passages stay smooth!)
+    const wantScreenAudio =
+      this.screenAudioTrack && this.screenAudioTrack.readyState === 'live'
+        ? this.screenAudioTrack
+        : null;
+    if (wantScreenAudio?.id !== this.publishedScreenAudioTrackId) {
+      if (this.screenAudioPub?.track) {
+        await lp.unpublishTrack(this.screenAudioPub.track, false).catch(() => {});
+        this.screenAudioPub = null;
+        this.publishedScreenAudioTrackId = null;
+      }
+      if (wantScreenAudio && this.room === room && this.status === 'connected') {
+        try {
+          this.screenAudioPub = await lp.publishTrack(wantScreenAudio, {
+            source: lk.Track.Source.ScreenShareAudio,
+            dtx: false,
+            red: true,
+            audioPreset: {
+              maxBitrate: 96_000,
+              priority: 'medium',
+            },
+          });
+          this.publishedScreenAudioTrackId = wantScreenAudio.id;
+        } catch {
+          this.screenAudioPub = null;
+          this.publishedScreenAudioTrackId = null;
+        }
+      }
+    }
   }
 
   private clearRemotePeers() {
@@ -520,9 +569,11 @@ export class LiveKitVoiceClient {
     this.audioPub = null;
     this.camPub = null;
     this.screenPub = null;
+    this.screenAudioPub = null;
     this.publishedAudioTrackId = null;
     this.publishedCamTrackId = null;
     this.publishedScreenTrackId = null;
+    this.publishedScreenAudioTrackId = null;
     if (room) {
       try {
         room.removeAllListeners();

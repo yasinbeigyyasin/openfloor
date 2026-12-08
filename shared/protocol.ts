@@ -160,6 +160,7 @@ export interface SignalPayload {
     usernameFragment?: string | null;
   };
   screenTrackId?: string | null;
+  screenAudioTrackId?: string | null;
 }
 
 export type ClientMessage =
