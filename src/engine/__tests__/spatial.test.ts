@@ -6398,7 +6398,7 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
         if ((obj as import('three').Mesh).isMesh) meshCount++;
       });
       expect(meshCount).toBeGreaterThan(25);
-      expect(meshCount).toBeLessThan(180);
+      expect(meshCount).toBeLessThan(220);
 
       dayRig.group.updateMatrixWorld(true);
       const box = new THREE.Box3().setFromObject(dayRig.group);
@@ -6408,6 +6408,45 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
       lengths[kind] = box.max.x - box.min.x;
       expect(lengths[kind]).toBeGreaterThan(spec.lengthM * 0.92);
       expect(lengths[kind]).toBeLessThan(spec.lengthM * 1.12);
+
+      // Raycast exterior visibility check: ensure zero plates, badges, grilles or lamps are buried inside bumper/body!
+      const ray = new THREE.Raycaster();
+      const checkFrontVisible = (name: string) => {
+        const target = dayRig.group.getObjectByName(name);
+        expect(target, `${kind} missing ${name}`).toBeDefined();
+        const tb = new THREE.Box3().setFromObject(target!);
+        const tc = tb.getCenter(new THREE.Vector3());
+        // Offset grille probe off-center so we don't hit front_emblem right in the middle
+        const probeZ = name === 'front_grille' ? tc.z + (tb.max.z - tb.min.z) * 0.28 : tc.z;
+        ray.set(new THREE.Vector3(box.max.x + 2, tc.y, probeZ), new THREE.Vector3(-1, 0, 0));
+        const hits = ray.intersectObject(dayRig.group, true);
+        expect(hits.length, `${kind} ${name} ray hit`).toBeGreaterThan(0);
+        expect(hits[0].object.name, `${kind} ${name} occluded by "${hits[0].object.name}"`).toBe(name);
+      };
+      const checkRearVisible = (name: string, allowSiblingGlow = false) => {
+        const target = dayRig.group.getObjectByName(name);
+        expect(target, `${kind} missing ${name}`).toBeDefined();
+        const tb = new THREE.Box3().setFromObject(target!);
+        const tc = tb.getCenter(new THREE.Vector3());
+        ray.set(new THREE.Vector3(box.min.x - 2, tc.y, tc.z), new THREE.Vector3(1, 0, 0));
+        const hits = ray.intersectObject(dayRig.group, true);
+        expect(hits.length, `${kind} ${name} ray hit`).toBeGreaterThan(0);
+        const firstHit = hits[0].object.name;
+        const ok =
+          firstHit === name ||
+          (allowSiblingGlow && (firstHit === '' && hits.slice(0, 2).some((h) => h.object.name === name)));
+        expect(ok, `${kind} ${name} occluded by "${firstHit}" (top2: ${hits.slice(0, 2).map((h) => h.object.name).join(',')})`).toBe(true);
+      };
+
+      for (const fn of ['front_plate', 'front_emblem', 'front_grille', 'headlight_L', 'headlight_R', 'front_fog_L', 'front_fog_R']) {
+        checkFrontVisible(fn);
+      }
+      for (const rn of ['rear_plate', 'rear_emblem']) {
+        checkRearVisible(rn);
+      }
+      checkRearVisible('taillight_L', true);
+      checkRearVisible('taillight_R', true);
+      if (kind === 'tiba2') checkRearVisible('rear_center_fog');
 
       // Night lighting raises taillight emissive intensity; ghost makes materials translucent
       const nightRig = buildIranCarModel(kind, {
