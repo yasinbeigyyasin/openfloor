@@ -529,8 +529,8 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
           it.kind === 'roof_slab')) ||
       (furnCat === 'nature' && it.kind === 'flag_pole') ||
       (furnCat === 'school' &&
-        (it.kind === 'photo_frame' || it.kind === 'pa_speaker' || it.kind === 'media_laptop')) ||
-      (furnCat === 'decor' && (it.kind === 'free_whiteboard' || it.kind === 'wall_flag')),
+        (it.kind === 'photo_frame' || it.kind === 'wall_speaker' || it.kind === 'pa_speaker' || it.kind === 'media_laptop')) ||
+      (furnCat === 'decor' && (it.kind === 'free_whiteboard' || it.kind === 'wall_flag' || it.kind === 'wall_speaker')),
   );
   const rotDeg = Math.round((((config.rotationRad * 180) / Math.PI) % 360 + 360) % 360);
 
@@ -3368,6 +3368,16 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                     />
                   ))}
                 </div>
+              </div>
+            )}
+
+            {config.furnitureKind === 'wall_speaker' && (
+              <div className="rounded-xl border border-emerald-300/90 bg-emerald-50/90 p-2 text-stone-900">
+                <p className="rounded-lg bg-white/90 px-2 py-1 text-[10px] leading-relaxed text-emerald-950">
+                  {locale === 'fa'
+                    ? '🔊 روی هر دیوار ۳بعدی (حیاط، راهرو یا کلاس) و در هر ارتفاعی که می‌خواهی کلیک کن تا بلندگو دیواری با پایه و شیب رو به پایین نصب شود و خودکار به لپ‌تاپ پخش وصل گردد!'
+                    : '🔊 Click any 3D wall face (yard, hall, or classroom) at your desired height to mount the tilted wall PA speaker — auto-linked to any Media Laptop!'}
+                </p>
               </div>
             )}
 

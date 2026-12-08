@@ -3317,6 +3317,7 @@ export class World3DEngine {
         item.kind !== 'firepit' &&
         item.kind !== 'fountain' &&
         item.kind !== 'vinyl' &&
+        item.kind !== 'wall_speaker' &&
         item.kind !== 'pa_speaker' &&
         item.kind !== 'flag_pole' &&
         item.kind !== 'wall_flag' &&
@@ -5748,6 +5749,206 @@ export class World3DEngine {
           );
           pastry.position.set(0, 1.22, h * 0.25);
           group.add(pastry);
+        }
+        break;
+      }
+
+      case 'wall_speaker': {
+        // Wall-mounted school/courtyard PA loudspeaker anchored FLUSH to local -h/2 (wall face),
+        // with U-bracket, downward acoustic tilt (~15°), perforated grille bars, woofer, tweeter & active LED.
+        const cabCol = item.color ?? '#252930';
+        const ledHex = item.accent ?? '#10B981';
+        const cabMat = std(cabCol, 0.44, 0.18);
+        const steelMat = std('#1A1D22', 0.34, 0.72);
+        const screwMat = std('#8E96A0', 0.28, 0.82);
+        const grilleMat = std('#101318', 0.68, 0.48);
+        const slatMat = std('#1B2028', 0.55, 0.52);
+        const coneMat = std('#2A303A', 0.46, 0.14);
+        const rimMat = std('#555E6C', 0.28, 0.65);
+
+        const cw = Math.max(0.28, Math.min(0.46, w * 0.88));
+        const ch = typeof item.heightM === 'number' && Number.isFinite(item.heightM)
+          ? Math.max(0.32, Math.min(0.75, item.heightM))
+          : 0.44;
+        const cd = Math.max(0.18, Math.min(0.28, h * 0.92));
+        const wallZ = -h * 0.5;
+        const mountY =
+          typeof item.mountY === 'number' && Number.isFinite(item.mountY)
+            ? item.mountY
+            : 2.32;
+        const centerY = mountY + ch * 0.5;
+
+        // Flush steel wall mounting plate + 4 corner bolts
+        const plateW = cw * 0.54;
+        const plateH = ch * 0.48;
+        const plateT = 0.014;
+        const plate = new THREE.Mesh(
+          new RoundedBoxGeometry(plateW, plateH, plateT, 1, 0.004),
+          steelMat,
+        );
+        plate.position.set(0, centerY, wallZ + plateT * 0.5 + 0.002);
+        plate.castShadow = !ghost;
+        group.add(plate);
+
+        for (const sx of [-1, 1] as const) {
+          for (const sy of [-1, 1] as const) {
+            const bolt = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.007, 0.007, 0.008, 8),
+              screwMat,
+            );
+            bolt.rotation.x = Math.PI / 2;
+            bolt.position.set(
+              sx * (plateW * 0.36),
+              centerY + sy * (plateH * 0.34),
+              wallZ + plateT + 0.004,
+            );
+            group.add(bolt);
+          }
+        }
+
+        // Articulated steel U-bracket arm gripping top & bottom of the cabinet
+        const pivotZ = wallZ + plateT + cd * 0.56 + 0.04;
+        const neck = new THREE.Mesh(
+          new THREE.BoxGeometry(0.048, 0.052, 0.055),
+          steelMat,
+        );
+        neck.position.set(0, centerY, wallZ + plateT + 0.028);
+        group.add(neck);
+
+        const uBack = new THREE.Mesh(
+          new THREE.BoxGeometry(cw + 0.036, 0.026, 0.016),
+          steelMat,
+        );
+        uBack.position.set(0, centerY, wallZ + plateT + 0.052);
+        group.add(uBack);
+
+        const armLen = Math.max(0.08, pivotZ - (wallZ + plateT + 0.052) + 0.025);
+        for (const sx of [-1, 1] as const) {
+          const arm = new THREE.Mesh(
+            new THREE.BoxGeometry(0.014, 0.026, armLen),
+            steelMat,
+          );
+          arm.position.set(
+            sx * (cw * 0.5 + 0.012),
+            centerY,
+            wallZ + plateT + 0.052 + armLen * 0.5,
+          );
+          group.add(arm);
+
+          const knob = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.017, 0.017, 0.016, 10),
+            screwMat,
+          );
+          knob.rotation.z = Math.PI / 2;
+          knob.position.set(sx * (cw * 0.5 + 0.024), centerY, pivotZ);
+          group.add(knob);
+        }
+
+        // Speaker enclosure tilted downward ~15° toward students / courtyard
+        const tiltGroup = new THREE.Group();
+        tiltGroup.position.set(0, centerY, pivotZ);
+        tiltGroup.rotation.x = 0.26;
+        group.add(tiltGroup);
+
+        const cab = new THREE.Mesh(
+          new RoundedBoxGeometry(cw, ch, cd, 2, 0.022),
+          cabMat,
+        );
+        cab.castShadow = !ghost;
+        cab.receiveShadow = !ghost;
+        tiltGroup.add(cab);
+
+        // Subtle rear tapered collar (authentic trapezoidal wall-mount speaker silhouette)
+        const rearCap = new THREE.Mesh(
+          new RoundedBoxGeometry(cw * 0.78, ch * 0.86, 0.024, 1, 0.012),
+          std('#16191F', 0.55, 0.25),
+        );
+        rearCap.position.set(0, 0, -cd * 0.5 - 0.006);
+        tiltGroup.add(rearCap);
+
+        // Recessed front baffle + metal grille trim
+        const frontZ = cd * 0.5;
+        const baffle = new THREE.Mesh(
+          new RoundedBoxGeometry(cw * 0.88, ch * 0.9, 0.018, 1, 0.012),
+          grilleMat,
+        );
+        baffle.position.set(0, 0, frontZ - 0.002);
+        tiltGroup.add(baffle);
+
+        // Animated mid-bass woofer driver cone
+        const wRad = Math.min(cw, ch) * 0.34;
+        const ring = new THREE.Mesh(
+          new THREE.TorusGeometry(wRad, 0.01, 10, 20),
+          rimMat,
+        );
+        ring.position.set(0, -ch * 0.13, frontZ + 0.009);
+        tiltGroup.add(ring);
+
+        const woofer = new THREE.Mesh(
+          new THREE.CylinderGeometry(wRad * 0.48, wRad * 0.9, 0.022, 18),
+          coneMat,
+        );
+        woofer.rotation.x = Math.PI / 2;
+        woofer.position.set(0, -ch * 0.13, frontZ + 0.007);
+        const dustCap = new THREE.Mesh(
+          new THREE.SphereGeometry(wRad * 0.28, 10, 8),
+          std('#14171D', 0.26, 0.35),
+        );
+        dustCap.scale.set(1, 0.45, 1);
+        dustCap.position.y = 0.009;
+        woofer.add(dustCap);
+        tiltGroup.add(woofer);
+
+        // Upper dome tweeter + waveguide plate
+        const twPlate = new THREE.Mesh(
+          new RoundedBoxGeometry(cw * 0.5, ch * 0.17, 0.014, 1, 0.008),
+          std('#1D222B', 0.36, 0.45),
+        );
+        twPlate.position.set(0, ch * 0.24, frontZ + 0.007);
+        const twDome = new THREE.Mesh(
+          new THREE.SphereGeometry(wRad * 0.28, 12, 8),
+          std('#464E5C', 0.22, 0.72),
+        );
+        twDome.scale.set(1, 1, 0.48);
+        twDome.position.set(0, ch * 0.24, frontZ + 0.014);
+        tiltGroup.add(twPlate, twDome);
+
+        // Fine acoustic horizontal mesh guard ribs across the front face
+        for (let r = -3; r <= 3; r++) {
+          const rib = new THREE.Mesh(
+            new THREE.BoxGeometry(cw * 0.84, 0.0045, 0.004),
+            slatMat,
+          );
+          rib.position.set(0, r * (ch * 0.11), frontZ + 0.019);
+          tiltGroup.add(rib);
+        }
+
+        // Bottom bass-reflex vent slot
+        const vent = new THREE.Mesh(
+          new THREE.BoxGeometry(cw * 0.42, 0.018, 0.012),
+          std('#050608', 0.92),
+        );
+        vent.position.set(0, -ch * 0.39, frontZ + 0.007);
+        tiltGroup.add(vent);
+
+        // Small silver badge + active green broadcast LED bar
+        const ledMat = new THREE.MeshStandardMaterial({
+          color: '#334155',
+          emissive: ledHex,
+          emissiveIntensity: ghost ? 0 : 0.22,
+          roughness: 0.2,
+          transparent: ghost,
+          opacity: ghost ? 0.65 : 1,
+        });
+        const led = new THREE.Mesh(
+          new THREE.BoxGeometry(cw * 0.24, 0.014, 0.012),
+          ledMat,
+        );
+        led.position.set(0, ch * 0.39, frontZ + 0.013);
+        tiltGroup.add(led);
+
+        if (!ghost) {
+          this.speakerRigs.push({ woofer, ledMat, accentColor: ledHex });
         }
         break;
       }

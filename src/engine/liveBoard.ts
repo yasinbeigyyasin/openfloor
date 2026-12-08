@@ -44,7 +44,7 @@ export function isMediaLaptopKind(kind: string | undefined | null): boolean {
 }
 
 export function isSpeakerKind(kind: string | undefined | null): boolean {
-  return kind === 'pa_speaker';
+  return kind === 'wall_speaker' || kind === 'pa_speaker';
 }
 
 /**
@@ -444,7 +444,7 @@ export function computeSpeakerBroadcastLink(params: {
   let speakerCount = 0;
 
   for (const f of map.furniture) {
-    if (f.kind !== 'pa_speaker') continue;
+    if (!isSpeakerKind(f.kind)) continue;
     speakerCount++;
     const sx = f.x + f.w * 0.5;
     const sy = f.y + f.h * 0.5;

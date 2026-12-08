@@ -154,7 +154,8 @@ export const FURNITURE_CATALOG: FurniturePreset[] = [
   { kind: 'lamp', nameFa: 'چراغ ایستاده گرم', nameEn: 'Floor Lamp', category: 'decor', w: 28, h: 28, solid: true, defaultColor: '#C8A464', defaultAccent: '#FFF1CC', icon: '💡' },
   { kind: 'bookshelf', nameFa: 'کتابخانه', nameEn: 'Bookshelf', category: 'decor', w: 104, h: 32, solid: true, defaultColor: '#8F6A49', defaultAccent: '#D97757', icon: '📚' },
   { kind: 'screen', nameFa: 'نمایشگر / وایت‌برد', nameEn: 'Display / Board', category: 'decor', w: 148, h: 12, solid: true, defaultColor: '#272422', defaultAccent: '#5A7F68', icon: '🖥️' },
-  { kind: 'pa_speaker', nameFa: 'بلندگو (پخش صدای لپ‌تاپ)', nameEn: 'PA Speaker (Broadcasts Laptop Audio)', category: 'decor', w: 30, h: 26, solid: true, defaultColor: '#1E2126', defaultAccent: '#10B981', icon: '🔊' },
+  { kind: 'wall_speaker', nameFa: 'بلندگوی دیواری (مدرسه / حیاط)', nameEn: 'Wall PA Speaker (School / Yard)', category: 'school', w: 16, h: 10, solid: false, defaultColor: '#252930', defaultAccent: '#10B981', icon: '🔊' },
+  { kind: 'pa_speaker', nameFa: 'بلندگوی ایستاده (پایه‌دار)', nameEn: 'Stand PA Speaker (Tripod)', category: 'decor', w: 30, h: 26, solid: true, defaultColor: '#1E2126', defaultAccent: '#10B981', icon: '🔈' },
   { kind: 'media_laptop', nameFa: 'لپ‌تاپ پخش (سایت / تب / صدا)', nameEn: 'Media Laptop (Web / Tab / Audio)', category: 'decor', w: 38, h: 28, solid: false, defaultColor: '#CBD2D9', defaultAccent: '#1F242C', icon: '💻' },
   { kind: 'vinyl', nameFa: 'گرامافون', nameEn: 'Vinyl Player', category: 'decor', w: 60, h: 40, solid: true, defaultColor: '#5E4332', defaultAccent: '#1E1B18', icon: '🎵' },
   { kind: 'rug', nameFa: 'فرش بافته‌شده', nameEn: 'Woven Rug', category: 'decor', w: 240, h: 168, solid: false, defaultColor: '#E4D6C2', defaultAccent: '#CFBFA6', icon: '🟫' },
@@ -3307,7 +3308,7 @@ const ROOM_EDGE_TOL = 18;
 const ROOM_MIN_OVERLAP = 28;
 const ROOM_MIN_STUB = 14;
 const ROOM_INTERIOR_EPS = 2;
-const WALL_MOUNT_KINDS = new Set<FurnitureKind>(['chalkboard', 'noticeboard', 'wall_flag', 'photo_frame', 'screen']);
+const WALL_MOUNT_KINDS = new Set<FurnitureKind>(['chalkboard', 'noticeboard', 'wall_flag', 'photo_frame', 'wall_speaker', 'screen']);
 
 function isHorizontalWall(w: WallSegment): boolean {
   return Math.abs(w.y1 - w.y2) <= 4 && Math.abs(w.x2 - w.x1) > 4;
@@ -5435,6 +5436,7 @@ export function isUpperLevelItemSupported(
     item.kind === 'noticeboard' ||
     item.kind === 'wall_flag' ||
     item.kind === 'photo_frame' ||
+    item.kind === 'wall_speaker' ||
     isRadiatorKind(item.kind)
   ) {
     const wallReach = Math.max(30, Math.min(item.w, item.h) * 0.5 + 18);

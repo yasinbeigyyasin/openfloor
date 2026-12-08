@@ -2344,6 +2344,34 @@ function drawFurniture(ctx: CanvasRenderingContext2D, item: FurnitureItem) {
       break;
     }
 
+    case 'wall_speaker': {
+      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+      ctx.rotate(item.rotation ?? 0);
+      const sw = item.w;
+      const sh = item.h;
+      // Flush steel wall bracket against -sh/2
+      ctx.fillStyle = '#4B5563';
+      ctx.fillRect(-sw * 0.36, -sh / 2, sw * 0.72, Math.max(2, sh * 0.24));
+      // Trapezoidal wall-mounted speaker enclosure projecting toward +sh/2
+      ctx.fillStyle = item.color ?? '#252930';
+      ctx.beginPath();
+      ctx.moveTo(-sw * 0.38, -sh / 2 + sh * 0.22);
+      ctx.lineTo(sw * 0.38, -sh / 2 + sh * 0.22);
+      ctx.lineTo(sw * 0.5, sh / 2);
+      ctx.lineTo(-sw * 0.5, sh / 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#64748B';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      // Active status LED dot
+      ctx.fillStyle = item.accent ?? '#10B981';
+      ctx.beginPath();
+      ctx.arc(0, sh * 0.18, Math.max(1.8, Math.min(sw, sh) * 0.16), 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+
     case 'pa_speaker': {
       ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
       ctx.rotate(item.rotation ?? 0);

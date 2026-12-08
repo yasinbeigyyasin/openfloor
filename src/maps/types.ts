@@ -132,6 +132,7 @@ export type FurnitureKind =
   | 'flag_pole'
   | 'wall_flag'
   | 'photo_frame'
+  | 'wall_speaker'
   | 'pa_speaker'
   | 'media_laptop'
   | 'rug'

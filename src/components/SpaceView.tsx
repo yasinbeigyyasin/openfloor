@@ -41,6 +41,7 @@ import {
   computeSpeakerBroadcastLink,
   isLiveBoardKind,
   isMediaLaptopKind,
+  isSpeakerKind,
   parseLiveBoardUrl,
   type LiveBoardResolution,
 } from '../engine/liveBoard';
@@ -5164,12 +5165,13 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         if (mounted.snapped) return mounted.item;
         return temp;
       }
-      if (preset.kind === 'wall_flag') {
-        // Auto-snap wall flags completely flush onto either face of the nearest solid/brick/cement wall!
+      if (preset.kind === 'wall_flag' || preset.kind === 'wall_speaker') {
+        // Auto-snap wall flags & wall PA speakers flush onto either face of the nearest solid/brick/cement wall!
         const rawCenter: FurnitureItem = {
           ...temp,
           x: wx - preset.w / 2,
           y: wy - preset.h / 2,
+          ...(preset.kind === 'wall_speaker' ? { mountY: 2.32 } : {}),
         };
         const mounted = snapWallMountToWall(mapRef.current.walls, rawCenter, {
           tolerance: 76,
@@ -5928,8 +5930,12 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
       if (cfg.tool === 'furniture') {
         let placed = buildFurnitureFromCursor(wClamped.x, wClamped.y, cfg);
-        // When pointing directly at a 3D wall face with `wall_flag` or `photo_frame`, mount flush right at the clicked spot & height!
-        if (cfg.furnitureKind === 'wall_flag' || cfg.furnitureKind === 'photo_frame') {
+        // When pointing directly at a 3D wall face with `wall_flag`, `photo_frame`, or `wall_speaker`, mount flush right at the clicked spot & height!
+        if (
+          cfg.furnitureKind === 'wall_flag' ||
+          cfg.furnitureKind === 'photo_frame' ||
+          cfg.furnitureKind === 'wall_speaker'
+        ) {
           const hit = pickWallFaceAt(e.clientX, e.clientY, wClamped);
           const wl = hit ? mapRef.current.walls.find((x) => x.id === hit.wallId) : undefined;
           if (hit && wl) {
@@ -5951,11 +5957,23 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             const itemHm =
               cfg.furnitureKind === 'photo_frame'
                 ? placed.heightM ?? cfg.photoHeightM
-                : Math.max(1.35, placed.w / renderPpm) / 1.75;
+                : cfg.furnitureKind === 'wall_speaker'
+                  ? placed.heightM ?? 0.44
+                  : Math.max(1.35, placed.w / renderPpm) / 1.75;
             const wallHm = wl.heightM ?? 2.92;
-            const defaultCenterY = cfg.furnitureKind === 'photo_frame' ? 1.62 : 1.92;
+            const defaultCenterY =
+              cfg.furnitureKind === 'photo_frame'
+                ? 1.62
+                : cfg.furnitureKind === 'wall_speaker'
+                  ? 2.52
+                  : 1.92;
             const clickY = typeof hit.v === 'number' ? hit.v * wallHm : defaultCenterY;
-            const minMountY = cfg.furnitureKind === 'photo_frame' ? 0.15 : 0.25;
+            const minMountY =
+              cfg.furnitureKind === 'photo_frame'
+                ? 0.15
+                : cfg.furnitureKind === 'wall_speaker'
+                  ? 0.45
+                  : 0.25;
             const mountY = Number(
               Math.max(
                 minMountY,
@@ -5982,6 +6000,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 placed.kind === 'noticeboard' ||
                 placed.kind === 'wall_flag' ||
                 placed.kind === 'photo_frame' ||
+                placed.kind === 'wall_speaker' ||
                 isRadiatorKind(placed.kind)
                 ? '⛔ این مورد باید روی یکی از دیوارهای همین طبقه قرار بگیرد!'
                 : placed.kind === 'pillar' || placed.kind === 'railing'
@@ -7227,7 +7246,9 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         }
       } else if (
         cfg.tool === 'furniture' &&
-        (cfg.furnitureKind === 'wall_flag' || cfg.furnitureKind === 'photo_frame')
+        (cfg.furnitureKind === 'wall_flag' ||
+          cfg.furnitureKind === 'photo_frame' ||
+          cfg.furnitureKind === 'wall_speaker')
       ) {
         eraseHoverRef.current = null;
         setEraseHoverLabel((prev) => (prev === null ? prev : null));
@@ -7253,11 +7274,23 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           const itemHm =
             cfg.furnitureKind === 'photo_frame'
               ? ghostItem.heightM ?? cfg.photoHeightM
-              : Math.max(1.35, ghostItem.w / renderPpm) / 1.75;
+              : cfg.furnitureKind === 'wall_speaker'
+                ? ghostItem.heightM ?? 0.44
+                : Math.max(1.35, ghostItem.w / renderPpm) / 1.75;
           const wallHm = wl.heightM ?? 2.92;
-          const defaultCenterY = cfg.furnitureKind === 'photo_frame' ? 1.62 : 1.92;
+          const defaultCenterY =
+            cfg.furnitureKind === 'photo_frame'
+              ? 1.62
+              : cfg.furnitureKind === 'wall_speaker'
+                ? 2.52
+                : 1.92;
           const clickY = typeof hit.v === 'number' ? hit.v * wallHm : defaultCenterY;
-          const minMountY = cfg.furnitureKind === 'photo_frame' ? 0.15 : 0.25;
+          const minMountY =
+            cfg.furnitureKind === 'photo_frame'
+              ? 0.15
+              : cfg.furnitureKind === 'wall_speaker'
+                ? 0.45
+                : 0.25;
           const mountY = Number(
             Math.max(
               minMountY,
@@ -7288,6 +7321,20 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
               : locale === 'fa'
                 ? '🖼️ ماوس را روی هر دیواری ببر و کلیک کن'
                 : '🖼️ Hover any wall face and click to hang photo';
+          const tone: 'emerald' | 'orange' = hit && wl ? 'emerald' : 'orange';
+          setRoomActionHint((prev) =>
+            prev?.label === lbl && prev?.tone === tone ? prev : { label: lbl, tone },
+          );
+        } else if (cfg.furnitureKind === 'wall_speaker') {
+          const myTxt = typeof ghostItem.mountY === 'number' ? `${ghostItem.mountY.toFixed(1)}m` : '2.3m';
+          const lbl =
+            hit && wl
+              ? locale === 'fa'
+                ? `🔊 کلیک کن تا بلندگوی دیواری در ارتفاع ${myTxt} نصب شود`
+                : `🔊 Click to mount wall speaker at ${myTxt}`
+              : locale === 'fa'
+                ? '🔊 ماوس را روی هر دیواری (حیاط، راهرو یا کلاس) ببر و کلیک کن'
+                : '🔊 Hover any wall face and click to mount wall speaker';
           const tone: 'emerald' | 'orange' = hit && wl ? 'emerald' : 'orange';
           setRoomActionHint((prev) =>
             prev?.label === lbl && prev?.tone === tone ? prev : { label: lbl, tone },
@@ -8188,7 +8235,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
               if (f) {
                 f.x = moveFinalX;
                 f.y = moveFinalY;
-                if (f.kind === 'wall_flag' || f.kind === 'photo_frame') {
+                if (f.kind === 'wall_flag' || f.kind === 'photo_frame' || f.kind === 'wall_speaker') {
                   const res = snapWallMountToWall(draft.walls, f, {
                     tolerance: 76,
                     allowWindowWalls: false,
@@ -8540,7 +8587,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             const bZone = bFurn
               ? findZoneAt(map, bFurn.x + bFurn.w * 0.5, bFurn.y + bFurn.h * 0.5)
               : null;
-            const hasPaSpeakers = isLap && map.furniture.some((it) => it.kind === 'pa_speaker');
+            const hasPaSpeakers = isLap && map.furniture.some((it) => isSpeakerKind(it.kind));
             if (bZone?.kind === 'private' && hud.zoneId !== bZone.id && !hasPaSpeakers) return null;
             const iframeMuted = (st.presenterId === selfId && !isLap) || Boolean(mutedBoards[st.boardId]);
             const iframeSrc = buildBoardIframeUrl(parsed.embedUrl, {
@@ -9937,7 +9984,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         const bItem = map.furniture.find((f) => f.id === bId);
         const isCafeBig = bItem?.kind === 'screen' && bItem.w >= 140;
         const isLap = isMediaLaptopKind(bItem?.kind);
-        const speakerCount = map.furniture.filter((f) => f.kind === 'pa_speaker').length;
+        const speakerCount = map.furniture.filter((f) => isSpeakerKind(f.kind)).length;
         const title =
           (locale === 'fa' ? bItem?.labelFa : bItem?.labelEn) ||
           (isLap

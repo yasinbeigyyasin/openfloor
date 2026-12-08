@@ -4934,7 +4934,8 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
       expect(d.doorOpen).toBe(false);
     }
 
-    // 1b. Main online map carries all 5 drivable Iranian cars, 8 custom photo frames, and 2 flags (surviving server sanitize)
+    // 1b. Main online map carries all 5 drivable Iranian cars, 15 custom photo frames (incl. above every classroom board),
+    // user's office media_laptop, and 2 flags (all surviving server sanitize)
     const { DRIVABLE_CAR_KINDS } = await import('../../../shared/carKinds');
     const { sanitizeCustomMap } = await import('../../../server/rooms');
     const clean = sanitizeCustomMap(raw.patch);
@@ -4943,7 +4944,10 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     for (const carKind of DRIVABLE_CAR_KINDS) {
       expect(clean!.furniture.some((f) => f.kind === carKind), `missing ${carKind}`).toBe(true);
     }
-    expect(clean!.furniture.filter((f) => f.kind === 'photo_frame' && Boolean(f.imageUrl)).length).toBe(8);
+    expect(clean!.furniture.filter((f) => f.kind === 'photo_frame' && Boolean(f.imageUrl)).length).toBe(15);
+    expect(clean!.furniture.filter((f) => f.kind === 'media_laptop').length).toBeGreaterThanOrEqual(1);
+    expect(clean!.furniture.filter((f) => f.kind === 'radiator_lg').length).toBe(25);
+    expect(clean!.furniture.filter((f) => f.kind === 'free_whiteboard').length).toBe(13);
     expect(clean!.furniture.filter((f) => f.kind === 'flag_pole' || f.kind === 'wall_flag').length).toBe(2);
 
     // 2. Sealed north west-wing floor gap (3 lockers in NW F1 classroom stay on 0.45m plinth)
@@ -6775,9 +6779,13 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(openDoorCam.hitWall).toBe(false);
     expect(openDoorCam.x).toBeCloseTo(650 * scale, 2);
 
-    // 4. PA Speaker (`pa_speaker`) & Media Laptop (`media_laptop`) catalog, URLs, broadcast routing & playOnly sync
+    // 4. Wall PA Speaker (`wall_speaker`), Stand PA Speaker (`pa_speaker`) & Media Laptop (`media_laptop`) catalog, URLs, broadcast routing & playOnly sync
+    const { isSpeakerKind } = await import('../liveBoard');
+    expect(FURNITURE_CATALOG.some((p) => p.kind === 'wall_speaker')).toBe(true);
     expect(FURNITURE_CATALOG.some((p) => p.kind === 'pa_speaker')).toBe(true);
     expect(FURNITURE_CATALOG.some((p) => p.kind === 'media_laptop')).toBe(true);
+    expect(isSpeakerKind('wall_speaker')).toBe(true);
+    expect(isSpeakerKind('pa_speaker')).toBe(true);
     expect(isLiveBoardKind('media_laptop')).toBe(true);
 
     expect(parseLiveBoardUrl('https://cdn.example.com/track.mp3')?.mediaKind).toBe('audio');
@@ -6791,16 +6799,17 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     const paMap = cloneMap(getMap('blank'));
     paMap.furniture.push(
       { id: 'lap_dj', kind: 'media_laptop', x: 400, y: 400, w: 38, h: 28, rotation: 0, solid: false, level: 0 },
-      { id: 'spk_far', kind: 'pa_speaker', x: 2400, y: 400, w: 30, h: 26, rotation: 0, solid: true, level: 0 },
+      { id: 'spk_wall', kind: 'wall_speaker', x: 2400, y: 400, w: 16, h: 10, rotation: 0, solid: false, mountY: 2.35, level: 0 },
       { id: 'spk_far_2', kind: 'pa_speaker', x: 2560, y: 400, w: 30, h: 26, rotation: 0, solid: true, level: 0 },
     );
     const patch = toCustomMapPatch(paMap);
     const srvClean = sanitizeCustomMap(patch);
-    expect(srvClean?.furniture.map((f) => f.kind)).toEqual(['media_laptop', 'pa_speaker', 'pa_speaker']);
+    expect(srvClean?.furniture.map((f) => f.kind)).toEqual(['media_laptop', 'wall_speaker', 'pa_speaker']);
+    expect(srvClean?.furniture[1].mountY).toBeCloseTo(2.35, 2);
     const reloaded = applyCustomMapPatch(srvClean!);
-    expect(reloaded.furniture.map((f) => f.kind)).toEqual(['media_laptop', 'pa_speaker', 'pa_speaker']);
+    expect(reloaded.furniture.map((f) => f.kind)).toEqual(['media_laptop', 'wall_speaker', 'pa_speaker']);
 
-    // Listener stands 2050px away from the laptop (out of laptop's own reach) but right next to `spk_far`!
+    // Listener stands 2050px away from the laptop (out of laptop's own reach) but right next to `spk_wall`!
     const bcast = computeSpeakerBroadcastLink({
       map: reloaded,
       laptopX: 419,
@@ -6816,10 +6825,10 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
       headTracked: false,
     });
     expect(bcast.speakerCount).toBe(2);
-    expect(bcast.nearestSpeakerId).toBe('spk_far');
+    expect(bcast.nearestSpeakerId).toBe('spk_wall');
     expect(bcast.link.audible).toBe(true);
     expect(bcast.link.gain).toBeGreaterThan(0.85);
-    expect(bcast.sourceX).toBeCloseTo(2415, 0);
+    expect(bcast.sourceX).toBeCloseTo(2408, 0);
 
     // RoomManager in locked playOnly mode allows casting websites/apps from `media_laptop` to all online peers!
     const rm = new RoomManager({ playOnly: true, lockedMap: srvClean! });
