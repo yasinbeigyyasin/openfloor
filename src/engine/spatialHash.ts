@@ -55,7 +55,13 @@ function computeMapSignature(map: MapDefinition): string {
     const it = map.furniture[i];
     if (isDoorLike(it.kind)) {
       dynHash = (Math.imul(dynHash, 31) + (it.doorOpen === false ? 1 : 2) + ((it.x | 0) ^ (it.y | 0))) | 0;
-    } else if (it.kind === 'pride_car') {
+    } else if (
+      it.kind === 'pride_car' ||
+      it.kind === 'peugeot_pars' ||
+      it.kind === 'samand' ||
+      it.kind === 'tiba2' ||
+      it.kind === 'l90'
+    ) {
       dynHash = (Math.imul(dynHash, 31) + Math.round(it.x) + Math.round(it.y) * 7 + Math.round(it.rotation ?? 0)) | 0;
     }
   }

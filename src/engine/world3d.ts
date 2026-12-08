@@ -17,6 +17,7 @@ import {
 import type { CarDriveState } from './carPhysics';
 import { isDrivableCarKind } from './carPhysics';
 import { buildPride131Model } from './pride131Model';
+import { buildIranCarModel } from './iranCarsModel';
 import iranLionSunFlagUrl from '../assets/iran-lion-sun-flag.png';
 import { SkyCubeBaker } from './skyCubeBaker';
 import { CameraTimewarpFG } from './timewarpFG';
@@ -5775,6 +5776,42 @@ export class World3DEngine {
             rearAxleX: pride.rearAxleX,
             halfTrackZ: pride.halfTrackZ,
             wheelRadius: pride.wheelRadius,
+            baseY: 0,
+          });
+        }
+        break;
+      }
+
+      case 'peugeot_pars':
+      case 'samand':
+      case 'tiba2':
+      case 'l90': {
+        // Distinct Iranian vehicle 3D models (+X = front, +Y = up, -Z = left/driver, wheels grounded at y=0)
+        const car = buildIranCarModel(item.kind, {
+          lengthM: Math.max(3.1, w),
+          widthM: Math.max(1.42, h),
+          color: item.color,
+          accent: item.accent,
+          mood: this.currentMood,
+          ghost,
+          castShadow: !ghost,
+        });
+        while (car.group.children.length > 0) {
+          group.add(car.group.children[0]);
+        }
+        if (!ghost) {
+          this.carRigMap.set(item.id, {
+            id: item.id,
+            root: group,
+            bodyGroup: car.bodyGroup,
+            frontSteerPivots: car.frontSteerPivots,
+            wheelSpinGroups: car.wheelSpinGroups,
+            steeringWheelPivot: car.steeringWheelPivot,
+            brakeLightMat: car.brakeLightMat,
+            reverseLightMat: car.reverseLightMat,
+            rearAxleX: car.rearAxleX,
+            halfTrackZ: car.halfTrackZ,
+            wheelRadius: car.wheelRadius,
             baseY: 0,
           });
         }

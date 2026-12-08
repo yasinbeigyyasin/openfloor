@@ -34,6 +34,7 @@ import {
   type ServerMessage,
   type UserStatus,
 } from '../../shared/protocol';
+import { getCarDisplayName } from '../../shared/carKinds';
 import {
   LIVE_BOARD_RESOLUTIONS,
   buildBoardIframeUrl,
@@ -1513,10 +1514,11 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         nearCarId: null,
         drivingCar: { speedKmh: 0, driftIntensity: 0, driftScore: 0, reversing: false },
       }));
+      const carLabel = getCarDisplayName(state.carKind, locale);
       pushToast(
         locale === 'fa'
-          ? '🚗 سوار پراید شدید! (WASD رانندگی · Space ترمز دستی/دریفت · E پیاده شدن)'
-          : '🚗 Driving Pride 131! (WASD drive · Space handbrake drift · E exit)',
+          ? `🚗 سوار ${carLabel} شدید! (WASD رانندگی · Space ترمز دستی/دریفت · E پیاده شدن)`
+          : `🚗 Driving ${carLabel}! (WASD drive · Space handbrake drift · E exit)`,
       );
     },
     [sendWs, pushToast, locale],
@@ -1566,7 +1568,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         driving: false,
       });
       if (!silent) {
-        pushToast(locale === 'fa' ? '🚶 از پراید پیاده شدید' : '🚶 Exited Pride 131');
+        const carLabel = getCarDisplayName(st.carKind, locale);
+        pushToast(locale === 'fa' ? `🚶 از ${carLabel} پیاده شدید` : `🚶 Exited ${carLabel}`);
       }
     },
     [sendWs, pushToast, locale],
@@ -9441,7 +9444,13 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             className="pointer-events-auto inline-flex items-center gap-2 rounded-full border border-amber-300/40 bg-slate-900/92 px-4 py-1.5 text-xs font-bold text-white shadow-xl backdrop-blur-md transition hover:scale-[1.03] hover:bg-slate-800 cursor-pointer"
           >
             <span>🚗</span>
-            <span>{locale === 'fa' ? 'سوار پراید شوید' : 'Drive Pride 131'}</span>
+            <span>
+              {(() => {
+                const nearCarItem = mapRef.current.furniture.find((f) => f.id === hud.nearCarId);
+                const carLabel = getCarDisplayName(nearCarItem?.kind ?? 'pride_car', locale);
+                return locale === 'fa' ? `سوار ${carLabel} شوید` : `Drive ${carLabel}`;
+              })()}
+            </span>
             <kbd
               dir="ltr"
               className="rounded bg-amber-400/25 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-amber-200"

@@ -244,7 +244,8 @@ const VALID_FURNITURE = new Set<FurnitureKind>([
   'basketball_hoop', 'soccer_goal', 'volleyball_net',
   'kitchen_counter', 'kitchen_sink', 'fridge', 'stove', 'samovar',
   'microwave', 'upper_cabinet', 'coffee_machine', 'dining_table',
-  'pride_car', 'flag_pole', 'wall_flag', 'photo_frame',
+  'pride_car', 'peugeot_pars', 'samand', 'tiba2', 'l90',
+  'flag_pole', 'wall_flag', 'photo_frame',
 ]);
 const VALID_MOODS = new Set<LightingMood>(['day', 'sunset', 'night']);
 
@@ -654,7 +655,14 @@ export function areMapsIdenticalExceptRuntime(
   for (let i = 0; i < a.furniture.length; i++) {
     const fa = a.furniture[i];
     const fb = b.furniture[i];
-    const isCarPoseOnly = allowCarPose && fa.kind === 'pride_car' && fb.kind === 'pride_car';
+    const isCarPoseOnly =
+      allowCarPose &&
+      fa.kind === fb.kind &&
+      (fa.kind === 'pride_car' ||
+        fa.kind === 'peugeot_pars' ||
+        fa.kind === 'samand' ||
+        fa.kind === 'tiba2' ||
+        fa.kind === 'l90');
     if (
       fa.id !== fb.id ||
       fa.kind !== fb.kind ||

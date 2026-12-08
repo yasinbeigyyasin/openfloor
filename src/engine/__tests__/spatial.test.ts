@@ -6339,4 +6339,200 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
         .length,
     ).toBe(8);
   });
+
+  it('69. Iranian drivable car lineup (Peugeot Pars, Samand LX, Tiba 2 Hatchback, Tondar L90) — catalog, 3D grounding, physics, patch & playOnly multiplayer sync', async () => {
+    const THREE = await import('three');
+    const {
+      CAR_SPECS,
+      DRIVABLE_CAR_KINDS,
+      getCarDisplayName,
+      isDrivableCarKind,
+    } = await import('../../../shared/carKinds');
+    const { buildIranCarModel } = await import('../iranCarsModel');
+    const { FURNITURE_CATALOG } = await import('../builderCatalog');
+    const {
+      computeCarExitPoint,
+      createCarDriveState,
+      stepCarPhysics,
+    } = await import('../carPhysics');
+    const { isAlwaysVisibleInRoom } = await import('../roomCulling');
+    const { areMapsIdenticalExceptRuntime } = await import('../../maps');
+
+    const newKinds = ['peugeot_pars', 'samand', 'tiba2', 'l90'] as const;
+    expect(DRIVABLE_CAR_KINDS).toEqual(['pride_car', ...newKinds]);
+
+    for (const kind of DRIVABLE_CAR_KINDS) {
+      expect(isDrivableCarKind(kind)).toBe(true);
+      expect(isAlwaysVisibleInRoom({ kind })).toBe(true);
+      const cat = FURNITURE_CATALOG.find((c) => c.kind === kind);
+      expect(cat, `catalog entry for ${kind}`).toBeDefined();
+      expect(cat!.category).toBe('vehicles');
+      expect(cat!.solid).toBe(true);
+      expect(getCarDisplayName(kind, 'fa').length).toBeGreaterThan(2);
+      expect(getCarDisplayName(kind, 'en').length).toBeGreaterThan(2);
+    }
+    expect(isDrivableCarKind('sofa')).toBe(false);
+
+    // 3D models: grounded at y = 0, full CarRig3D handles, lightweight mesh count, night & ghost modes
+    const heights: Record<string, number> = {};
+    const lengths: Record<string, number> = {};
+    for (const kind of newKinds) {
+      const spec = CAR_SPECS[kind];
+      const dayRig = buildIranCarModel(kind, {
+        lengthM: spec.lengthM,
+        widthM: spec.widthM,
+        color: spec.defaultColor,
+        accent: spec.defaultAccent,
+        mood: 'day',
+      });
+      expect(dayRig.frontSteerPivots.length).toBe(2);
+      expect(dayRig.wheelSpinGroups.length).toBe(4);
+      expect(dayRig.steeringWheelPivot).toBeDefined();
+      expect(dayRig.steeringWheelPivot.position.z).toBeLessThan(0); // left-hand driver side
+      expect(dayRig.rearAxleX).toBeLessThan(0);
+      expect(dayRig.halfTrackZ).toBeGreaterThan(0.5);
+      expect(dayRig.wheelRadius).toBeGreaterThan(0.25);
+
+      let meshCount = 0;
+      dayRig.group.traverse((obj) => {
+        if ((obj as import('three').Mesh).isMesh) meshCount++;
+      });
+      expect(meshCount).toBeGreaterThan(25);
+      expect(meshCount).toBeLessThan(180);
+
+      dayRig.group.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(dayRig.group);
+      expect(Number.isFinite(box.min.y) && Number.isFinite(box.max.y)).toBe(true);
+      expect(Math.abs(box.min.y)).toBeLessThan(0.02); // tires touch ground y=0
+      heights[kind] = box.max.y - box.min.y;
+      lengths[kind] = box.max.x - box.min.x;
+      expect(lengths[kind]).toBeGreaterThan(spec.lengthM * 0.92);
+      expect(lengths[kind]).toBeLessThan(spec.lengthM * 1.12);
+
+      // Night lighting raises taillight emissive intensity; ghost makes materials translucent
+      const nightRig = buildIranCarModel(kind, {
+        lengthM: spec.lengthM,
+        widthM: spec.widthM,
+        mood: 'night',
+      });
+      expect(nightRig.brakeLightMat.emissiveIntensity).toBeGreaterThan(
+        dayRig.brakeLightMat.emissiveIntensity,
+      );
+
+      const ghostRig = buildIranCarModel(kind, {
+        lengthM: spec.lengthM,
+        widthM: spec.widthM,
+        ghost: true,
+      });
+      expect(ghostRig.brakeLightMat.transparent).toBe(true);
+      expect(ghostRig.brakeLightMat.opacity).toBeLessThan(0.8);
+    }
+
+    // Silhouette differentiation: Pars is longer than Tiba 2 hatchback; L90 is taller than Pars
+    expect(lengths.peugeot_pars).toBeGreaterThan(lengths.tiba2 + 0.4);
+    expect(heights.l90).toBeGreaterThan(heights.peugeot_pars + 0.08);
+
+    // Per-model arcade physics tuning & exit point computation
+    const testMap = cloneMap(getMap('blank'));
+    testMap.walls = [];
+    testMap.furniture = DRIVABLE_CAR_KINDS.map((kind, idx) => ({
+      id: `car_${kind}`,
+      kind,
+      x: 400,
+      y: 350 + idx * 200,
+      w: CAR_SPECS[kind].wPx,
+      h: CAR_SPECS[kind].hPx,
+      rotation: 0,
+      solid: true,
+      color: CAR_SPECS[kind].defaultColor,
+      accent: CAR_SPECS[kind].defaultAccent,
+    }));
+
+    const simulateLaunch = (kind: (typeof DRIVABLE_CAR_KINDS)[number]) => {
+      const item = testMap.furniture.find((f) => f.kind === kind)!;
+      const st = createCarDriveState(item);
+      for (let i = 0; i < 90; i++) {
+        stepCarPhysics(
+          st,
+          { throttle: 1, brake: 0, steer: 0, handbrake: false },
+          testMap,
+          1 / 60,
+        );
+      }
+      return st;
+    };
+    const prideAfter = simulateLaunch('pride_car');
+    const parsAfter = simulateLaunch('peugeot_pars');
+    expect(parsAfter.forwardSpeedMps).toBeGreaterThan(prideAfter.forwardSpeedMps + 1.0);
+
+    // Tiba 2 turns more sharply than heavier Samand LX
+    const tibaItem = testMap.furniture.find((f) => f.kind === 'tiba2')!;
+    const samandItem = testMap.furniture.find((f) => f.kind === 'samand')!;
+    const tibaSt = createCarDriveState(tibaItem);
+    const samandSt = createCarDriveState(samandItem);
+    for (let i = 0; i < 45; i++) {
+      stepCarPhysics(tibaSt, { throttle: 0.7, brake: 0, steer: 1, handbrake: false }, testMap, 1 / 60);
+      stepCarPhysics(samandSt, { throttle: 0.7, brake: 0, steer: 1, handbrake: false }, testMap, 1 / 60);
+    }
+    expect(Math.abs(tibaSt.steerAngle)).toBeGreaterThan(Math.abs(samandSt.steerAngle));
+    const exitPt = computeCarExitPoint(testMap, tibaSt);
+    expect(Number.isFinite(exitPt.x) && Number.isFinite(exitPt.y)).toBe(true);
+
+    // Map patch round-trip & runtime-only pose diff
+    const patch = toCustomMapPatch(testMap);
+    const restored = applyCustomMapPatch(patch);
+    expect(restored.furniture.map((f) => f.kind)).toEqual([...DRIVABLE_CAR_KINDS]);
+    const moved = cloneMap(restored);
+    moved.furniture.find((f) => f.id === 'car_peugeot_pars')!.x += 120;
+    moved.furniture.find((f) => f.id === 'car_l90')!.rotation = 0.75;
+    expect(areMapsIdenticalExceptRuntime(restored, moved)).toBe(true);
+
+    // RoomManager playOnly car_pose broadcast + persistence for late joiners on new car kinds
+    const rm = new RoomManager({ playOnly: true, lockedMap: patch });
+    const peerBMessages: Array<Record<string, unknown>> = [];
+    const peerCMessages: Array<Record<string, unknown>> = [];
+    const sA = { readyState: 1, send: () => {} } as unknown as import('ws').WebSocket;
+    const sB = {
+      readyState: 1,
+      send: (s: string) => peerBMessages.push(JSON.parse(s) as Record<string, unknown>),
+    } as unknown as import('ws').WebSocket;
+    const sC = {
+      readyState: 1,
+      send: (s: string) => peerCMessages.push(JSON.parse(s) as Record<string, unknown>),
+    } as unknown as import('ws').WebSocket;
+
+    rm.handleMessage(sA, JSON.stringify({ type: 'join', roomId: 'r_cars', name: 'Driver', mapId: 'blank' }));
+    rm.handleMessage(sB, JSON.stringify({ type: 'join', roomId: 'r_cars', name: 'Viewer', mapId: 'blank' }));
+    rm.handleMessage(
+      sA,
+      JSON.stringify({
+        type: 'car_pose',
+        carId: 'car_peugeot_pars',
+        x: 780,
+        y: 620,
+        rotation: 1.12,
+        vx: 150,
+        vy: 40,
+        steerAngle: -0.25,
+        speedMps: 11.4,
+        driftIntensity: 0.65,
+        driving: true,
+      }),
+    );
+
+    const rel = peerBMessages.find((m) => m.type === 'car_pose' && m.carId === 'car_peugeot_pars');
+    expect(rel).toBeDefined();
+    expect(rel!.x).toBe(780);
+    expect(rel!.y).toBe(620);
+
+    // Late joiner sees Peugeot Pars parked at its newly driven position
+    rm.handleMessage(sC, JSON.stringify({ type: 'join', roomId: 'r_cars', name: 'Late', mapId: 'blank' }));
+    const welcomeC = peerCMessages.find((m) => m.type === 'welcome') as
+      | { customMap?: { furniture?: Array<{ id: string; kind: string; x: number; y: number; w: number; h: number }> } }
+      | undefined;
+    const parsPersisted = welcomeC?.customMap?.furniture?.find((f) => f.id === 'car_peugeot_pars');
+    expect(parsPersisted).toBeDefined();
+    expect(parsPersisted!.x + parsPersisted!.w * 0.5).toBeCloseTo(780, 0);
+    expect(parsPersisted!.y + parsPersisted!.h * 0.5).toBeCloseTo(620, 0);
+  });
 });

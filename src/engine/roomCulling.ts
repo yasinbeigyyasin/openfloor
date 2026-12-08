@@ -40,6 +40,10 @@ const STRUCTURAL_KINDS = new Set<string>([
   'canopy',
   'pillar',
   'pride_car',
+  'peugeot_pars',
+  'samand',
+  'tiba2',
+  'l90',
   'wall_flag',
   'flag_pole',
 ]);

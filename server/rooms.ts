@@ -14,6 +14,7 @@ import {
   type UserStatus,
 } from '../shared/protocol.js';
 import { sanitizePhotoImageUrl } from '../shared/photoFrame.js';
+import { isDrivableCarKind } from '../shared/carKinds.js';
 import {
   decodeClientVoiceFrame,
   encodeServerVoiceFrame,
@@ -82,7 +83,7 @@ export function applyRuntimeOnlyPatch(
       return cur;
     }
 
-    if (cur.kind === 'pride_car') {
+    if (isDrivableCarKind(cur.kind)) {
       const nx = clampFinite(inc.x, 0, MAX_COORD_X, cur.x);
       const ny = clampFinite(inc.y, 0, MAX_COORD_Y, cur.y);
       const nr =
@@ -510,7 +511,7 @@ export class RoomManager {
 
         // Persist exact car corner position in room.customMap so late joiners see where it is parked
         if (room.customMap) {
-          const f = room.customMap.furniture.find((it) => it.id === carId && it.kind === 'pride_car');
+          const f = room.customMap.furniture.find((it) => it.id === carId && isDrivableCarKind(it.kind));
           if (!f && this.playOnly) return;
           if (f) {
             f.x = Number((cx - f.w * 0.5).toFixed(1));

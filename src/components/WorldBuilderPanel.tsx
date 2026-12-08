@@ -33,6 +33,7 @@ import {
   X,
 } from 'lucide-react';
 import type { LightingMood, MapId } from '../../shared/protocol';
+import { CAR_SPECS, isDrivableCarKind } from '../../shared/carKinds';
 import {
   computeFrameDimensionsForAspect,
   PHOTO_FRAME_FINISHES,
@@ -2865,49 +2866,60 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
               })}
             </div>
 
-            {config.furnitureKind === 'pride_car' && (
-              <div className="space-y-2">
-                <div className="rounded-xl border border-amber-300/60 bg-amber-50/90 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-amber-950">
-                  {locale === 'fa'
-                    ? '🚗 پراید ۱۳۱ قابل رانندگی و دریفت! پس از قرار دادن و خروج از حالت ساخت، رویش کلیک کنید یا با E سوار شوید. (WASD رانندگی · Space ترمز دستی/دریفت)'
-                    : '🚗 Drivable Pride 131 sedan! Exit Build Mode and click the car or press E to drive. (WASD steer · Space handbrake drift)'}
-                </div>
-                <div className="rounded-xl border border-[var(--color-border)] bg-white/80 p-2">
-                  <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold text-[var(--color-ink-muted)]">
-                    <span>{locale === 'fa' ? 'رنگ بدنه پراید' : 'Pride paint presets'}</span>
-                    <span className="text-[var(--color-ink)]" dir="ltr">
-                      {config.color.toUpperCase()}
-                    </span>
+            {isDrivableCarKind(config.furnitureKind) && (() => {
+              const carSpec = CAR_SPECS[config.furnitureKind];
+              const carTitle = locale === 'fa' ? carSpec.shortFa : carSpec.shortEn;
+              const speedTag = Math.round((carSpec.maxFwdMps / 16.2) * 100);
+              const steerTag = Math.round((carSpec.maxSteer / 0.56) * 100);
+              return (
+                <div className="space-y-2">
+                  <div className="rounded-xl border border-amber-300/60 bg-amber-50/90 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-amber-950">
+                    {locale === 'fa'
+                      ? `${carSpec.icon} ${carTitle} قابل رانندگی و دریفت! پس از قرار دادن و خروج از حالت ساخت، رویش کلیک کنید یا با E سوار شوید. (WASD رانندگی · Space ترمز دستی/دریفت)`
+                      : `${carSpec.icon} Drivable ${carTitle}! Exit Build Mode and click the car or press E to drive. (WASD steer · Space handbrake drift)`}
+                    <div className="mt-1 flex flex-wrap gap-2 text-[9.5px] font-semibold text-amber-900/85">
+                      <span>
+                        {locale === 'fa' ? `سرعت: ${speedTag}%` : `Speed: ${speedTag}%`}
+                      </span>
+                      <span>·</span>
+                      <span>
+                        {locale === 'fa' ? `فرمان‌پذیری: ${steerTag}%` : `Handling: ${steerTag}%`}
+                      </span>
+                      <span>·</span>
+                      <span dir="ltr">
+                        {carSpec.lengthM.toFixed(2)}×{carSpec.widthM.toFixed(2)}m
+                      </span>
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {[
-                      { hex: '#F2F4F7', fa: 'سفید روغنی', en: 'Classic White' },
-                      { hex: '#1B1F24', fa: 'مشکی متالیک', en: 'Jet Black' },
-                      { hex: '#C6CCD2', fa: 'نقره‌ای', en: 'Silver' },
-                      { hex: '#5C646D', fa: 'نوک‌مدادی', en: 'Gunmetal' },
-                      { hex: '#1F4B8E', fa: 'آبی کاربنی', en: 'Cobalt Blue' },
-                      { hex: '#B92B27', fa: 'قرمز گیلاسی', en: 'Cherry Red' },
-                      { hex: '#EAB308', fa: 'زرد تاکسی', en: 'Taxi Yellow' },
-                      { hex: '#285E4B', fa: 'سبز یشمی', en: 'Jade Green' },
-                      { hex: '#C8B99B', fa: 'بژ اطلسی', en: 'Champagne Beige' },
-                    ].map((pc) => (
-                      <button
-                        key={pc.hex}
-                        type="button"
-                        title={locale === 'fa' ? pc.fa : pc.en}
-                        onClick={() => onChangeConfig({ color: pc.hex })}
-                        className={`h-6 w-6 rounded-full border-2 transition cursor-pointer ${
-                          config.color.toUpperCase() === pc.hex.toUpperCase()
-                            ? 'scale-110 border-[var(--color-ink)] shadow-sm'
-                            : 'border-black/15 hover:scale-105'
-                        }`}
-                        style={{ backgroundColor: pc.hex }}
-                      />
-                    ))}
+                  <div className="rounded-xl border border-[var(--color-border)] bg-white/80 p-2">
+                    <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold text-[var(--color-ink-muted)]">
+                      <span>
+                        {locale === 'fa' ? `رنگ بدنه ${carTitle}` : `${carTitle} paint presets`}
+                      </span>
+                      <span className="text-[var(--color-ink)]" dir="ltr">
+                        {config.color.toUpperCase()}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {carSpec.colorPresets.map((pc) => (
+                        <button
+                          key={pc.hex}
+                          type="button"
+                          title={locale === 'fa' ? pc.fa : pc.en}
+                          onClick={() => onChangeConfig({ color: pc.hex })}
+                          className={`h-6 w-6 rounded-full border-2 transition cursor-pointer ${
+                            config.color.toUpperCase() === pc.hex.toUpperCase()
+                              ? 'scale-110 border-[var(--color-ink)] shadow-sm'
+                              : 'border-black/15 hover:scale-105'
+                          }`}
+                          style={{ backgroundColor: pc.hex }}
+                        />
+                      ))}
+                    </div>
                   </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             {isDoorKind(config.furnitureKind) && (
               <div className="space-y-2">

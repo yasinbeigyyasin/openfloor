@@ -1,5 +1,15 @@
 import type { FurnitureItem, MapDefinition, StoryLevel } from '../maps/types';
+import {
+  CAR_SPECS,
+  DRIVABLE_CAR_KINDS,
+  getCarDisplayName,
+  isDrivableCarKind,
+  type DrivableCarKind,
+} from '../../shared/carKinds';
 import { getMapPxPerMeter, isDoorClosed, resolveCollisions } from './geometry';
+
+export { CAR_SPECS, DRIVABLE_CAR_KINDS, getCarDisplayName, isDrivableCarKind };
+export type { DrivableCarKind };
 
 export interface CarInput {
   /** Forward throttle (0..1) */
@@ -14,6 +24,8 @@ export interface CarInput {
 
 export interface CarDriveState {
   carId: string;
+  /** Vehicle model kind (drives per-model accel, top speed, steering & drift feel) */
+  carKind: DrivableCarKind;
   /** Center X in map pixel coordinates */
   x: number;
   /** Center Y in map pixel coordinates */
@@ -59,14 +71,12 @@ export interface CarDriveState {
   h: number;
 }
 
-export function isDrivableCarKind(kind: string): boolean {
-  return kind === 'pride_car';
-}
-
 export function createCarDriveState(item: FurnitureItem): CarDriveState {
   const lvl: StoryLevel = item.level === 2 ? 2 : item.level === 1 ? 1 : 0;
+  const carKind: DrivableCarKind = isDrivableCarKind(item.kind) ? item.kind : 'pride_car';
   return {
     carId: item.id,
+    carKind,
     x: item.x + item.w / 2,
     y: item.y + item.h / 2,
     heading: item.rotation ?? 0,
@@ -290,16 +300,19 @@ export function stepCarPhysics(
   let vFwd = vxM * fx + vyM * fy;
   let vLat = vxM * rx + vyM * ry;
 
+  // Per-model arcade tuning (Pride 131 preserves exact baseline: 0.56 / 16.2 / 11.8 / 1.0)
+  const spec = CAR_SPECS[state.carKind ?? 'pride_car'] ?? CAR_SPECS.pride_car;
+
   // Responsive steering angle for visual front wheels & turn rate
-  const maxSteer = 0.56;
+  const maxSteer = spec.maxSteer;
   const targetSteer = Math.max(-1, Math.min(1, input.steer)) * maxSteer;
   const steerLerp = 1 - Math.exp(-(Math.abs(targetSteer) > 0.01 ? 11.5 : 13.5) * dt);
   state.steerAngle += (targetSteer - state.steerAngle) * steerLerp;
 
-  // Longitudinal engine / brake / reverse / handbrake forces (tuned for zippy fun Pride feel!)
-  const maxFwdMps = 16.2; // ~58 km/h visual (feels ~85 km/h in courtyard scale)
+  // Longitudinal engine / brake / reverse / handbrake forces
+  const maxFwdMps = spec.maxFwdMps;
   const maxRevMps = 5.4;
-  const engineAccel = 11.8;
+  const engineAccel = spec.engineAccel;
   const revAccel = 7.4;
   const brakeDecel = 17.5;
   const handbrakeDecel = 4.6; // keeps enough momentum to hold long smoky drifts!
@@ -395,11 +408,8 @@ export function stepCarPhysics(
   vLat = vxM * nrx + vyM * nry;
 
   // Lateral tire friction: low when drifting/handbraking (smoky sideways slide!), crisp otherwise
-  const lateralGrip = hb
-    ? 1.25
-    : driftingNow
-      ? 2.25
-      : 7.4;
+  const lateralGrip =
+    (hb ? 1.25 : driftingNow ? 2.25 : 7.4) * spec.rearGripScale;
   vLat *= Math.exp(-lateralGrip * dt);
 
   // Subtle forward push from engine during wide drift so the Pride powers cleanly around corners

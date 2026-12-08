@@ -159,6 +159,10 @@ export const FURNITURE_CATALOG: FurniturePreset[] = [
 
   // Vehicles (قابل رانندگی و دریفت!)
   { kind: 'pride_car', nameFa: 'ماشین پراید ۱۳۱ (قابل دریفت)', nameEn: 'Pride 131 Sedan (Drivable)', category: 'vehicles', w: 174, h: 72, solid: true, defaultColor: '#F2F4F7', defaultAccent: '#1F2328', icon: '🚗' },
+  { kind: 'peugeot_pars', nameFa: 'پژو پارس ELX (قابل دریفت)', nameEn: 'Peugeot Pars ELX (Drivable)', category: 'vehicles', w: 198, h: 76, solid: true, defaultColor: '#F4F5F2', defaultAccent: '#1D2024', icon: '🚘' },
+  { kind: 'samand', nameFa: 'سمند LX (قابل دریفت)', nameEn: 'IKCO Samand LX (Drivable)', category: 'vehicles', w: 194, h: 77, solid: true, defaultColor: '#C6CCD2', defaultAccent: '#22262B', icon: '🚙' },
+  { kind: 'tiba2', nameFa: 'تیبا ۲ هاچ‌بک (قابل دریفت)', nameEn: 'Saipa Tiba 2 Hatchback (Drivable)', category: 'vehicles', w: 173, h: 73, solid: true, defaultColor: '#F2F3F0', defaultAccent: '#20242A', icon: '🚗' },
+  { kind: 'l90', nameFa: 'ال ۹۰ / تندر ۹۰ (قابل دریفت)', nameEn: 'Renault Tondar L90 (Drivable)', category: 'vehicles', w: 189, h: 78, solid: true, defaultColor: '#F3F4F1', defaultAccent: '#24282E', icon: '🚘' },
 ];
 
 export interface WallPreset {

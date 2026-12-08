@@ -2428,6 +2428,148 @@ function drawFurniture(ctx: CanvasRenderingContext2D, item: FurnitureItem) {
       break;
     }
 
+    case 'peugeot_pars':
+    case 'samand':
+    case 'tiba2':
+    case 'l90': {
+      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+      ctx.rotate(item.rotation ?? 0);
+      const cw = item.w;
+      const ch = item.h;
+      const isHatch = item.kind === 'tiba2';
+      const isPars = item.kind === 'peugeot_pars';
+      const isSamand = item.kind === 'samand';
+      const isL90 = item.kind === 'l90';
+      const defaultBody = isSamand ? '#C6CCD2' : '#F3F4F1';
+      const bodyCol = item.color ?? defaultBody;
+      const trimCol = item.accent ?? '#1F2328';
+
+      // Ground drop shadow
+      ctx.fillStyle = 'rgba(0,0,0,0.24)';
+      roundRectPath(ctx, -cw / 2 + 3, -ch / 2 + 4, cw, ch, isPars ? 13 : isL90 ? 9 : 11);
+      ctx.fill();
+
+      // 4 subtle protruding tire edges
+      ctx.fillStyle = '#181A1D';
+      const tireW = cw * 0.155;
+      ctx.fillRect(cw * 0.21, -ch / 2 - 2.5, tireW, 4);
+      ctx.fillRect(cw * 0.21, ch / 2 - 1.5, tireW, 4);
+      ctx.fillRect(-cw * 0.35, -ch / 2 - 2.5, tireW, 4);
+      ctx.fillRect(-cw * 0.35, ch / 2 - 1.5, tireW, 4);
+
+      // Sculpted body outline (+X = front)
+      const bodyRadius = isPars ? 12 : isHatch ? 11 : isSamand ? 10 : 8;
+      ctx.fillStyle = bodyCol;
+      ctx.strokeStyle = 'rgba(20,24,30,0.48)';
+      ctx.lineWidth = 1.6;
+      roundRectPath(ctx, -cw / 2 + 2, -ch / 2 + 1, cw - 4, ch - 2, bodyRadius);
+      ctx.fill();
+      ctx.stroke();
+
+      // Protective bumper rub strip on Pars & L90
+      if (isPars || isL90) {
+        ctx.fillStyle = trimCol;
+        ctx.fillRect(cw / 2 - 4, -ch * 0.44, 3, ch * 0.88);
+        ctx.fillRect(-cw / 2 + 1, -ch * 0.44, 3, ch * 0.88);
+      }
+
+      // Hood sculpting creases (bold V-ribs on Samand, sleek on Pars)
+      ctx.strokeStyle = isSamand ? 'rgba(0,0,0,0.22)' : 'rgba(0,0,0,0.12)';
+      ctx.lineWidth = isSamand ? 1.5 : 1;
+      ctx.beginPath();
+      ctx.moveTo(cw * 0.16, -ch * (isSamand ? 0.27 : 0.23));
+      ctx.lineTo(cw * 0.44, -ch * (isSamand ? 0.19 : 0.21));
+      ctx.moveTo(cw * 0.16, ch * (isSamand ? 0.27 : 0.23));
+      ctx.lineTo(cw * 0.44, ch * (isSamand ? 0.19 : 0.21));
+      ctx.stroke();
+
+      // Windshield & rear window glass (hatchback Tiba 2 stretches roof almost to the rear!)
+      ctx.fillStyle = '#2F4A5E';
+      const wsStart = isL90 ? 0.06 : isPars ? 0.03 : 0.04;
+      const wsLen = isPars ? 0.16 : 0.14;
+      roundRectPath(ctx, cw * wsStart, -ch * 0.4, cw * wsLen, ch * 0.8, 4);
+      ctx.fill();
+
+      const rwStart = isHatch ? -0.45 : isPars ? -0.35 : -0.33;
+      const rwLen = isHatch ? 0.13 : isPars ? 0.14 : 0.11;
+      roundRectPath(ctx, cw * rwStart, -ch * 0.39, cw * rwLen, ch * 0.78, 3);
+      ctx.fill();
+
+      // Cabin roof panel
+      ctx.fillStyle = bodyCol;
+      ctx.strokeStyle = 'rgba(20,24,30,0.3)';
+      ctx.lineWidth = 1.2;
+      const roofX = isHatch ? -0.34 : isL90 ? -0.24 : -0.23;
+      const roofW = isHatch ? 0.39 : isL90 ? 0.32 : 0.28;
+      roundRectPath(ctx, cw * roofX, -ch * (isL90 ? 0.39 : 0.36), cw * roofW, ch * (isL90 ? 0.78 : 0.72), 5);
+      ctx.fill();
+      ctx.stroke();
+
+      // Hatchback roof spoiler + rear wiper on Tiba 2; subtle lip on Samand LX
+      if (isHatch) {
+        ctx.fillStyle = bodyCol;
+        ctx.strokeStyle = 'rgba(0,0,0,0.32)';
+        roundRectPath(ctx, -cw * 0.38, -ch * 0.37, cw * 0.06, ch * 0.74, 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.strokeStyle = trimCol;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(-cw * 0.44, 0);
+        ctx.lineTo(-cw * 0.41, ch * 0.18);
+        ctx.stroke();
+      } else if (isSamand) {
+        ctx.fillStyle = 'rgba(0,0,0,0.16)';
+        ctx.fillRect(-cw / 2 + 6, -ch * 0.4, 4, ch * 0.8);
+      }
+
+      // Chrome trunk bar on Samand & L90
+      if (isSamand || isL90) {
+        ctx.fillStyle = '#E2E8F0';
+        ctx.fillRect(-cw / 2 + 4, -ch * 0.28, 2.2, ch * 0.56);
+      }
+
+      // Roof antenna (slanted front wire on L90 & Pars, rear on Tiba 2)
+      if (isL90 || isPars || isHatch) {
+        ctx.strokeStyle = '#1E293B';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        const ax = isHatch ? -cw * 0.28 : cw * 0.01;
+        ctx.moveTo(ax, 0);
+        ctx.lineTo(ax - (isL90 ? 11 : 7), 0);
+        ctx.stroke();
+      }
+
+      // Body-colored wing mirrors
+      ctx.fillStyle = bodyCol;
+      ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+      ctx.lineWidth = 0.9;
+      ctx.fillRect(cw * 0.09, -ch / 2 - 5.5, 8, 5.5);
+      ctx.strokeRect(cw * 0.09, -ch / 2 - 5.5, 8, 5.5);
+      ctx.fillRect(cw * 0.09, ch / 2, 8, 5.5);
+      ctx.strokeRect(cw * 0.09, ch / 2, 8, 5.5);
+
+      // Front headlights + grille accent
+      ctx.fillStyle = '#FFF7D1';
+      const hlLen = isPars ? 0.24 : 0.22;
+      ctx.fillRect(cw / 2 - 6, -ch * 0.4, 4.5, ch * hlLen);
+      ctx.fillRect(cw / 2 - 6, ch * (0.4 - hlLen), 4.5, ch * hlLen);
+      ctx.fillStyle = isL90 || isSamand ? '#E2E8F0' : trimCol;
+      ctx.fillRect(cw / 2 - 4, -ch * 0.16, 2.5, ch * 0.32);
+
+      // Rear taillights (distinct widths per model)
+      ctx.fillStyle = '#DC2626';
+      const tlFrac = isSamand ? 0.28 : isPars ? 0.24 : 0.18;
+      ctx.fillRect(-cw / 2 + 2, -ch * 0.43, 4.5, ch * tlFrac);
+      ctx.fillRect(-cw / 2 + 2, ch * (0.43 - tlFrac), 4.5, ch * tlFrac);
+      if (isPars) {
+        ctx.fillStyle = '#F1F5F9';
+        ctx.fillRect(-cw / 2 + 2, -ch * 0.34, 2.2, ch * 0.12);
+        ctx.fillRect(-cw / 2 + 2, ch * 0.22, 2.2, ch * 0.12);
+      }
+      break;
+    }
+
     case 'soccer_goal': {
       ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
       ctx.rotate(item.rotation ?? 0);
