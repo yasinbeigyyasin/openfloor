@@ -224,6 +224,8 @@ export interface World3DRenderParams {
   cameraState: Camera3DState;
   self: RenderPeer;
   selfElevM?: number;
+  /** Smooth first-person landing knee-bend dip in meters (>= 0, subtracted from eye height) */
+  selfLandDipM?: number;
   peers: RenderPeer[];
   demoEnabled: boolean;
   demoSources: RenderDemoSource[];
@@ -303,6 +305,8 @@ interface AvatarRig {
   targetLookPitch: number;
   nextLookAt: number;
   isTeacher: boolean;
+  /** 0 → on the ground, 1 → fully airborne (drives the tucked-leg jump pose) */
+  jumpBlend: number;
 }
 
 interface AnimatedFountain {
@@ -666,8 +670,17 @@ export class World3DEngine {
     built: boolean;
     visible: boolean;
     closeAfterSec: number;
+    /** Incrementally builds the room with a strict per-frame time budget; returns true when fully baked. */
+    materializeStep: (budgetMs: number) => boolean;
+    /** Builds the whole room in one shot (only used when the player already stands inside it). */
     materialize: () => void;
+    /** Keep-alive countdown while the room is still time-slicing in across frames. */
+    buildHoldSec?: number;
   }> = [];
+  /** Classrooms currently being time-sliced in over several frames (door swing overlaps the build). */
+  private roomsBuilding = new Set<number>();
+  /** O(1) doorway centre lookup (map px) used by the door-portal line-of-sight culling. */
+  private doorPortalCenters = new Map<string, { x: number; y: number }>();
   private readonly peerLastElev = new Map<string, number>();
   private lastWidth = 0;
   private lastHeight = 0;
@@ -1732,6 +1745,7 @@ export class World3DEngine {
    *  - Deferred custom `photo_frame` image textures (`lazyPhotoFrames`)
    */
   private applyViewFrustumStreamingAndCulling(ctx: {
+    map: MapDefinition;
     buildMode: boolean;
     isFirstPerson: boolean;
     isEcoNow: boolean;
@@ -1811,10 +1825,42 @@ export class World3DEngine {
               })
             : Math.hypot(rCx - pxM, rCz - pzM) <= maxRoomDist;
 
-        const shouldShow = playerInside || (anyDoorOpen && inView);
+        // Door-portal line-of-sight: an open classroom door behind a hallway wall (or 40m away) no
+        // longer drags its whole interior into the render pass. Only the doorway we can actually
+        // see through reveals the interior (plus a generous distance keep-alive).
+        let doorVisibleThrough = false;
+        if (anyDoorOpen && inView && !playerInside) {
+          if (frustumOn && Math.hypot(rCx - pxM, rCz - pzM) > 26) {
+            for (let d = 0; d < lr.room.doorIds.length; d++) {
+              const portal = this.doorPortalCenters.get(lr.room.doorIds[d]);
+              if (!portal) {
+                doorVisibleThrough = true;
+                break;
+              }
+              if (!ctx.isDoorOpenFast(lr.room.doorIds[d])) continue;
+              if (
+                !hasWallOrClosedDoorBetween(
+                  ctx.map,
+                  ctx.selfX,
+                  ctx.selfY,
+                  portal.x,
+                  portal.y,
+                  lr.room.level,
+                )
+              ) {
+                doorVisibleThrough = true;
+                break;
+              }
+            }
+          } else {
+            doorVisibleThrough = true;
+          }
+        }
+
+        const shouldShow = playerInside || (anyDoorOpen && inView && doorVisibleThrough);
         if (shouldShow) {
           lr.closeAfterSec = Number.POSITIVE_INFINITY;
-          if (!lr.built) {
+          if (!lr.built && !this.roomsBuilding.has(i)) {
             if (playerInside) {
               // Materialize immediately when player is standing inside the room!
               lr.materialize();
@@ -1825,20 +1871,12 @@ export class World3DEngine {
               visibilityChanged = true;
               visible++;
             } else {
-              const roomRef = lr;
-              streamCandidates.push({
-                priority: this.viewFrustum.computeStreamPriority(rCx, rCz),
-                cost: 1,
-                item: () => {
-                  if (roomRef.built) return;
-                  roomRef.materialize();
-                  if (this.ecoLambertActive) this.applyEcoLambertToSubtree(roomRef.group, true);
-                  roomRef.built = true;
-                  roomRef.group.visible = true;
-                  roomRef.visible = true;
-                  this.shadowDirty = true;
-                },
-              });
+              // Start time-sliced construction instead of building 50+ desks in a single frame:
+              // the classroom fades in while the door is still swinging, with no FPS cliff.
+              visibilityChanged = true;
+              this.roomsBuilding.add(i);
+              lr.group.visible = true;
+              lr.visible = true;
               deferred++;
             }
           } else {
@@ -1850,6 +1888,12 @@ export class World3DEngine {
             visible++;
           }
         } else {
+          // Keep the light/AO sampler aware of the open room while it is still time-slicing in,
+          // and never drop a half-built interior out of the render mid-construction.
+          if (!lr.built || this.roomsBuilding.has(i)) {
+            deferred++;
+            continue;
+          }
           this.closedRoomIds.add(lr.room.id);
           if (lr.visible) {
             // Hide immediately when rotated out of camera view; keep 0.42s swing-close grace only when watching a door shut!
@@ -2389,6 +2433,7 @@ export class World3DEngine {
       buildLevel = 0,
       showUpperFloor = true,
       selfElevM,
+      selfLandDipM = 0,
       builderPreview,
       selectedTarget,
       eraseHoverTarget,
@@ -2857,8 +2902,12 @@ export class World3DEngine {
         typeof selfElevM === 'number'
           ? selfElevM
           : getFloorElevation(map, self.renderX, self.renderY);
-      const targetEyeY = baseLift + (self.sittingSeatId ? 1.16 : 1.58);
-      const eyeAlpha = 1 - Math.exp(-12 * rDt);
+      const jumpLift = self.jumpY && Number.isFinite(self.jumpY) ? Math.max(0, self.jumpY) : 0;
+      const dipLift = selfLandDipM > 0 ? Math.min(0.2, selfLandDipM) : 0;
+      // While airborne the eye height snaps to the physics arc (no lag = no nausea);
+      // the landing knee-bend dip then eases back out on its own spring.
+      const targetEyeY = baseLift + (self.sittingSeatId ? 1.16 : 1.58) + jumpLift - dipLift;
+      const eyeAlpha = 1 - Math.exp(-(jumpLift > 0.01 ? 30 : 12) * rDt);
       this.fpEyeY += (targetEyeY - this.fpEyeY) * eyeAlpha;
 
       // Ultra-subtle walking bob that decays smoothly to exactly 0 whenever you stop
@@ -3022,6 +3071,7 @@ export class World3DEngine {
     // (runs right after camera matrix finalization, before animations, avatars & shadow map pass!)
     this.viewFrustum.updateFromCamera(this.camera);
     const baseCullCounts = this.applyViewFrustumStreamingAndCulling({
+      map,
       buildMode,
       isFirstPerson,
       isEcoNow,
@@ -3053,6 +3103,9 @@ export class World3DEngine {
           cur += diff * doorAlpha;
           if (Math.abs(target - cur) <= 0.002) {
             cur = target;
+            // Only the settled pose invalidates the sun shadow map: re-rendering the whole
+            // 2048² shadow map on EVERY swing frame was the actual door-open FPS spike.
+            this.shadowDirty = true;
           } else {
             stillMoving++;
           }
@@ -3062,10 +3115,33 @@ export class World3DEngine {
             p.pivot.rotation.y = p.openAngle * cur;
             p.pivot.updateMatrix();
           }
-          this.shadowDirty = true;
         }
       }
       this.activeDoorAnims = stillMoving;
+      if (stillMoving === 0) {
+        // Doors came to rest: refresh shadows once so the open doorway casts correct light.
+        this.shadowDirty = true;
+      }
+    }
+
+    // 4a. Continue time-sliced classroom construction (~3.5ms/frame) so opening a door with 50+
+    // desks, chairs & whiteboards never blocks the frame the door animation starts on.
+    if (this.roomsBuilding.size > 0) {
+      const buildBudgetMs = this.graphicsQuality === 'eco' ? 2.2 : 3.5;
+      for (const idx of Array.from(this.roomsBuilding)) {
+        const lr = this.lazyRooms[idx];
+        if (!lr) {
+          this.roomsBuilding.delete(idx);
+          continue;
+        }
+        if (lr.materializeStep(buildBudgetMs)) {
+          lr.built = true;
+          lr.group.visible = lr.visible;
+          if (this.ecoLambertActive) this.applyEcoLambertToSubtree(lr.group, true);
+          this.roomsBuilding.delete(idx);
+          this.shadowDirty = true;
+        }
+      }
     }
 
     // 4b. Live GPU update for active drivable car + headlight beam + pooled drift skid marks & smoke
@@ -3164,6 +3240,7 @@ export class World3DEngine {
         typeof selfElevM === 'number'
           ? selfElevM
           : getFloorElevation(map, self.renderX, self.renderY),
+      jumpY: self.jumpY ?? 0,
       locale,
       timeSec,
       dt: rDt,
@@ -3250,6 +3327,7 @@ export class World3DEngine {
         hovered: hoveredPeerId === p.id,
         visible: peerVisible,
         floorLift: peerFloorLift,
+        jumpY: p.jumpY ?? 0,
         locale,
         timeSec,
         dt: rDt,
@@ -3539,6 +3617,8 @@ export class World3DEngine {
     this.doorAnimEntries.length = 0;
     this.roomCullingIndex = null;
     this.lazyRooms = [];
+    this.roomsBuilding.clear();
+    this.doorPortalCenters.clear();
     this.doorAnimById.clear();
     this.carRigMap.clear();
     this.activeCockpitCarId = null;
@@ -4381,13 +4461,32 @@ export class World3DEngine {
     // Register deferred per-room containers: zero geometry is allocated for closed classrooms until opened!
     if (roomIndex) {
       for (const room of roomIndex.rooms) {
-        const pendingSeats = lazySeatBuckets.get(room.id) ?? [];
-        const pendingFurn = lazyFurnBuckets.get(room.id) ?? [];
-        if (pendingSeats.length === 0 && pendingFurn.length === 0) continue;
+        const bucketSeats = lazySeatBuckets.get(room.id) ?? [];
+        const bucketFurn = lazyFurnBuckets.get(room.id) ?? [];
+        if (bucketSeats.length === 0 && bucketFurn.length === 0) continue;
+        // Own the pending lists locally so the time-sliced builder can keep working across frames
+        const pendingSeats = bucketSeats.slice();
+        const pendingFurn = bucketFurn.slice();
+        bucketSeats.length = 0;
+        bucketFurn.length = 0;
         const roomGroup = new THREE.Group();
         roomGroup.name = `lazy_room_${room.id}`;
         roomGroup.visible = false;
         addToLevelGroup(room.level, roomGroup);
+        let seatCursor = 0;
+        let furnCursor = 0;
+        let finished = false;
+        const finishRoom = () => {
+          finished = true;
+          // Indoor furniture under a roof slab gets baked contact-shadow blobs & zero direct sun shadow:
+          // this removes tens of tiny shadow casters from the sun shadow pass in one shot.
+          this.pruneSmallShadowCasters(roomGroup);
+          this.bakeStaticLayerBatch(roomGroup, room.level, false);
+          roomGroup.updateMatrixWorld(true);
+          roomGroup.traverse((node) => {
+            node.matrixAutoUpdate = false;
+          });
+        };
         this.lazyRooms.push({
           room,
           group: roomGroup,
@@ -4395,20 +4494,31 @@ export class World3DEngine {
           built: false,
           visible: false,
           closeAfterSec: Number.POSITIVE_INFINITY,
+          // Builds the classroom in small slices so opening a door with 50+ desks & chairs
+          // never freezes a single frame (previously all 50 meshes + 2 merge passes hit one frame).
+          materializeStep: (budgetMs: number): boolean => {
+            if (finished) return true;
+            const start = performance.now();
+            while (seatCursor < pendingSeats.length) {
+              mountSeat(pendingSeats[seatCursor++], room.level, roomGroup);
+              if (performance.now() - start >= budgetMs) return false;
+            }
+            while (furnCursor < pendingFurn.length) {
+              mountFurniture(pendingFurn[furnCursor++], roomGroup);
+              if (performance.now() - start >= budgetMs) return false;
+            }
+            finishRoom();
+            return true;
+          },
           materialize: () => {
-            for (let i = 0; i < pendingSeats.length; i++) {
-              mountSeat(pendingSeats[i], room.level, roomGroup);
+            if (finished) return;
+            while (seatCursor < pendingSeats.length) {
+              mountSeat(pendingSeats[seatCursor++], room.level, roomGroup);
             }
-            for (let i = 0; i < pendingFurn.length; i++) {
-              mountFurniture(pendingFurn[i], roomGroup);
+            while (furnCursor < pendingFurn.length) {
+              mountFurniture(pendingFurn[furnCursor++], roomGroup);
             }
-            pendingSeats.length = 0;
-            pendingFurn.length = 0;
-            this.bakeStaticLayerBatch(roomGroup, room.level, false);
-            roomGroup.updateMatrixWorld(true);
-            roomGroup.traverse((node) => {
-              node.matrixAutoUpdate = false;
-            });
+            finishRoom();
           },
         });
       }
@@ -5999,6 +6109,11 @@ export class World3DEngine {
       const initial = ghost ? target : (this.doorAnimProgress.get(item.id) ?? target);
       pivot.rotation.y = openAngle * initial;
       if (!ghost) {
+        // Cache the doorway centre (map px) for zero-allocation door-portal LOS culling
+        this.doorPortalCenters.set(item.id, {
+          x: item.x + item.w * 0.5,
+          y: item.y + item.h * 0.5,
+        });
         let entry = this.doorAnimById.get(item.id);
         if (!entry) {
           entry = { id: item.id, targetOpen, pivots: [] };
@@ -13652,6 +13767,7 @@ export class World3DEngine {
       targetLookPitch: 0,
       nextLookAt: 0,
       isTeacher,
+      jumpBlend: 0,
     };
   }
 
@@ -13677,6 +13793,8 @@ export class World3DEngine {
       hovered: boolean;
       visible: boolean;
       floorLift: number;
+      /** Transient vertical jump offset above the walkable floor (meters, >= 0) */
+      jumpY?: number;
       locale: Locale;
       timeSec: number;
       dt: number;
@@ -13691,6 +13809,7 @@ export class World3DEngine {
       rig.lastZ = opts.y * this.s;
       rig.visualFacing = opts.facing;
       rig.sitBlend = opts.sitting ? 1 : 0;
+      rig.jumpBlend = 0;
       rig.nextLookAt = opts.timeSec + 1.5 + (rig.animSeed % 2.4);
       this.avatarGroup.add(rig.root);
       this.avatarRigs.set(id, rig);
@@ -13774,9 +13893,15 @@ export class World3DEngine {
     const strideCos = Math.cos(wp);
     const walkBounce = (1 - Math.abs(strideCos)) * (0.068 + sprintBoost * 0.032) * move01;
     const talkBounce = Math.abs(Math.sin(t * 5.2 + ph)) * 0.012 * tb * standFactor;
-    const baseY = lerp(walkBounce + talkBounce, -0.24, sb);
+    const jumpY = opts.jumpY && Number.isFinite(opts.jumpY) ? Math.max(0, opts.jumpY) : 0;
+    // Airborne pose blend follows the actual jump arc, decaying instantly on touchdown
+    const targetJumpBlend = jumpY > 0.02 && !opts.sitting ? Math.min(1, jumpY / 0.42 + 0.35) : 0;
+    rig.jumpBlend = lerp(rig.jumpBlend, targetJumpBlend, damp(targetJumpBlend > rig.jumpBlend ? 18 : 12));
+    const jb = rig.jumpBlend;
+    // Legs tuck up under the body while in the air instead of floating straight down
+    const baseY = lerp(walkBounce + talkBounce, -0.24, sb) + jb * 0.085;
 
-    rig.root.position.set(wx, opts.floorLift, wz);
+    rig.root.position.set(wx, opts.floorLift + jumpY, wz);
     rig.root.scale.set(1, 1, 1);
     rig.bodyGroup.position.y = baseY;
     rig.bodyGroup.rotation.y = -rig.visualFacing;
@@ -13807,10 +13932,12 @@ export class World3DEngine {
     // Subtle seated foot tap / natural shift
     const seatFidget = Math.sin(t * 1.45 + ph * 2.3) * 0.028 * sb;
 
-    rig.legL.rotation.z = lerp(walkHipL, 1.48 + seatFidget, sb);
-    rig.legR.rotation.z = lerp(walkHipR, 1.48 - seatFidget, sb);
-    rig.lowerLegL.rotation.z = lerp(walkKneeL, -1.48 - seatFidget, sb);
-    rig.lowerLegR.rotation.z = lerp(walkKneeR, -1.48 + seatFidget, sb);
+    const jumpHipL = 0.62 + Math.sin(t * 8.2 + ph) * 0.06;
+    const jumpHipR = 0.34 + Math.sin(t * 8.2 + ph + 0.9) * 0.06;
+    rig.legL.rotation.z = lerp(lerp(walkHipL, 1.48 + seatFidget, sb), jumpHipL, jb);
+    rig.legR.rotation.z = lerp(lerp(walkHipR, 1.48 - seatFidget, sb), jumpHipR, jb);
+    rig.lowerLegL.rotation.z = lerp(lerp(walkKneeL, -1.48 - seatFidget, sb), -1.05, jb);
+    rig.lowerLegR.rotation.z = lerp(lerp(walkKneeR, -1.48 + seatFidget, sb), -0.72, jb);
 
     // --- Articulated Shoulders & Bent Elbows (idle / walk / sitting note-taking / talking / wave!) ---
     const idleArmBreath = Math.sin(t * 2.0 + ph) * 0.025;
@@ -13856,10 +13983,10 @@ export class World3DEngine {
     const finalElR = lerp(elR, 0.24 + Math.sin(t * 6.4 + 0.6) * 0.12, hb);
     const finalAbdR = lerp(abdR, 0.16 + waveOsc, hb); // +X abducts upward arm outward right (+Z)
 
-    rig.armL.rotation.z = shL;
-    rig.armL.rotation.x = abdL;
-    rig.armR.rotation.z = finalShR;
-    rig.armR.rotation.x = finalAbdR;
+    rig.armL.rotation.z = lerp(shL, 0.34, jb);
+    rig.armL.rotation.x = abdL + jb * 0.42;
+    rig.armR.rotation.z = lerp(finalShR, 0.3, jb);
+    rig.armR.rotation.x = finalAbdR - jb * 0.42;
     rig.forearmL.rotation.z = elL;
     rig.forearmL.rotation.x = 0;
     rig.forearmR.rotation.z = finalElR;
@@ -17058,6 +17185,9 @@ export class World3DEngine {
     const existing = this.textureCache.get(key);
     if (existing) return existing;
     const tex = buildHighResBoardTexture(boardColor, locale, this.maxAniso);
+    // Shared across every classroom whiteboard: opening a second room must NOT re-upload
+    // another multi-megapixel canvas texture to the GPU mid-swing.
+    tex.userData = { ...(tex.userData ?? {}), shared: true };
     this.textureCache.set(key, tex);
     return tex;
   }

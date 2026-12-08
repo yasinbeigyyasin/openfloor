@@ -7224,4 +7224,197 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     const resizeMatch = w3dSrc.match(/public resize\(width: number, height: number\)[\s\S]{0,600}/);
     expect(resizeMatch?.[0]).toContain('this.adaptiveDprState.currentDpr');
   });
+
+  it('75. Opening a door streams the classroom in over multiple frames instead of building 50+ meshes in one frame', async () => {
+    const fs75 = await import('node:fs');
+    const path75 = await import('node:path');
+    const w3dSrc = fs75.readFileSync(path75.resolve(process.cwd(), 'src/engine/world3d.ts'), 'utf8');
+
+    // 1. Lazy rooms expose an incremental builder with a strict per-frame millisecond budget
+    expect(w3dSrc).toContain('materializeStep: (budgetMs: number): boolean =>');
+    expect(w3dSrc).toContain('const buildBudgetMs = this.graphicsQuality');
+
+    // 2. The door-open path must never call the one-shot materialize() for an outside-the-room door
+    const lazyRoomBlock = w3dSrc.slice(
+      w3dSrc.indexOf('// 1. Enclosed rooms (`lazyRooms`)'),
+      w3dSrc.indexOf('// 2. Deferred 16m×16m hallway/outdoor furniture chunks'),
+    );
+    expect(lazyRoomBlock).toContain('this.roomsBuilding.add(i)');
+    expect(lazyRoomBlock).not.toContain('streamCandidates.push');
+    // Only "player already inside the room" keeps the instant build
+    expect(lazyRoomBlock).toContain('if (playerInside) {');
+
+    // 3. Door-portal line-of-sight culling exists and uses the O(1) portal centre map
+    expect(w3dSrc).toContain('private doorPortalCenters = new Map');
+    expect(lazyRoomBlock).toContain('hasWallOrClosedDoorBetween(');
+    expect(lazyRoomBlock).toContain('doorVisibleThrough');
+
+    // 4. Rooms are shadow-pruned right after finishing their batch (indoor furniture must not cast sun shadows)
+    expect(w3dSrc).toContain('this.pruneSmallShadowCasters(roomGroup);');
+
+    // 5. A swinging door must NOT re-render the shadow map every frame anymore
+    const doorAnimBlock = w3dSrc.slice(
+      w3dSrc.indexOf('const doorAlpha = 1 - Math.exp(-11 * rDt);'),
+      w3dSrc.indexOf('// 4a. Continue time-sliced classroom construction'),
+    );
+    // Inside the swing loop only the SETTLED pose may invalidate shadows (exactly one occurrence),
+    // instead of flagging the shadow map dirty on every single interpolation frame.
+    const swingBlock = doorAnimBlock.slice(0, doorAnimBlock.indexOf('this.activeDoorAnims = stillMoving;'));
+    expect(swingBlock.split('this.shadowDirty = true;').length - 1).toBe(1);
+    expect(doorAnimBlock).toContain('if (stillMoving === 0)');
+
+    // 6. Whiteboard canvas textures are shared so a second room never re-uploads them
+    expect(w3dSrc).toContain('tex.userData = { ...(tex.userData ?? {}), shared: true };');
+
+    // 7. Real map sanity: several classrooms carry enough furniture that one-shot building was visible
+    const raw = JSON.parse(
+      fs75.readFileSync(path75.resolve(process.cwd(), 'public/online-map.openfloor.json'), 'utf8'),
+    );
+    const { detectEnclosedRooms, findRoomForFurniture } = await import('../roomCulling');
+    const map = applyCustomMapPatch(raw.patch);
+    const idx = detectEnclosedRooms(map);
+    const perRoom = new Map<string, number>();
+    for (const f of map.furniture) {
+      if (!f.kind) continue;
+      const room = findRoomForFurniture(idx, f);
+      if (!room) continue;
+      perRoom.set(room.id, (perRoom.get(room.id) ?? 0) + 1);
+    }
+    const biggest = Math.max(...Array.from(perRoom.values()));
+    expect(biggest).toBeGreaterThan(20);
+  });
+
+  it('76. Jump physics: frame-rate independent arc, coyote time, buffered landing press & safe network sync', async () => {
+    const {
+      createJumpState,
+      requestJump,
+      resetJumpState,
+      stepJumpPhysics,
+      sanitizeJumpY,
+      JUMP_VELOCITY_MPS,
+      JUMP_GRAVITY_MPS2,
+      MAX_SYNCED_JUMP_Y_M,
+    } = await import('../jumpPhysics');
+
+    // 1. Takeoff: buffered request launches with the configured velocity
+    const s = createJumpState();
+    requestJump(s);
+    const first = stepJumpPhysics(s, 1 / 60, true);
+    expect(first.jumped).toBe(true);
+    expect(s.y).toBeGreaterThan(0);
+    expect(s.grounded).toBe(false);
+
+    // 2. Peak height matches v^2 / 2g and is stable across 30 / 60 / 120 FPS integrations
+    const peakAt = (fps: number) => {
+      const st = createJumpState();
+      requestJump(st);
+      let peak = 0;
+      for (let i = 0; i < fps * 3; i++) {
+        stepJumpPhysics(st, 1 / fps, true);
+        peak = Math.max(peak, st.y);
+        if (st.grounded && i > 2) break;
+      }
+      return peak;
+    };
+    const expectedPeak = (JUMP_VELOCITY_MPS * JUMP_VELOCITY_MPS) / (2 * JUMP_GRAVITY_MPS2);
+    const p30 = peakAt(30);
+    const p60 = peakAt(60);
+    const p120 = peakAt(120);
+    expect(p30).toBeGreaterThan(expectedPeak * 0.94);
+    expect(p60).toBeLessThanOrEqual(expectedPeak * 1.02);
+    expect(Math.abs(p30 - p120)).toBeLessThan(0.05);
+    expect(Math.abs(p60 - p120)).toBeLessThan(0.05);
+    expect(expectedPeak).toBeGreaterThan(0.8);
+    expect(expectedPeak).toBeLessThan(1.0);
+
+    // 3. Always returns to exactly y = 0 (never sinks below the floor) and reports landing
+    const land = createJumpState();
+    requestJump(land);
+    stepJumpPhysics(land, 1 / 60, true);
+    let landedResult = null as ReturnType<typeof stepJumpPhysics> | null;
+    for (let i = 0; i < 240; i++) {
+      const r = stepJumpPhysics(land, 1 / 60, true);
+      if (r.landed) landedResult = r;
+    }
+    expect(landedResult).not.toBeNull();
+    expect(landedResult!.impactSpeed).toBeGreaterThan(4);
+    expect(land.y).toBe(0);
+    expect(land.grounded).toBe(true);
+    expect(land.landDipM).toBeGreaterThanOrEqual(0);
+
+    // 4. Buffered press just before landing fires instantly on touchdown (responsive feel)
+    const buffered = createJumpState();
+    requestJump(buffered);
+    stepJumpPhysics(buffered, 1 / 60, true);
+    // fall until almost grounded
+    while (buffered.y > 0.05) stepJumpPhysics(buffered, 1 / 60, true);
+    requestJump(buffered);
+    let jumpedAgain = false;
+    for (let i = 0; i < 30; i++) {
+      const r = stepJumpPhysics(buffered, 1 / 60, true);
+      if (r.jumped) jumpedAgain = true;
+    }
+    expect(jumpedAgain).toBe(true);
+
+    // 5. Cannot jump in build mode / while driving / while seated
+    const blocked = createJumpState();
+    requestJump(blocked);
+    for (let i = 0; i < 20; i++) stepJumpPhysics(blocked, 1 / 60, false);
+    expect(blocked.y).toBe(0);
+
+    // 6. Coyote time: stepping off a ledge still allows a short late jump
+    const coyote = createJumpState();
+    stepJumpPhysics(coyote, 1 / 60, true, -0.6); // dropped off a 0.6m balcony
+    expect(coyote.grounded).toBe(false);
+    requestJump(coyote);
+    let coyoteJump = false;
+    for (let i = 0; i < 4; i++) {
+      const r = stepJumpPhysics(coyote, 1 / 60, true);
+      if (r.jumped) coyoteJump = true;
+    }
+    expect(coyoteJump).toBe(true);
+
+    // 7. Walking upstairs mid-air keeps altitude continuous (no teleport)
+    const stairs = createJumpState();
+    requestJump(stairs);
+    stepJumpPhysics(stairs, 1 / 60, true);
+    const beforeStairs = stairs.y;
+    stepJumpPhysics(stairs, 1 / 60, true, 0.3);
+    expect(stairs.y).toBeLessThan(beforeStairs + 0.2);
+
+    // 8. resetJumpState cancels everything cleanly
+    resetJumpState(stairs);
+    expect(stairs.y).toBe(0);
+    expect(stairs.vy).toBe(0);
+    expect(stairs.grounded).toBe(true);
+
+    // 9. Network sanitizer clamps hostile / huge / negative values
+    expect(sanitizeJumpY(undefined)).toBe(0);
+    expect(sanitizeJumpY('3')).toBe(0);
+    expect(sanitizeJumpY(-4)).toBe(0);
+    expect(sanitizeJumpY(Number.POSITIVE_INFINITY)).toBe(0);
+    expect(sanitizeJumpY(0.42)).toBe(0.42);
+    expect(sanitizeJumpY(999)).toBe(MAX_SYNCED_JUMP_Y_M);
+
+    // 10. Protocol + server relay the transient jumpY so peers see each other jump
+    const fs76 = await import('node:fs');
+    const path76 = await import('node:path');
+    const proto = fs76.readFileSync(path76.resolve(process.cwd(), 'shared/protocol.ts'), 'utf8');
+    const rooms = fs76.readFileSync(path76.resolve(process.cwd(), 'server/rooms.ts'), 'utf8');
+    expect(proto).toContain('jumpY?: number;');
+    expect(rooms).toContain('clampFinite(msg.jumpY, 0, 1.8, 0)');
+    const svmV = fs76.readFileSync(path76.resolve(process.cwd(), 'src/components/SpaceView.tsx'), 'utf8');
+    expect(svmV).toContain("case 'Space': {");
+    expect(svmV).toContain('triggerJumpRef.current();');
+    expect(svmV).toContain("case 'KeyY': {");
+    // Space must remain the drift handbrake inside a car
+    expect(svmV).toContain("td.handbrake || keys.has('Space')");
+    // Mobile jump button exists for touch players
+    const mobile = fs76.readFileSync(
+      path76.resolve(process.cwd(), 'src/components/MobilePlayControls.tsx'),
+      'utf8',
+    );
+    expect(mobile).toContain('onJump: () => void;');
+    expect(mobile).toContain('onJump();');
+  });
 });

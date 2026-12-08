@@ -271,6 +271,10 @@ export class RoomManager {
           typeof msg.elevM === 'number' && Number.isFinite(msg.elevM)
             ? Number(clampFinite(msg.elevM, 0, 20, client.peer.elevM ?? 0).toFixed(2))
             : client.peer.elevM;
+        const jumpY =
+          typeof msg.jumpY === 'number' && Number.isFinite(msg.jumpY)
+            ? Number(clampFinite(msg.jumpY, 0, 1.8, 0).toFixed(2))
+            : 0;
         const facing = Number.isFinite(msg.facing) ? msg.facing : client.peer.facing;
         const zoneId =
           typeof msg.zoneId === 'string' && msg.zoneId.length <= 48 ? msg.zoneId : null;
@@ -282,6 +286,7 @@ export class RoomManager {
         client.peer.x = x;
         client.peer.y = y;
         if (typeof elevM === 'number') client.peer.elevM = elevM;
+        client.peer.jumpY = jumpY > 0.005 ? jumpY : undefined;
         client.peer.facing = facing;
         client.peer.zoneId = zoneId;
         client.peer.sittingSeatId = sittingSeatId;
@@ -292,6 +297,7 @@ export class RoomManager {
           x,
           y,
           ...(typeof elevM === 'number' ? { elevM } : {}),
+          ...(jumpY > 0.005 ? { jumpY } : { jumpY: 0 }),
           facing,
           zoneId,
           sittingSeatId,

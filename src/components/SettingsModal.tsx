@@ -629,7 +629,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
               <ShortcutRow k="WASD / ↑↓←→" label={t.settings.shortcutMove} />
               <ShortcutRow k="M" label={t.settings.shortcutMic} />
-              <ShortcutRow k="Space" label={t.settings.shortcutPtt} />
+              <ShortcutRow k="Space" label={t.settings.shortcutJump} />
+              <ShortcutRow k="Y" label={t.settings.shortcutPtt} />
               <ShortcutRow k="V" label={t.settings.shortcutCam} />
               <ShortcutRow k="H" label={t.settings.shortcutHand} />
               <ShortcutRow k="E" label={t.settings.shortcutSit} />

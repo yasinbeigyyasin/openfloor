@@ -102,6 +102,12 @@ import {
 } from '../engine/geometry';
 import { NavGrid, type Waypoint } from '../engine/pathfinding';
 import {
+  createJumpState,
+  requestJump,
+  stepJumpPhysics,
+  type JumpState,
+} from '../engine/jumpPhysics';
+import {
   CAR_SPECS,
   computeCarExitPoint,
   createCarDriveState,
@@ -569,6 +575,12 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   const mapSyncTimerRef = useRef<number | null>(null);
 
   const navGridRef = useRef<NavGrid | null>(null);
+  // Jump kinematics (vertical physics, coyote time, input buffer & landing dip)
+  const jumpStateRef = useRef<JumpState>(createJumpState());
+  const selfLandDipRef = useRef(0);
+  const lastSentJumpYRef = useRef(0);
+  const peerJumpRef = useRef<Map<string, { target: number; render: number }>>(new Map());
+  const triggerJumpRef = useRef<() => void>(() => {});
   const wallChainAnchorRef = useRef<{ x: number; y: number } | null>(null);
   useEffect(() => {
     // Lazy-rebuild NavGrid only on click-to-walk so placing/erasing walls & props stays instant
@@ -1539,6 +1551,14 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   useEffect(() => {
     toggleDoorOpenRef.current = toggleDoorOpen;
   }, [toggleDoorOpen]);
+
+  // Jump button / Space key entry point (buffered so early presses still fire on landing)
+  useEffect(() => {
+    triggerJumpRef.current = () => {
+      if (buildModeRef.current || activeCarRef.current || selfRef.current.sittingSeatId) return;
+      requestJump(jumpStateRef.current);
+    };
+  }, []);
 
   const ensureDriftRaceState = useCallback((): DriftRaceState => {
     if (driftRaceRef.current) return driftRaceRef.current;
@@ -2730,6 +2750,15 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
               if (typeof msg.elevM === 'number' && Number.isFinite(msg.elevM)) {
                 p.elevM = msg.elevM;
               }
+              // Remote jump arc: sanitized here, smoothed at 60 FPS in the render loop below
+              const rawJumpY =
+                typeof msg.jumpY === 'number' && Number.isFinite(msg.jumpY)
+                  ? Math.max(0, Math.min(1.8, msg.jumpY))
+                  : 0;
+              const jumpTrack = peerJumpRef.current.get(msg.peerId);
+              if (jumpTrack) jumpTrack.target = rawJumpY;
+              else peerJumpRef.current.set(msg.peerId, { target: rawJumpY, render: rawJumpY });
+              if (rawJumpY <= 0.01) p.jumpY = undefined;
               p.facing = msg.facing;
               p.zoneId = msg.zoneId;
               p.sittingSeatId = msg.sittingSeatId;
@@ -3922,25 +3951,52 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           }
           break;
         case 'Space': {
-          // While driving the Pride car, Space acts as the handbrake for drifting (not push-to-talk!)
+          // While driving the Pride car, Space stays the handbrake for drifting.
           if (activeCarRef.current && !buildModeRef.current) {
             e.preventDefault();
             break;
           }
-          if (!micOnRef.current && !pttRef.current) {
-            pttRef.current = true;
-            setPttActive(true);
-            void ensureMicTrack().then((tr) => {
-              if (tr && pttRef.current) {
-                tr.enabled = true;
-                selfRef.current.micOn = true;
-                sendWs({ type: 'state', micOn: true });
-              } else if (!tr) {
-                pttRef.current = false;
-                setPttActive(false);
-              }
-            });
+          if (buildModeRef.current) break;
+          // Press-to-talk moved to `Y` (see KeyY) so Space is free for a responsive jump.
+          // Holding Shift+Space also stacks a quick PTT so long-time users never get stuck.
+          if (e.shiftKey) {
+            e.preventDefault();
+            if (!micOnRef.current && !pttRef.current) {
+              pttRef.current = true;
+              setPttActive(true);
+              void ensureMicTrack().then((tr) => {
+                if (tr && pttRef.current) {
+                  tr.enabled = true;
+                  selfRef.current.micOn = true;
+                  sendWs({ type: 'state', micOn: true });
+                } else if (!tr) {
+                  pttRef.current = false;
+                  setPttActive(false);
+                }
+              });
+            }
+            break;
           }
+          e.preventDefault();
+          triggerJumpRef.current();
+          break;
+        }
+        case 'KeyY': {
+          // Hold Y for push-to-talk (Space is now jump)
+          if (activeCarRef.current && !buildModeRef.current) break;
+          if (micOnRef.current || pttRef.current) break;
+          pttRef.current = true;
+          setPttActive(true);
+          void ensureMicTrack().then((tr) => {
+            if (tr && pttRef.current) {
+              tr.enabled = true;
+              selfRef.current.micOn = true;
+              sendWs({ type: 'state', micOn: true });
+            } else if (!tr) {
+              pttRef.current = false;
+              setPttActive(false);
+            }
+          });
           break;
         }
         case 'Digit1':
@@ -3962,7 +4018,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       if (e.code === 'KeyH') {
         gameAudioRef.current?.setHorn(false);
       }
-      if (e.code === 'Space' && pttRef.current) {
+      if ((e.code === 'Space' || e.code === 'KeyY') && pttRef.current) {
         pttRef.current = false;
         setPttActive(false);
         if (!micOnRef.current) {
@@ -4454,11 +4510,35 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             sittingSeat.level === 2 ? 2 : sittingSeat.level === 1 ? 1 : 0,
           )
         : getFloorElevation(curMap, self.x, self.y, selfElevRef.current);
+      const prevSelfElev = selfElevRef.current;
       if (Math.abs(targetSelfElev - selfElevRef.current) > 0.002) {
         selfElevRef.current += (targetSelfElev - selfElevRef.current) * Math.min(1, dt * 16);
       } else {
         selfElevRef.current = targetSelfElev;
       }
+
+      // Vertical jump physics: gravity, coyote time, buffered presses & a soft landing dip
+      const jumpState = jumpStateRef.current;
+      const canJump =
+        !buildModeRef.current &&
+        !activeCarRef.current &&
+        !self.sittingSeatId &&
+        pathRef.current.length === 0;
+      const jumpResult = stepJumpPhysics(
+        jumpState,
+        dt,
+        canJump,
+        selfElevRef.current - prevSelfElev,
+      );
+      if (jumpResult.jumped) {
+        gameAudioRef.current?.playJump();
+      }
+      if (jumpResult.landed) {
+        gameAudioRef.current?.playLand(jumpResult.impactSpeed);
+      }
+      selfLandDipRef.current = jumpState.landDipM;
+      const curJumpY = Math.round(jumpState.y * 1000) / 1000;
+      self.jumpY = curJumpY > 0.01 ? curJumpY : undefined;
 
       // In 1st-person view, sync avatar head facing with your camera gaze so peers see where you look
       if (is3DRef.current && cam3d.mode === 'first_person' && !buildModeRef.current && !self.sittingSeatId && pathRef.current.length === 0) {
@@ -4589,13 +4669,16 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       // Broadcast movement + continuous elevation (stairs/landings/upper stories) cleanly (~20Hz when moving)
       const ls = lastSentMoveRef.current;
       const curElevRounded = Math.round(selfElevRef.current * 100) / 100;
+      const curJumpRounded = Math.round((self.jumpY ?? 0) * 100) / 100;
+      const jumpChanged = Math.abs(curJumpRounded - lastSentJumpYRef.current) >= 0.12;
       const movedEnough =
         Math.hypot(self.x - ls.x, self.y - ls.y) > 1.5 ||
         Math.abs(curElevRounded - ls.elevM) > 0.025 ||
         Math.abs(self.facing - ls.facing) > 0.12 ||
         self.zoneId !== ls.zoneId ||
-        self.sittingSeatId !== ls.seat;
-      if (movedEnough && now - ls.at >= 48) {
+        self.sittingSeatId !== ls.seat ||
+        jumpChanged;
+      if (movedEnough && now - ls.at >= (jumpChanged ? 0 : 48)) {
         ls.x = self.x;
         ls.y = self.y;
         ls.elevM = curElevRounded;
@@ -4603,11 +4686,13 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         ls.zoneId = self.zoneId;
         ls.seat = self.sittingSeatId;
         ls.at = now;
+        lastSentJumpYRef.current = curJumpRounded;
         sendWs({
           type: 'move',
           x: Math.round(self.x * 10) / 10,
           y: Math.round(self.y * 10) / 10,
           elevM: curElevRounded,
+          jumpY: curJumpRounded,
           facing: Math.round(self.facing * 100) / 100,
           zoneId: self.zoneId,
           sittingSeatId: self.sittingSeatId,
@@ -4778,6 +4863,18 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           p.renderElevM += (targetPeerElev - p.renderElevM) * Math.min(1, dt * 15);
         } else {
           p.renderElevM = targetPeerElev;
+        }
+        // Remote peers' jump arcs arrive at ~20Hz: smooth them so teammates glide instead of teleport
+        const jumpTrack = peerJumpRef.current.get(p.id);
+        if (jumpTrack) {
+          const jumpAlpha = jumpTrack.target > jumpTrack.render ? dt * 26 : dt * 30;
+          jumpTrack.render += (jumpTrack.target - jumpTrack.render) * Math.min(1, jumpAlpha);
+          if (jumpTrack.target <= 0.001 && jumpTrack.render <= 0.02) {
+            jumpTrack.render = 0;
+            p.jumpY = undefined;
+          } else {
+            p.jumpY = Math.round(jumpTrack.render * 1000) / 1000;
+          }
         }
         p.audioLevel = audioEngine.getPeerAudioLevel(p.id);
 
@@ -5177,6 +5274,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 buildLevel: builderCfgRef.current.buildLevel,
                 showUpperFloor: builderCfgRef.current.showUpperFloor,
                 selfElevM: selfElevRef.current,
+                selfLandDipM: selfLandDipRef.current,
                 builderPreview: builderPreviewRef.current,
                 selectedTarget: selectedTargetRef.current,
                 eraseHoverTarget: eraseHoverRef.current,
@@ -10151,6 +10249,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           }}
           onToggleDoor={(doorId) => toggleDoorOpen(doorId, false)}
           onSitToggle={sitNearest}
+          onJump={() => triggerJumpRef.current()}
           onEnterCar={(carId) => enterCar(carId)}
           onExitCar={() => exitCar()}
           onHornChange={(on) => {

@@ -129,6 +129,7 @@ export interface Translations {
     shortcutCam: string;
     shortcutHand: string;
     shortcutSit: string;
+    shortcutJump: string;
     shortcutReact: string;
     networkTitle: string;
     stunOnly: string;
@@ -419,7 +420,7 @@ export const translations: Record<Locale, Translations> = {
       leave: 'خروج',
       sitHint: 'E برای نشستن',
       standHint: 'حرکت برای بلند شدن',
-      pttActive: 'میکروفون موقت روشن (Space)',
+      pttActive: 'میکروفون موقت روشن (Y)',
       controlsHint: 'WASD / جهت‌نما یا کلیک روی نقشه برای حرکت',
     },
     panel: {
@@ -477,10 +478,11 @@ export const translations: Record<Locale, Translations> = {
       shortcutMove: 'حرکت در نقشه',
       shortcutClick: 'کلیک روی زمین: راه رفتن خودکار از درها',
       shortcutMic: 'قطع / وصل میکروفون',
-      shortcutPtt: 'نگه داشتن Space: صحبت موقت',
+      shortcutPtt: 'نگه داشتن Y (یا Shift+Space): صحبت موقت',
       shortcutCam: 'روشن / خاموش دوربین',
       shortcutHand: 'بلند کردن دست',
       shortcutSit: 'نشستن روی صندلی نزدیک',
+      shortcutJump: 'Space: پرش (در ماشین: ترمز دستی)',
       shortcutReact: 'واکنش سریع ایموجی',
       networkTitle: 'وضعیت شبکه WebRTC',
       stunOnly: 'حالت رایگان STUN (P2P مستقیم — بدون TURN اختصاصی)',
@@ -771,7 +773,7 @@ export const translations: Record<Locale, Translations> = {
       leave: 'Leave',
       sitHint: 'Press E to sit',
       standHint: 'Move to stand up',
-      pttActive: 'Push-to-talk active (Space)',
+      pttActive: 'Push-to-talk active (Y)',
       controlsHint: 'WASD / Arrows or click the floor to walk',
     },
     panel: {
@@ -829,10 +831,11 @@ export const translations: Record<Locale, Translations> = {
       shortcutMove: 'Walk around',
       shortcutClick: 'Click floor: auto-walk through doors',
       shortcutMic: 'Toggle microphone',
-      shortcutPtt: 'Hold Space: push-to-talk',
+      shortcutPtt: 'Hold Y (or Shift+Space): push-to-talk',
       shortcutCam: 'Toggle camera',
       shortcutHand: 'Raise / lower hand',
       shortcutSit: 'Sit in nearest chair',
+      shortcutJump: 'Space: jump (handbrake while driving)',
       shortcutReact: 'Quick emoji reactions',
       networkTitle: 'WebRTC networking',
       stunOnly: 'Free STUN mode (direct P2P — no custom TURN configured)',

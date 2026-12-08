@@ -553,6 +553,43 @@ export class GameAudioEngine {
     osc.stop(now + 0.12);
   }
 
+  /** Soft procedural jump takeoff whoosh/thump (obeys voice-ducked sfxVolume). */
+  public playJump() {
+    if (!this.ctx || !this.sfxBus || this.sfxVolume <= 0.005 || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(115, now);
+    osc.frequency.exponentialRampToValueAtTime(235, now + 0.085);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.036, now + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.095);
+    osc.connect(g);
+    g.connect(this.sfxBus);
+    osc.start(now);
+    osc.stop(now + 0.1);
+  }
+
+  /** Soft procedural landing thud scaled gently by downward impact velocity (m/s). */
+  public playLand(impactSpeed = 5.5) {
+    if (!this.ctx || !this.sfxBus || this.sfxVolume <= 0.005 || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const strength = Math.max(0.25, Math.min(1, impactSpeed / 7.2));
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(108, now);
+    osc.frequency.exponentialRampToValueAtTime(48, now + 0.085);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.052 * strength, now + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.095);
+    osc.connect(g);
+    g.connect(this.sfxBus);
+    osc.start(now);
+    osc.stop(now + 0.105);
+  }
+
   public dispose() {
     const safeStop = (node: { stop: () => void; disconnect: () => void } | null) => {
       if (!node) return;

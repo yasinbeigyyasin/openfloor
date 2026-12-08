@@ -851,6 +851,7 @@ interface MobileTouchHudProps {
   onDriveChange: (patch: Partial<TouchDriveState>) => void;
   onToggleDoor: (doorId: string) => void;
   onSitToggle: () => void;
+  onJump: () => void;
   onEnterCar: (carId: string) => void;
   onExitCar: () => void;
   onHornChange?: (on: boolean) => void;
@@ -877,6 +878,7 @@ export const MobileTouchHud: React.FC<MobileTouchHudProps> = ({
   onDriveChange,
   onToggleDoor,
   onSitToggle,
+  onJump,
   onEnterCar,
   onExitCar,
   onHornChange,
@@ -1381,6 +1383,29 @@ export const MobileTouchHud: React.FC<MobileTouchHudProps> = ({
       </div>
 
       {/* Right thumb contextual interaction buttons */}
+      <div
+        dir={fa ? 'rtl' : 'ltr'}
+        style={{
+          right: 'max(20px, env(safe-area-inset-right))',
+          bottom: bottomOffset,
+        }}
+        className={`pointer-events-auto fixed flex flex-col items-end gap-2.5 touch-none ${
+          nearCarId || nearDoor || canSit || isSitting ? 'hidden' : ''
+        }`}
+      >
+        <button
+          type="button"
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            onJump();
+          }}
+          aria-label={fa ? 'پرش' : 'Jump'}
+          className="inline-flex h-16 w-16 items-center justify-center rounded-full border border-white/45 bg-[#181512]/58 text-white shadow-xl backdrop-blur-md active:scale-92 active:bg-white/24 transition cursor-pointer"
+        >
+          <span className="text-2xl leading-none">⤒</span>
+        </button>
+      </div>
+
       {(nearCarId || nearDoor || canSit || isSitting) && (
         <div
           dir={fa ? 'rtl' : 'ltr'}
@@ -1390,6 +1415,19 @@ export const MobileTouchHud: React.FC<MobileTouchHudProps> = ({
           }}
           className="pointer-events-auto fixed flex flex-col items-end gap-2.5 touch-none"
         >
+          {!drivingCar && (
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                onJump();
+              }}
+              aria-label={fa ? 'پرش' : 'Jump'}
+              className="inline-flex h-13 w-13 items-center justify-center rounded-full border border-white/45 bg-[#181512]/58 text-white shadow-xl backdrop-blur-md active:scale-92 active:bg-white/24 transition cursor-pointer"
+            >
+              <span className="text-xl leading-none">⤒</span>
+            </button>
+          )}
           {nearCarId && (
             <button
               type="button"

@@ -119,6 +119,7 @@ export interface PeerState {
   x: number;
   y: number;
   elevM?: number; // continuous walkable elevation in meters (syncs stairs, landings & upper stories)
+  jumpY?: number; // transient vertical jump offset above walkable floor (meters, >= 0)
   facing: number; // radians
   zoneId: string | null;
   status: UserStatus;
@@ -184,6 +185,7 @@ export type ClientMessage =
       x: number;
       y: number;
       elevM?: number;
+      jumpY?: number;
       facing: number;
       zoneId: string | null;
       sittingSeatId: string | null;
@@ -296,6 +298,7 @@ export type ServerMessage =
       x: number;
       y: number;
       elevM?: number;
+      jumpY?: number;
       facing: number;
       zoneId: string | null;
       sittingSeatId: string | null;
