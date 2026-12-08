@@ -5934,4 +5934,197 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(sig?.payload?.screenTrackId).toBe('vid-tab-1');
     expect(sig?.payload?.screenAudioTrackId).toBe('aud-tab-1');
   });
+
+  it('#67 custom wall photo_frame: XSS-safe URL sanitization, aspect sizing, map patch round-trip, wall snap & RoomManager sync', async () => {
+    const {
+      sanitizePhotoImageUrl,
+      computeFrameDimensionsForAspect,
+      MAX_PHOTO_DATA_URL_CHARS,
+      PHOTO_MAT_NONE,
+    } = await import('../../../shared/photoFrame');
+    const {
+      applyCustomMapPatch,
+      areMapsIdenticalExceptDoors,
+      cloneMap,
+      getMap,
+      parseMapFile,
+      toCustomMapPatch,
+    } = await import('../../maps');
+    const { FURNITURE_CATALOG, isUpperLevelItemSupported, snapWallMountToWall } = await import(
+      '../builderCatalog'
+    );
+    const { RoomManager } = await import('../../../server/rooms');
+
+    // Catalog registration
+    const preset = FURNITURE_CATALOG.find((p) => p.kind === 'photo_frame');
+    expect(preset).toBeTruthy();
+    expect(preset?.solid).toBe(false);
+
+    // Safe raster data URLs & HTTPS URLs allowed; SVG / JS / oversized / malformed rejected
+    const sampleWebp =
+      'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
+    const sampleJpeg = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA==';
+    expect(sanitizePhotoImageUrl(sampleWebp)).toBe(sampleWebp);
+    expect(sanitizePhotoImageUrl(`  ${sampleJpeg}\n `)).toBe(sampleJpeg);
+    expect(sanitizePhotoImageUrl('https://cdn.example.com/gallery/art.jpg')).toBe(
+      'https://cdn.example.com/gallery/art.jpg',
+    );
+    expect(sanitizePhotoImageUrl('data:image/svg+xml;base64,PHN2Zy8+')).toBeUndefined();
+    expect(sanitizePhotoImageUrl('data:text/html;base64,PHNjcmlwdD4=')).toBeUndefined();
+    expect(sanitizePhotoImageUrl('javascript:alert(1)')).toBeUndefined();
+    expect(sanitizePhotoImageUrl('file:///etc/passwd')).toBeUndefined();
+    expect(sanitizePhotoImageUrl('blob:https://example.com/1234')).toBeUndefined();
+    expect(
+      sanitizePhotoImageUrl(`data:image/png;base64,${'A'.repeat(MAX_PHOTO_DATA_URL_CHARS)}`),
+    ).toBeUndefined();
+
+    // Aspect-preserving sizing clamps gracefully inside wall-friendly bounds
+    const wide = computeFrameDimensionsForAspect(1.6, 16 / 9);
+    expect(wide.widthM).toBe(1.6);
+    expect(wide.heightM).toBeCloseTo(0.9, 2);
+    const tall = computeFrameDimensionsForAspect(2.0, 9 / 16);
+    expect(tall.heightM).toBeLessThanOrEqual(2.8);
+    expect(tall.widthM / tall.heightM).toBeCloseTo(9 / 16, 1);
+
+    // Wall snap aligns photo_frame flush against wall face + upper-level support check works
+    const map = cloneMap(getMap('blank'));
+    map.walls.push({
+      id: 'w_art',
+      x1: 200,
+      y1: 300,
+      x2: 500,
+      y2: 300,
+      thickness: 12,
+      material: 'solid',
+      occlusionHz: 1800,
+      attenuation: 0.6,
+    });
+    map.walls.push({
+      id: 'w_art_f2',
+      x1: 200,
+      y1: 300,
+      x2: 500,
+      y2: 300,
+      thickness: 12,
+      material: 'solid',
+      occlusionHz: 1800,
+      attenuation: 0.6,
+      level: 1,
+    });
+    const snapped = snapWallMountToWall(
+      map.walls,
+      {
+        id: 'pf_1',
+        kind: 'photo_frame',
+        x: 310,
+        y: 316,
+        w: 60,
+        h: 4,
+        rotation: 0,
+        color: '#C8A241',
+        accent: PHOTO_MAT_NONE,
+        solid: false,
+        heightM: 0.9,
+        mountY: 1.35,
+        imageUrl: sampleWebp,
+      },
+      { tolerance: 76, allowWindowWalls: false, faceGapPx: 0.25 },
+    );
+    expect(snapped.snapped).toBe(true);
+    expect(snapped.item.imageUrl).toBe(sampleWebp);
+    expect(
+      isUpperLevelItemSupported(map, { ...snapped.item, level: 1 }, 1),
+    ).toBe(true);
+    expect(
+      isUpperLevelItemSupported(map, { ...snapped.item, x: 900, y: 900, level: 1 }, 1),
+    ).toBe(false);
+
+    // Export / import / patch round-trip keeps valid imageUrl & drops unsafe imageUrl
+    map.furniture.push(snapped.item);
+    map.furniture.push({
+      id: 'pf_bad',
+      kind: 'photo_frame',
+      x: 240,
+      y: 308,
+      w: 50,
+      h: 4,
+      color: '#1E2024',
+      solid: false,
+      imageUrl: 'data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSkvPg==',
+    });
+    const patch = toCustomMapPatch(map);
+    const envelope = JSON.stringify({
+      format: 'openfloor-map',
+      version: 2,
+      title: 'Gallery Test',
+      exportedAt: new Date().toISOString(),
+      patch,
+    });
+    const parsed = parseMapFile(envelope);
+    expect(parsed).toBeTruthy();
+    const restored = applyCustomMapPatch(parsed!.patch);
+    const restoredGood = restored.furniture.find((f) => f.id === 'pf_1');
+    const restoredBad = restored.furniture.find((f) => f.id === 'pf_bad');
+    expect(restoredGood?.kind).toBe('photo_frame');
+    expect(restoredGood?.imageUrl).toBe(sampleWebp);
+    expect(restoredGood?.accent).toBe(PHOTO_MAT_NONE);
+    expect(restoredGood?.heightM).toBe(0.9);
+    expect(restoredGood?.mountY).toBe(1.35);
+    expect(restoredBad?.imageUrl).toBeUndefined();
+
+    // Diff comparator detects imageUrl replacement so 3D map rebuilds cleanly
+    const modified = cloneMap(restored);
+    const modFrame = modified.furniture.find((f) => f.id === 'pf_1')!;
+    modFrame.imageUrl = sampleJpeg;
+    expect(areMapsIdenticalExceptDoors(restored, modified)).toBe(false);
+
+    // Server RoomManager.handleMessage('update_map') preserves valid photo_frame imageUrl,
+    // strips unsafe URLs, and rejects imageUrl attached to non-photo_frame furniture
+    const rm = new RoomManager();
+    const makeSock = () => {
+      const sent: Array<Record<string, unknown>> = [];
+      const ws = {
+        readyState: 1,
+        send: (s: string) => sent.push(JSON.parse(s) as Record<string, unknown>),
+      } as unknown as import('ws').WebSocket;
+      return { ws, sent };
+    };
+    const p1 = makeSock();
+    const p2 = makeSock();
+    rm.handleMessage(p1.ws, JSON.stringify({ type: 'join', roomId: 'gallery', name: 'A', mapId: 'blank' }));
+    rm.handleMessage(p2.ws, JSON.stringify({ type: 'join', roomId: 'gallery', name: 'B', mapId: 'blank' }));
+    const rawPatch = {
+      ...patch,
+      furniture: [
+        ...patch.furniture,
+        {
+          id: 'table_spoof',
+          kind: 'round_table',
+          x: 400,
+          y: 400,
+          w: 80,
+          h: 80,
+          solid: true,
+          imageUrl: sampleWebp,
+        },
+        {
+          id: 'pf_xss',
+          kind: 'photo_frame',
+          x: 260,
+          y: 308,
+          w: 50,
+          h: 4,
+          solid: false,
+          imageUrl: 'javascript:alert(1)',
+        },
+      ],
+    };
+    rm.handleMessage(p1.ws, JSON.stringify({ type: 'update_map', customMap: rawPatch }));
+    const mapMsg = p2.sent.find((m) => m.type === 'map_updated') as
+      | { customMap?: { furniture?: Array<{ id: string; imageUrl?: string }> } }
+      | undefined;
+    expect(mapMsg?.customMap?.furniture?.find((f) => f.id === 'pf_1')?.imageUrl).toBe(sampleWebp);
+    expect(mapMsg?.customMap?.furniture?.find((f) => f.id === 'table_spoof')?.imageUrl).toBeUndefined();
+    expect(mapMsg?.customMap?.furniture?.find((f) => f.id === 'pf_xss')?.imageUrl).toBeUndefined();
+  });
 });

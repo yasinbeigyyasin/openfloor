@@ -127,6 +127,7 @@ export type FurnitureKind =
   | 'pride_car'
   | 'flag_pole'
   | 'wall_flag'
+  | 'photo_frame'
   | 'rug'
   | 'screen'
   | 'podium'
@@ -211,6 +212,8 @@ export interface FurnitureItem {
   mountY?: number;
   /** Hinged door state: `false` = closed (blocks walking & muffles sound), `true`/omitted = swung open */
   doorOpen?: boolean;
+  /** Optional safe raster data URL or https image URL displayed inside `photo_frame` wall art */
+  imageUrl?: string;
   labelFa?: string;
   labelEn?: string;
 }

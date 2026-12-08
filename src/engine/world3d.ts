@@ -4,6 +4,12 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { LightingMood, LiveBoardState, PeerState, ReactionEvent } from '../../shared/protocol';
 import {
+  PHOTO_FRAME_FINISHES,
+  PHOTO_MAT_DEFAULT,
+  PHOTO_MAT_NONE,
+  sanitizePhotoImageUrl,
+} from '../../shared/photoFrame';
+import {
   computeQuadCssMatrix3d,
   isLiveBoardKind,
   parseLiveBoardUrl,
@@ -418,6 +424,17 @@ export class World3DEngine {
     new THREE.Vector3(),
     new THREE.Vector3(),
   ];
+  private photoFrameTexCache = new Map<
+    string,
+    {
+      tex: THREE.CanvasTexture;
+      loaded: boolean;
+      failed: boolean;
+      aspect: number;
+      listeners: Set<() => void>;
+    }
+  >();
+  private photoFramePlaceholderTex: THREE.CanvasTexture | null = null;
   private boardScreens = new Map<
     string,
     {
@@ -3015,6 +3032,7 @@ export class World3DEngine {
         item.kind === 'free_whiteboard' ||
         item.kind === 'noticeboard' ||
         item.kind === 'wall_flag' ||
+        item.kind === 'photo_frame' ||
         item.kind === 'upper_cabinet' ||
         item.kind === 'wall_window' ||
         isRadiatorKind(item.kind)
@@ -3204,6 +3222,7 @@ export class World3DEngine {
         item.kind === 'free_whiteboard' ||
         item.kind === 'noticeboard' ||
         item.kind === 'wall_flag' ||
+        item.kind === 'photo_frame' ||
         item.kind === 'upper_cabinet' ||
         isRadiatorKind(item.kind);
       const isLowSurface =
@@ -3221,6 +3240,7 @@ export class World3DEngine {
         item.kind !== 'fountain' &&
         item.kind !== 'vinyl' &&
         item.kind !== 'flag_pole' &&
+        item.kind !== 'photo_frame' &&
         item.kind !== 'roof_slab' &&
         item.kind !== 'canopy' &&
         item.kind !== 'lamp' &&
@@ -8510,6 +8530,190 @@ export class World3DEngine {
         break;
       }
 
+      case 'photo_frame': {
+        // Custom wall-mounted framed artwork anchored FLUSH against local -h/2 (wall face), facing +Z.
+        const fw = Math.max(0.32, w);
+        const fh =
+          typeof item.heightM === 'number' && Number.isFinite(item.heightM) && item.heightM >= 0.2
+            ? Math.min(3.2, item.heightM)
+            : Number((fw * 0.75).toFixed(2));
+        const cyFrame =
+          typeof item.mountY === 'number' && Number.isFinite(item.mountY)
+            ? item.mountY + fh * 0.5
+            : 1.55;
+        const wallFaceZ = -h * 0.5;
+
+        // Frame molding thickness scales subtly with overall frame size
+        const minDim = Math.min(fw, fh);
+        const rimW = Math.max(0.028, Math.min(0.085, minDim * 0.062));
+        const frameDepth = Math.max(0.026, Math.min(0.052, minDim * 0.036));
+        const frameHex = item.color ?? '#4B3222';
+        const isMetallicFinish =
+          PHOTO_FRAME_FINISHES.some(
+            (p) => p.metallic && p.hex.toLowerCase() === frameHex.toLowerCase(),
+          ) || frameHex.toLowerCase() === '#d4af37';
+
+        const frameMat = new THREE.MeshStandardMaterial({
+          color: frameHex,
+          roughness: isMetallicFinish ? 0.26 : 0.48,
+          metalness: isMetallicFinish ? 0.78 : 0.06,
+          transparent: ghost,
+          opacity: ghost ? 0.78 : 1,
+        });
+        const frameInnerLipMat = new THREE.MeshStandardMaterial({
+          color: new THREE.Color(frameHex).multiplyScalar(isMetallicFinish ? 0.88 : 0.74),
+          roughness: isMetallicFinish ? 0.22 : 0.55,
+          metalness: isMetallicFinish ? 0.82 : 0.08,
+          transparent: ghost,
+          opacity: ghost ? 0.78 : 1,
+        });
+
+        // Subtle recessed wall-contact backing plate (gives crisp shadow rim and zero wall gap)
+        const backGeo = new THREE.BoxGeometry(fw - 0.008, fh - 0.008, 0.01);
+        const backMat = new THREE.MeshStandardMaterial({
+          color: '#25211D',
+          roughness: 0.9,
+          metalness: 0.0,
+          transparent: ghost,
+          opacity: ghost ? 0.65 : 1,
+        });
+        const backMesh = new THREE.Mesh(backGeo, backMat);
+        backMesh.position.set(0, cyFrame, wallFaceZ + 0.006);
+        backMesh.castShadow = !ghost;
+        backMesh.receiveShadow = !ghost;
+        group.add(backMesh);
+
+        // 4 outer molded frame rails (top, bottom, left, right)
+        const zRail = wallFaceZ + frameDepth * 0.5 + 0.004;
+        const topRail = new THREE.Mesh(new THREE.BoxGeometry(fw, rimW, frameDepth), frameMat);
+        topRail.position.set(0, cyFrame + fh * 0.5 - rimW * 0.5, zRail);
+        topRail.castShadow = !ghost;
+        topRail.receiveShadow = !ghost;
+        group.add(topRail);
+
+        const botRail = new THREE.Mesh(new THREE.BoxGeometry(fw, rimW, frameDepth), frameMat);
+        botRail.position.set(0, cyFrame - fh * 0.5 + rimW * 0.5, zRail);
+        botRail.castShadow = !ghost;
+        botRail.receiveShadow = !ghost;
+        group.add(botRail);
+
+        const innerSpanH = Math.max(0.08, fh - rimW * 2);
+        const leftRail = new THREE.Mesh(
+          new THREE.BoxGeometry(rimW, innerSpanH, frameDepth),
+          frameMat,
+        );
+        leftRail.position.set(-fw * 0.5 + rimW * 0.5, cyFrame, zRail);
+        leftRail.castShadow = !ghost;
+        leftRail.receiveShadow = !ghost;
+        group.add(leftRail);
+
+        const rightRail = new THREE.Mesh(
+          new THREE.BoxGeometry(rimW, innerSpanH, frameDepth),
+          frameMat,
+        );
+        rightRail.position.set(fw * 0.5 - rimW * 0.5, cyFrame, zRail);
+        rightRail.castShadow = !ghost;
+        rightRail.receiveShadow = !ghost;
+        group.add(rightRail);
+
+        // Recessed inner rabbet bevel for authentic gallery molding depth
+        const innerW = Math.max(0.1, fw - rimW * 2);
+        const innerH = innerSpanH;
+        const lipW = Math.max(0.007, rimW * 0.2);
+        const lipDepth = frameDepth * 0.58;
+        const zLip = wallFaceZ + lipDepth * 0.5 + 0.005;
+        const addLip = (lw: number, lh: number, lx: number, ly: number) => {
+          const lm = new THREE.Mesh(new THREE.BoxGeometry(lw, lh, lipDepth), frameInnerLipMat);
+          lm.position.set(lx, ly, zLip);
+          group.add(lm);
+        };
+        addLip(innerW, lipW, 0, cyFrame + innerH * 0.5 - lipW * 0.5);
+        addLip(innerW, lipW, 0, cyFrame - innerH * 0.5 + lipW * 0.5);
+        addLip(lipW, Math.max(0.04, innerH - lipW * 2), -innerW * 0.5 + lipW * 0.5, cyFrame);
+        addLip(lipW, Math.max(0.04, innerH - lipW * 2), innerW * 0.5 - lipW * 0.5, cyFrame);
+
+        // Optional passe-partout gallery mat border (`item.accent === 'none'` disables mat)
+        const showMat = item.accent !== PHOTO_MAT_NONE;
+        const matPad = showMat ? Math.max(0.02, Math.min(0.095, Math.min(innerW, innerH) * 0.085)) : 0;
+        const zMat = wallFaceZ + Math.max(0.014, frameDepth * 0.42);
+        if (showMat) {
+          const matColor =
+            typeof item.accent === 'string' && /^#[0-9a-fA-F]{6}$/.test(item.accent)
+              ? item.accent
+              : PHOTO_MAT_DEFAULT;
+          const matBoard = new THREE.Mesh(
+            new THREE.PlaneGeometry(innerW, innerH),
+            new THREE.MeshStandardMaterial({
+              color: matColor,
+              roughness: 0.92,
+              metalness: 0.0,
+              transparent: ghost,
+              opacity: ghost ? 0.78 : 1,
+            }),
+          );
+          matBoard.position.set(0, cyFrame, zMat);
+          matBoard.receiveShadow = !ghost;
+          group.add(matBoard);
+        }
+
+        // Photo artwork plane with object-fit: cover UV mapping so images never stretch
+        const artW = Math.max(0.08, innerW - matPad * 2);
+        const artH = Math.max(0.08, innerH - matPad * 2);
+        const boxAspect = artW / artH;
+        const artGeo = new THREE.PlaneGeometry(artW, artH);
+        const safeUrl = sanitizePhotoImageUrl(item.imageUrl);
+        const texEntry = this.getPhotoFrameTexture(safeUrl);
+        if (safeUrl && texEntry.loaded && !texEntry.failed) {
+          this.applyCoverUv(artGeo, texEntry.aspect, boxAspect);
+        } else if (safeUrl && !texEntry.loaded) {
+          const onReady = () => {
+            if (!texEntry.failed && artGeo.attributes.uv) {
+              this.applyCoverUv(artGeo, texEntry.aspect, boxAspect);
+            }
+          };
+          texEntry.listeners.add(onReady);
+        }
+
+        const artMat = new THREE.MeshStandardMaterial({
+          map: texEntry.tex,
+          roughness: 0.34,
+          metalness: 0.02,
+          emissiveMap: texEntry.tex,
+          emissive: new THREE.Color(0xffffff),
+          emissiveIntensity: 0.14,
+          transparent: ghost,
+          opacity: ghost ? 0.84 : 1,
+        });
+        const artMesh = new THREE.Mesh(artGeo, artMat);
+        artMesh.position.set(0, cyFrame, zMat + (showMat ? 0.0025 : 0.001));
+        artMesh.receiveShadow = !ghost;
+        group.add(artMesh);
+
+        // Thin hairline shadow recess around mat cutout when passe-partout is active
+        if (showMat) {
+          const lineMat = new THREE.MeshBasicMaterial({
+            color: '#BEB7A9',
+            transparent: ghost,
+            opacity: ghost ? 0.75 : 1,
+          });
+          const tLine = 0.003;
+          const zLine = zMat + 0.0016;
+          const topL = new THREE.Mesh(new THREE.PlaneGeometry(artW + tLine * 2, tLine), lineMat);
+          topL.position.set(0, cyFrame + artH * 0.5 + tLine * 0.5, zLine);
+          group.add(topL);
+          const botL = new THREE.Mesh(new THREE.PlaneGeometry(artW + tLine * 2, tLine), lineMat);
+          botL.position.set(0, cyFrame - artH * 0.5 - tLine * 0.5, zLine);
+          group.add(botL);
+          const leftL = new THREE.Mesh(new THREE.PlaneGeometry(tLine, artH), lineMat);
+          leftL.position.set(-artW * 0.5 - tLine * 0.5, cyFrame, zLine);
+          group.add(leftL);
+          const rightL = new THREE.Mesh(new THREE.PlaneGeometry(tLine, artH), lineMat);
+          rightL.position.set(artW * 0.5 + tLine * 0.5, cyFrame, zLine);
+          group.add(rightL);
+        }
+        break;
+      }
+
       case 'wall_flag': {
         // Wall-mounted horizontal Lion & Sun (Pahlavi) flag anchored FLUSH against local -h/2 (wall face)!
         const fw = Math.max(1.35, w);
@@ -12507,6 +12711,7 @@ export class World3DEngine {
         preview.item.kind === 'free_whiteboard' ||
         preview.item.kind === 'noticeboard' ||
         preview.item.kind === 'wall_flag' ||
+        preview.item.kind === 'photo_frame' ||
         preview.item.kind === 'upper_cabinet' ||
         preview.item.kind === 'wall_window' ||
         isRadiatorKind(preview.item.kind) ||
@@ -15167,6 +15372,7 @@ export class World3DEngine {
           f.kind === 'stone_dais' ||
           f.kind === 'brick_balcony' ||
           f.kind === 'wall_flag' ||
+          f.kind === 'photo_frame' ||
           f.kind === 'noticeboard' ||
           f.kind === 'free_whiteboard' ||
           isDoorKind(f.kind)
@@ -16073,8 +16279,227 @@ export class World3DEngine {
     return { transform, distanceM: distM };
   }
 
+  private applyCoverUv(geo: THREE.PlaneGeometry, imgAspect: number, boxAspect: number) {
+    if (!Number.isFinite(imgAspect) || !Number.isFinite(boxAspect) || imgAspect <= 0 || boxAspect <= 0) return;
+    let u0 = 0;
+    let u1 = 1;
+    let v0 = 0;
+    let v1 = 1;
+    if (imgAspect > boxAspect * 1.005) {
+      const keep = boxAspect / imgAspect;
+      u0 = (1 - keep) * 0.5;
+      u1 = 1 - u0;
+    } else if (imgAspect < boxAspect * 0.995) {
+      const keep = imgAspect / boxAspect;
+      v0 = (1 - keep) * 0.5;
+      v1 = 1 - v0;
+    }
+    const uv = geo.attributes.uv as THREE.BufferAttribute;
+    // Standard PlaneGeometry(w, h, 1, 1) vertex order: TL(0,1), TR(1,1), BL(0,0), BR(1,0)
+    uv.setXY(0, u0, v1);
+    uv.setXY(1, u1, v1);
+    uv.setXY(2, u0, v0);
+    uv.setXY(3, u1, v0);
+    uv.needsUpdate = true;
+  }
+
+  private getPhotoFramePlaceholderTexture(): THREE.CanvasTexture {
+    if (this.photoFramePlaceholderTex) return this.photoFramePlaceholderTex;
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 384;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      // Soft gallery landscape illustration (warm sky, sun, layered hills)
+      const sky = ctx.createLinearGradient(0, 0, 0, 260);
+      sky.addColorStop(0, '#D7E3EC');
+      sky.addColorStop(0.65, '#ECE5D6');
+      sky.addColorStop(1, '#F3DEC3');
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, 512, 384);
+
+      // Sun
+      ctx.fillStyle = '#EBB866';
+      ctx.beginPath();
+      ctx.arc(366, 118, 38, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Distant mountains
+      ctx.fillStyle = '#9BAEB8';
+      ctx.beginPath();
+      ctx.moveTo(0, 255);
+      ctx.lineTo(118, 165);
+      ctx.lineTo(222, 232);
+      ctx.lineTo(318, 180);
+      ctx.lineTo(432, 238);
+      ctx.lineTo(512, 205);
+      ctx.lineTo(512, 384);
+      ctx.lineTo(0, 384);
+      ctx.closePath();
+      ctx.fill();
+
+      // Midground rolling hills
+      ctx.fillStyle = '#6D8C7A';
+      ctx.beginPath();
+      ctx.moveTo(0, 275);
+      ctx.quadraticCurveTo(145, 224, 285, 278);
+      ctx.quadraticCurveTo(400, 315, 512, 258);
+      ctx.lineTo(512, 384);
+      ctx.lineTo(0, 384);
+      ctx.closePath();
+      ctx.fill();
+
+      // Foreground warm hill
+      ctx.fillStyle = '#4B6B5A';
+      ctx.beginPath();
+      ctx.moveTo(0, 326);
+      ctx.quadraticCurveTo(210, 286, 512, 336);
+      ctx.lineTo(512, 384);
+      ctx.lineTo(0, 384);
+      ctx.closePath();
+      ctx.fill();
+
+      // Subtle dashed inner hint frame
+      ctx.strokeStyle = 'rgba(255,255,255,0.42)';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([10, 8]);
+      ctx.strokeRect(22, 22, 468, 340);
+      ctx.setLineDash([]);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
+    tex.userData.shared = true;
+    tex.needsUpdate = true;
+    this.photoFramePlaceholderTex = tex;
+    return tex;
+  }
+
+  private getPhotoFrameTexture(safeUrl: string | undefined): {
+    tex: THREE.CanvasTexture;
+    loaded: boolean;
+    failed: boolean;
+    aspect: number;
+    listeners: Set<() => void>;
+  } {
+    if (!safeUrl) {
+      return {
+        tex: this.getPhotoFramePlaceholderTexture(),
+        loaded: true,
+        failed: false,
+        aspect: 4 / 3,
+        listeners: new Set(),
+      };
+    }
+    const existing = this.photoFrameTexCache.get(safeUrl);
+    if (existing) return existing;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 192;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#EAE4D8';
+      ctx.fillRect(0, 0, 256, 192);
+      ctx.fillStyle = '#9C9282';
+      ctx.font = '600 16px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('Loading photo...', 128, 96);
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.generateMipmaps = true;
+    tex.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
+    tex.userData.shared = true;
+    tex.needsUpdate = true;
+
+    const entry = {
+      tex,
+      loaded: false,
+      failed: false,
+      aspect: 4 / 3,
+      listeners: new Set<() => void>(),
+    };
+    this.photoFrameTexCache.set(safeUrl, entry);
+
+    const img = new Image();
+    if (/^https?:/i.test(safeUrl)) {
+      img.crossOrigin = 'anonymous';
+      img.referrerPolicy = 'no-referrer';
+    }
+    img.onload = () => {
+      if (this.disposed) return;
+      const natW = Math.max(1, img.naturalWidth || img.width);
+      const natH = Math.max(1, img.naturalHeight || img.height);
+      const maxDim = 1024;
+      const scale = Math.min(1, maxDim / Math.max(natW, natH));
+      const tw = Math.max(16, Math.round(natW * scale));
+      const th = Math.max(16, Math.round(natH * scale));
+      canvas.width = tw;
+      canvas.height = th;
+      const c2 = canvas.getContext('2d');
+      if (c2) {
+        c2.fillStyle = '#F6F3EC';
+        c2.fillRect(0, 0, tw, th);
+        c2.imageSmoothingEnabled = true;
+        c2.imageSmoothingQuality = 'high';
+        c2.drawImage(img, 0, 0, tw, th);
+      }
+      entry.aspect = natW / natH;
+      entry.loaded = true;
+      entry.failed = false;
+      tex.needsUpdate = true;
+      for (const fn of entry.listeners) {
+        try {
+          fn();
+        } catch {
+          // ignore callback errors on already-removed preview geometries
+        }
+      }
+      entry.listeners.clear();
+    };
+    img.onerror = () => {
+      if (this.disposed) return;
+      entry.loaded = true;
+      entry.failed = true;
+      const c2 = canvas.getContext('2d');
+      if (c2) {
+        canvas.width = 384;
+        canvas.height = 288;
+        c2.fillStyle = '#EDE6DC';
+        c2.fillRect(0, 0, 384, 288);
+        c2.strokeStyle = '#C4B7A6';
+        c2.lineWidth = 4;
+        c2.strokeRect(18, 18, 348, 252);
+        c2.fillStyle = '#6E6254';
+        c2.font = 'bold 20px sans-serif';
+        c2.textAlign = 'center';
+        c2.textBaseline = 'middle';
+        c2.fillText('Image unavailable', 192, 132);
+        c2.font = '14px sans-serif';
+        c2.fillStyle = '#8C7E6E';
+        c2.fillText('Upload photo file directly', 192, 162);
+      }
+      tex.needsUpdate = true;
+      entry.listeners.clear();
+    };
+    img.src = safeUrl;
+
+    return entry;
+  }
+
   private isCachedTexture(tex: THREE.Texture): boolean {
     if (tex.userData?.shared) return true;
+    if (this.photoFramePlaceholderTex && this.photoFramePlaceholderTex === tex) return true;
+    for (const v of this.photoFrameTexCache.values()) if (v.tex === tex) return true;
     for (const v of this.textureCache.values()) if (v === tex) return true;
     for (const v of this.labelTexCache.values()) if (v === tex) return true;
     for (const v of this.canonicalTexCache.values()) if (v === tex) return true;
@@ -16116,6 +16541,15 @@ export class World3DEngine {
     this.reactionSprites.clear();
     for (const t of this.textureCache.values()) t.dispose();
     this.textureCache.clear();
+    for (const entry of this.photoFrameTexCache.values()) {
+      entry.listeners.clear();
+      entry.tex.dispose();
+    }
+    this.photoFrameTexCache.clear();
+    if (this.photoFramePlaceholderTex) {
+      this.photoFramePlaceholderTex.dispose();
+      this.photoFramePlaceholderTex = null;
+    }
     for (const s of this.pbrCache.values()) {
       s.map.dispose();
       s.bumpMap?.dispose();

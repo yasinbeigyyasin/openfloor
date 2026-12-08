@@ -1,4 +1,5 @@
 import type { CustomMapPatch, LightingMood, MapId } from '../../shared/protocol';
+import { sanitizePhotoImageUrl } from '../../shared/photoFrame';
 import type {
   FloorRegion,
   FloorSurfaceType,
@@ -89,6 +90,10 @@ export function toCustomMapPatch(map: MapDefinition): CustomMapPatch {
         ? { mountY: Number(it.mountY.toFixed(2)) }
         : {}),
       ...(it.doorOpen === false ? { doorOpen: false } : {}),
+      ...(() => {
+        const img = sanitizePhotoImageUrl(it.imageUrl);
+        return img ? { imageUrl: img } : {};
+      })(),
     })),
     seats: map.seats.map((s) => ({ ...s })),
   };
@@ -239,7 +244,7 @@ const VALID_FURNITURE = new Set<FurnitureKind>([
   'basketball_hoop', 'soccer_goal', 'volleyball_net',
   'kitchen_counter', 'kitchen_sink', 'fridge', 'stove', 'samovar',
   'microwave', 'upper_cabinet', 'coffee_machine', 'dining_table',
-  'pride_car', 'flag_pole', 'wall_flag',
+  'pride_car', 'flag_pole', 'wall_flag', 'photo_frame',
 ]);
 const VALID_MOODS = new Set<LightingMood>(['day', 'sunset', 'night']);
 
@@ -383,6 +388,10 @@ export function applyCustomMapPatch(patch: CustomMapPatch): MapDefinition {
       ? { mountY: Number(clamp(it.mountY, 0, 5.0).toFixed(2)) }
       : {}),
     ...(typeof it.doorOpen === 'boolean' && !it.doorOpen ? { doorOpen: false } : {}),
+    ...(() => {
+      const img = sanitizePhotoImageUrl(it.imageUrl);
+      return img ? { imageUrl: img } : {};
+    })(),
   }));
 
   base.seats = (patch.seats ?? []).slice(0, 400).map((s, i): SeatPoint => ({
@@ -658,7 +667,8 @@ export function areMapsIdenticalExceptRuntime(
       (fa.level ?? 0) !== (fb.level ?? 0) ||
       fa.baseElevM !== fb.baseElevM ||
       fa.heightM !== fb.heightM ||
-      fa.mountY !== fb.mountY
+      fa.mountY !== fb.mountY ||
+      fa.imageUrl !== fb.imageUrl
     ) {
       return false;
     }

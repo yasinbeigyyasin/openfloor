@@ -13,6 +13,7 @@ import {
   type ServerMessage,
   type UserStatus,
 } from '../shared/protocol.js';
+import { sanitizePhotoImageUrl } from '../shared/photoFrame.js';
 import {
   decodeClientVoiceFrame,
   encodeServerVoiceFrame,
@@ -234,7 +235,7 @@ export class RoomManager {
   }
 
   public handleMessage(ws: WebSocket, raw: string) {
-    if (raw.length > 900_000) return;
+    if (raw.length > 3_800_000) return;
 
     let msg: ClientMessage;
     try {
@@ -1043,30 +1044,43 @@ export function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {
       }))
     : [];
 
+  let totalPhotoChars = 0;
+  const MAX_TOTAL_PHOTO_CHARS = 3_200_000;
   const furniture = Array.isArray(r.furniture)
-    ? r.furniture.slice(0, 800).map((it, i) => ({
-        id: typeof it?.id === 'string' ? it.id.slice(0, 48) : `f_${i}`,
-        kind: typeof it?.kind === 'string' ? it.kind.slice(0, 32) : 'round_table',
-        x: clampFinite(it?.x, 0, MAX_COORD_X, 500),
-        y: clampFinite(it?.y, 0, MAX_COORD_Y, 500),
-        w: clampFinite(it?.w, 6, 2400, 64),
-        h: clampFinite(it?.h, 4, 2400, 64),
-        rotation: typeof it?.rotation === 'number' && Number.isFinite(it.rotation) ? it.rotation : 0,
-        color: typeof it?.color === 'string' ? it.color.slice(0, 32) : undefined,
-        accent: typeof it?.accent === 'string' ? it.accent.slice(0, 32) : undefined,
-        solid: Boolean(it?.solid),
-        level: (it?.level === 2 ? 2 : it?.level === 1 ? 1 : 0) as 0 | 1 | 2,
-        ...(typeof it?.baseElevM === 'number' && Number.isFinite(it.baseElevM) && it.baseElevM > 0.001
-          ? { baseElevM: Number(clampFinite(it.baseElevM, 0, 6, 0).toFixed(2)) }
-          : {}),
-        ...(typeof it?.heightM === 'number' && Number.isFinite(it.heightM) && it.heightM > 0.05
-          ? { heightM: Number(clampFinite(it.heightM, 0.08, 6.5, 1.2).toFixed(2)) }
-          : {}),
-        ...(typeof it?.mountY === 'number' && Number.isFinite(it.mountY) && it.mountY >= 0
-          ? { mountY: Number(clampFinite(it.mountY, 0, 5.0, 0.95).toFixed(2)) }
-          : {}),
-        ...(typeof it?.doorOpen === 'boolean' ? { doorOpen: it.doorOpen } : {}),
-      }))
+    ? r.furniture.slice(0, 800).map((it, i) => {
+        let imageUrl: string | undefined;
+        if (it?.kind === 'photo_frame' && typeof it?.imageUrl === 'string') {
+          const safe = sanitizePhotoImageUrl(it.imageUrl);
+          if (safe && totalPhotoChars + safe.length <= MAX_TOTAL_PHOTO_CHARS) {
+            totalPhotoChars += safe.length;
+            imageUrl = safe;
+          }
+        }
+        return {
+          id: typeof it?.id === 'string' ? it.id.slice(0, 48) : `f_${i}`,
+          kind: typeof it?.kind === 'string' ? it.kind.slice(0, 32) : 'round_table',
+          x: clampFinite(it?.x, 0, MAX_COORD_X, 500),
+          y: clampFinite(it?.y, 0, MAX_COORD_Y, 500),
+          w: clampFinite(it?.w, 6, 2400, 64),
+          h: clampFinite(it?.h, 4, 2400, 64),
+          rotation: typeof it?.rotation === 'number' && Number.isFinite(it.rotation) ? it.rotation : 0,
+          color: typeof it?.color === 'string' ? it.color.slice(0, 32) : undefined,
+          accent: typeof it?.accent === 'string' ? it.accent.slice(0, 32) : undefined,
+          solid: Boolean(it?.solid),
+          level: (it?.level === 2 ? 2 : it?.level === 1 ? 1 : 0) as 0 | 1 | 2,
+          ...(typeof it?.baseElevM === 'number' && Number.isFinite(it.baseElevM) && it.baseElevM > 0.001
+            ? { baseElevM: Number(clampFinite(it.baseElevM, 0, 6, 0).toFixed(2)) }
+            : {}),
+          ...(typeof it?.heightM === 'number' && Number.isFinite(it.heightM) && it.heightM > 0.05
+            ? { heightM: Number(clampFinite(it.heightM, 0.08, 6.5, 1.2).toFixed(2)) }
+            : {}),
+          ...(typeof it?.mountY === 'number' && Number.isFinite(it.mountY) && it.mountY >= 0
+            ? { mountY: Number(clampFinite(it.mountY, 0, 5.0, 0.95).toFixed(2)) }
+            : {}),
+          ...(typeof it?.doorOpen === 'boolean' ? { doorOpen: it.doorOpen } : {}),
+          ...(imageUrl ? { imageUrl } : {}),
+        };
+      })
     : [];
 
   const seats = Array.isArray(r.seats)

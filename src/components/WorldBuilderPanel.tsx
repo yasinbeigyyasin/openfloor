@@ -33,6 +33,17 @@ import {
   X,
 } from 'lucide-react';
 import type { LightingMood, MapId } from '../../shared/protocol';
+import {
+  computeFrameDimensionsForAspect,
+  PHOTO_FRAME_FINISHES,
+  PHOTO_FRAME_MAX_H_M,
+  PHOTO_FRAME_MAX_W_M,
+  PHOTO_FRAME_MIN_H_M,
+  PHOTO_FRAME_MIN_W_M,
+  PHOTO_MAT_DEFAULT,
+  sanitizePhotoImageUrl,
+} from '../../shared/photoFrame';
+import { compressPhotoFileToDataUrl } from '../engine/photoFrame';
 import type { Locale, Translations } from '../i18n/translations';
 import type { SavedLocalWorld } from '../maps';
 import { getBalconyOpenSide, type BalconyOpenSide } from '../engine/geometry';
@@ -142,6 +153,14 @@ export interface BuilderConfig {
   rotationRad: number;
   boardHeightM: number; // default height for free_whiteboard (0.3..3.0m)
   boardMountY: number; // default bottom elevation for free_whiteboard (0.15..2.4m)
+  photoImageUrl: string; // data URL or safe https URL for custom wall photo_frame
+  photoWidthM: number; // frame outer width in meters (0.35..3.6m)
+  photoHeightM: number; // frame outer height in meters (0.28..2.8m)
+  photoMountY: number; // fallback floor clearance in meters (0.2..2.6m; 3D click uses wall height)
+  photoAspect: number | null; // natural width/height of the uploaded image (for auto-ratio lock)
+  photoLockAspect: boolean; // keep natural aspect when dragging width slider
+  photoWithMat: boolean; // show classic white inner passe-partout border
+  photoFrameColor: string; // hex finish of the frame molding
   windowHeightM: number; // default glass height for wall_window (0.35..3.0m)
   windowSillM: number; // default sill height for wall_window (0.15..2.2m)
   windowFrameColor: string; // hex frame color for wall_window
@@ -218,6 +237,15 @@ interface WorldBuilderPanelProps {
   buildingCurrentElevM?: number;
   selectedFurnitureKind?: FurnitureKind | null;
   selectedBoardInfo?: { widthM: number; heightM: number; mountY: number } | null;
+  selectedPhotoFrameInfo?: {
+    id: string;
+    widthM: number;
+    heightM: number;
+    mountY: number;
+    frameColor: string;
+    withMat: boolean;
+    imageUrl?: string;
+  } | null;
   selectedWindowInfo?: {
     widthM: number;
     maxWidthM: number;
@@ -254,6 +282,14 @@ interface WorldBuilderPanelProps {
   }) => void;
   onRaiseAllBuildingFloors?: (elevM: number) => void;
   onUpdateSelectedBoard?: (patch: { widthM?: number; heightM?: number; mountY?: number }) => void;
+  onUpdateSelectedPhotoFrame?: (patch: {
+    widthM?: number;
+    heightM?: number;
+    mountY?: number;
+    frameColor?: string;
+    withMat?: boolean;
+    imageUrl?: string | null;
+  }) => void;
   onUpdateSelectedWindow?: (patch: {
     widthM?: number;
     heightM?: number;
@@ -311,6 +347,7 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
   buildingCurrentElevM = 0,
   selectedFurnitureKind = null,
   selectedBoardInfo = null,
+  selectedPhotoFrameInfo = null,
   selectedWindowInfo = null,
   canUndo,
   canRedo,
@@ -333,6 +370,7 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
   onUpdateSelectedBalcony,
   onRaiseAllBuildingFloors,
   onUpdateSelectedBoard,
+  onUpdateSelectedPhotoFrame,
   onUpdateSelectedWindow,
   onRecolorSelected,
   onChangeSelectedWallMaterial,
@@ -357,6 +395,93 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
   const [worldsOpen, setWorldsOpen] = useState(false);
   const [worldName, setWorldName] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const photoFileInputRef = useRef<HTMLInputElement | null>(null);
+  const selectedPhotoFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [photoSizeKB, setPhotoSizeKB] = useState<number | null>(null);
+  const [photoUrlDraft, setPhotoUrlDraft] = useState('');
+  const [selectedPhotoUrlDraft, setSelectedPhotoUrlDraft] = useState('');
+  const [photoDragOver, setPhotoDragOver] = useState(false);
+  const [recentPhotos, setRecentPhotos] = useState<
+    Array<{ url: string; aspect: number; sizeKB?: number }>
+  >([]);
+
+  const rememberRecentPhoto = (url: string, aspect: number, sizeKB?: number) => {
+    setRecentPhotos((prev) => {
+      const next = [{ url, aspect, sizeKB }, ...prev.filter((p) => p.url !== url)];
+      return next.slice(0, 6);
+    });
+  };
+
+  const describePhotoError = (code: string): string => {
+    if (code === 'unsupported_type') {
+      return locale === 'fa'
+        ? 'فرمت فایل پشتیبانی نمی‌شود (JPG، PNG، WebP انتخاب کن).'
+        : 'Unsupported image format (use JPG, PNG, or WebP).';
+    }
+    if (code === 'file_too_large') {
+      return locale === 'fa'
+        ? 'حجم فایل خام بیشتر از ۱۸ مگابایت است.'
+        : 'File is larger than 18 MB.';
+    }
+    if (code === 'compress_too_large') {
+      return locale === 'fa'
+        ? 'این تصویر بیش از حد سنگین است؛ تصویر ساده‌تری انتخاب کن.'
+        : 'Image stayed too large after compression.';
+    }
+    if (code === 'invalid_url') {
+      return locale === 'fa'
+        ? 'لینک معتبر https://... نیست.'
+        : 'Please enter a valid https:// image URL.';
+    }
+    return locale === 'fa'
+      ? 'خطا در خواندن عکس. فایل دیگری امتحان کن.'
+      : 'Could not read image file.';
+  };
+
+  const handleUploadConfigPhoto = async (file: File | undefined) => {
+    if (!file) return;
+    setPhotoBusy(true);
+    setPhotoError(null);
+    try {
+      const res = await compressPhotoFileToDataUrl(file);
+      const dims = computeFrameDimensionsForAspect(config.photoWidthM, res.aspect);
+      setPhotoSizeKB(res.sizeKB);
+      rememberRecentPhoto(res.dataUrl, res.aspect, res.sizeKB);
+      onChangeConfig({
+        photoImageUrl: res.dataUrl,
+        photoAspect: res.aspect,
+        photoWidthM: dims.widthM,
+        photoHeightM: dims.heightM,
+        photoLockAspect: true,
+      });
+    } catch (err) {
+      setPhotoError(describePhotoError(err instanceof Error ? err.message : 'unknown'));
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
+
+  const handleUploadSelectedPhoto = async (file: File | undefined) => {
+    if (!file || !onUpdateSelectedPhotoFrame || !selectedPhotoFrameInfo) return;
+    setPhotoBusy(true);
+    setPhotoError(null);
+    try {
+      const res = await compressPhotoFileToDataUrl(file);
+      const dims = computeFrameDimensionsForAspect(selectedPhotoFrameInfo.widthM, res.aspect);
+      rememberRecentPhoto(res.dataUrl, res.aspect, res.sizeKB);
+      onUpdateSelectedPhotoFrame({
+        imageUrl: res.dataUrl,
+        widthM: dims.widthM,
+        heightM: dims.heightM,
+      });
+    } catch (err) {
+      setPhotoError(describePhotoError(err instanceof Error ? err.message : 'unknown'));
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
 
   const tools: Array<{ id: BuildTool; label: string; icon: React.ReactNode }> = [
     { id: 'select', label: t.builder.toolSelect, icon: <MousePointer2 className="h-3.5 w-3.5" /> },
@@ -402,6 +527,7 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
           it.kind === 'brick_balcony' ||
           it.kind === 'roof_slab')) ||
       (furnCat === 'nature' && it.kind === 'flag_pole') ||
+      (furnCat === 'school' && it.kind === 'photo_frame') ||
       (furnCat === 'decor' && (it.kind === 'free_whiteboard' || it.kind === 'wall_flag')),
   );
   const rotDeg = Math.round((((config.rotationRad * 180) / Math.PI) % 360 + 360) % 360);
@@ -1400,6 +1526,200 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                           className="h-5 w-5 rounded-full border border-black/25 shadow-xs transition hover:scale-110 cursor-pointer"
                         />
                       ))}
+                    </div>
+                  </div>
+                )}
+                {selectedPhotoFrameInfo && onUpdateSelectedPhotoFrame && (
+                  <div className="space-y-2 rounded-lg border border-amber-300/80 bg-amber-50/85 p-2 text-[10px] text-stone-900">
+                    <div className="flex items-center justify-between font-bold text-amber-950">
+                      <span>🖼️ {locale === 'fa' ? 'تنظیمات قاب عکس' : 'Photo Frame Settings'}</span>
+                      <span className="font-mono text-[9.5px]">
+                        {selectedPhotoFrameInfo.widthM.toFixed(2)}×{selectedPhotoFrameInfo.heightM.toFixed(2)}m
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <div
+                        className="relative flex h-14 w-16 shrink-0 items-center justify-center overflow-hidden rounded shadow-xs"
+                        style={{
+                          border: `4px solid ${selectedPhotoFrameInfo.frameColor}`,
+                          backgroundColor: selectedPhotoFrameInfo.withMat ? PHOTO_MAT_DEFAULT : '#25211D',
+                          padding: selectedPhotoFrameInfo.withMat ? '3px' : '0px',
+                        }}
+                      >
+                        {selectedPhotoFrameInfo.imageUrl ? (
+                          <img
+                            src={selectedPhotoFrameInfo.imageUrl}
+                            alt=""
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <span className="text-base">🖼️</span>
+                        )}
+                      </div>
+                      <div className="flex min-w-0 flex-1 flex-col gap-1">
+                        <input
+                          ref={selectedPhotoFileInputRef}
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = '';
+                            void handleUploadSelectedPhoto(f);
+                          }}
+                        />
+                        <button
+                          type="button"
+                          disabled={photoBusy}
+                          onClick={() => selectedPhotoFileInputRef.current?.click()}
+                          className="flex items-center justify-center gap-1 rounded-md bg-amber-700 px-2 py-1 text-[10px] font-semibold text-white shadow-xs transition hover:bg-amber-800 disabled:opacity-50 cursor-pointer"
+                        >
+                          <Upload className="h-3 w-3" />
+                          <span>
+                            {photoBusy
+                              ? locale === 'fa'
+                                ? 'در حال فشرده‌سازی...'
+                                : 'Compressing...'
+                              : selectedPhotoFrameInfo.imageUrl
+                                ? locale === 'fa'
+                                  ? 'تعویض عکس'
+                                  : 'Replace photo'
+                                : locale === 'fa'
+                                  ? 'انتخاب عکس'
+                                  : 'Choose photo'}
+                          </span>
+                        </button>
+                        {selectedPhotoFrameInfo.imageUrl && (
+                          <button
+                            type="button"
+                            onClick={() => onUpdateSelectedPhotoFrame({ imageUrl: null })}
+                            className="flex items-center justify-center gap-1 rounded-md border border-rose-200 bg-white px-2 py-0.5 text-[9.5px] font-medium text-rose-700 transition hover:bg-rose-50 cursor-pointer"
+                          >
+                            <Trash2 className="h-2.5 w-2.5" />
+                            <span>{locale === 'fa' ? 'حذف عکس' : 'Clear photo'}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex gap-1">
+                      <input
+                        type="url"
+                        dir="ltr"
+                        value={selectedPhotoUrlDraft}
+                        onChange={(e) => setSelectedPhotoUrlDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            const safe = sanitizePhotoImageUrl(selectedPhotoUrlDraft);
+                            if (safe) {
+                              setPhotoError(null);
+                              onUpdateSelectedPhotoFrame({ imageUrl: safe });
+                              setSelectedPhotoUrlDraft('');
+                            } else {
+                              setPhotoError(describePhotoError('invalid_url'));
+                            }
+                          }
+                        }}
+                        placeholder={locale === 'fa' ? 'لینک مستقیم https://...' : 'Direct https:// image URL'}
+                        className="min-w-0 flex-1 rounded-md border border-amber-300/80 bg-white px-1.5 py-0.5 text-[9.5px] outline-none focus:border-amber-600"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const safe = sanitizePhotoImageUrl(selectedPhotoUrlDraft);
+                          if (safe) {
+                            setPhotoError(null);
+                            onUpdateSelectedPhotoFrame({ imageUrl: safe });
+                            setSelectedPhotoUrlDraft('');
+                          } else {
+                            setPhotoError(describePhotoError('invalid_url'));
+                          }
+                        }}
+                        className="rounded-md bg-stone-800 px-2 py-0.5 text-[9.5px] font-semibold text-white hover:bg-stone-900 cursor-pointer"
+                      >
+                        {locale === 'fa' ? 'اعمال' : 'Set'}
+                      </button>
+                    </div>
+
+                    {photoError && (
+                      <div className="rounded bg-rose-100 px-1.5 py-0.5 text-[9.5px] text-rose-800">
+                        {photoError}
+                      </div>
+                    )}
+
+                    <label className="block space-y-0.5">
+                      <div className="flex justify-between">
+                        <span>{locale === 'fa' ? 'عرض قاب' : 'Width'}</span>
+                        <span className="font-mono font-semibold">{selectedPhotoFrameInfo.widthM.toFixed(2)}m</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={PHOTO_FRAME_MIN_W_M}
+                        max={PHOTO_FRAME_MAX_W_M}
+                        step={0.05}
+                        value={Math.min(PHOTO_FRAME_MAX_W_M, Math.max(PHOTO_FRAME_MIN_W_M, selectedPhotoFrameInfo.widthM))}
+                        onChange={(e) => onUpdateSelectedPhotoFrame({ widthM: Number(e.target.value) })}
+                        className="w-full accent-amber-700 cursor-pointer"
+                      />
+                    </label>
+                    <label className="block space-y-0.5">
+                      <div className="flex justify-between">
+                        <span>{locale === 'fa' ? 'ارتفاع قاب' : 'Height'}</span>
+                        <span className="font-mono font-semibold">{selectedPhotoFrameInfo.heightM.toFixed(2)}m</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={PHOTO_FRAME_MIN_H_M}
+                        max={PHOTO_FRAME_MAX_H_M}
+                        step={0.05}
+                        value={Math.min(PHOTO_FRAME_MAX_H_M, Math.max(PHOTO_FRAME_MIN_H_M, selectedPhotoFrameInfo.heightM))}
+                        onChange={(e) => onUpdateSelectedPhotoFrame({ heightM: Number(e.target.value) })}
+                        className="w-full accent-amber-700 cursor-pointer"
+                      />
+                    </label>
+                    <label className="block space-y-0.5">
+                      <div className="flex justify-between">
+                        <span>{locale === 'fa' ? 'ارتفاع از کف' : 'Height from floor'}</span>
+                        <span className="font-mono font-semibold">{selectedPhotoFrameInfo.mountY.toFixed(2)}m</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.15}
+                        max={3.2}
+                        step={0.05}
+                        value={Math.min(3.2, Math.max(0.15, selectedPhotoFrameInfo.mountY))}
+                        onChange={(e) => onUpdateSelectedPhotoFrame({ mountY: Number(e.target.value) })}
+                        className="w-full accent-amber-700 cursor-pointer"
+                      />
+                    </label>
+
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <div className="flex flex-wrap items-center gap-1">
+                        {PHOTO_FRAME_FINISHES.map((pf) => (
+                          <button
+                            key={pf.hex}
+                            type="button"
+                            title={locale === 'fa' ? pf.nameFa : pf.nameEn}
+                            onClick={() => onUpdateSelectedPhotoFrame({ frameColor: pf.hex })}
+                            style={{ backgroundColor: pf.hex }}
+                            className={`h-5 w-5 rounded-full border shadow-xs transition cursor-pointer ${
+                              selectedPhotoFrameInfo.frameColor.toUpperCase() === pf.hex.toUpperCase()
+                                ? 'scale-110 border-stone-900 ring-2 ring-amber-600'
+                                : 'border-black/25 hover:scale-105'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                      <label className="flex shrink-0 items-center gap-1 text-[9.5px] font-medium cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={selectedPhotoFrameInfo.withMat}
+                          onChange={(e) => onUpdateSelectedPhotoFrame({ withMat: e.target.checked })}
+                          className="h-3 w-3 accent-amber-700"
+                        />
+                        <span>{locale === 'fa' ? 'حاشیه سفید' : 'Mat'}</span>
+                      </label>
                     </div>
                   </div>
                 )}
@@ -3035,6 +3355,326 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
                     />
                   ))}
                 </div>
+              </div>
+            )}
+
+            {config.furnitureKind === 'photo_frame' && (
+              <div className="space-y-2 rounded-xl border border-amber-300/90 bg-amber-50/90 p-2 text-stone-900">
+                <p className="rounded-lg bg-white/90 px-2 py-1 text-[10px] leading-relaxed text-amber-950">
+                  {locale === 'fa'
+                    ? '🖼️ عکست را انتخاب کن و روی هر دیوار ۳بعدی کلیک کن تا دقیقاً همان‌جا قاب بخورد و نصب شود! (بعداً با ابزار انتخاب هم قابل تعویض و تغییر اندازه است.)'
+                    : '🖼️ Pick your photo, then click any 3D wall face to hang it flush right there! (Replace or resize anytime with Select.)'}
+                </p>
+
+                <input
+                  ref={photoFileInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    void handleUploadConfigPhoto(f);
+                  }}
+                />
+
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setPhotoDragOver(true);
+                  }}
+                  onDragLeave={() => setPhotoDragOver(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setPhotoDragOver(false);
+                    const f = e.dataTransfer.files?.[0];
+                    void handleUploadConfigPhoto(f);
+                  }}
+                  onClick={() => !photoBusy && photoFileInputRef.current?.click()}
+                  className={`flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed p-2 text-center transition ${
+                    photoDragOver
+                      ? 'border-amber-600 bg-amber-100/80'
+                      : 'border-amber-400/80 bg-white/85 hover:border-amber-600 hover:bg-white'
+                  }`}
+                >
+                  {config.photoImageUrl ? (
+                    <>
+                      <div
+                        className="relative max-h-28 max-w-full overflow-hidden rounded-xs shadow-md"
+                        style={{
+                          border: `6px solid ${config.photoFrameColor}`,
+                          backgroundColor: config.photoWithMat ? PHOTO_MAT_DEFAULT : '#25211D',
+                          padding: config.photoWithMat ? '5px' : '0px',
+                        }}
+                      >
+                        <img
+                          src={config.photoImageUrl}
+                          alt=""
+                          className="block max-h-20 max-w-[200px] object-cover"
+                          style={{ aspectRatio: `${config.photoWidthM} / ${config.photoHeightM}` }}
+                        />
+                      </div>
+                      <div className="flex w-full items-center justify-between gap-1 px-1 text-[9.5px]">
+                        <span className="font-semibold text-amber-900">
+                          {photoBusy
+                            ? locale === 'fa'
+                              ? 'در حال فشرده‌سازی...'
+                              : 'Compressing...'
+                            : locale === 'fa'
+                              ? `آماده نصب${photoSizeKB ? ` (${photoSizeKB} KB)` : ''}`
+                              : `Ready to hang${photoSizeKB ? ` (${photoSizeKB} KB)` : ''}`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPhotoSizeKB(null);
+                            onChangeConfig({ photoImageUrl: '', photoAspect: null });
+                          }}
+                          className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-rose-700 hover:bg-rose-50 cursor-pointer"
+                        >
+                          <X className="h-3 w-3" />
+                          <span>{locale === 'fa' ? 'حذف' : 'Clear'}</span>
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="py-1.5">
+                      <div className="mx-auto mb-1 flex h-8 w-8 items-center justify-center rounded-full bg-amber-100 text-amber-800">
+                        <Upload className="h-4 w-4" />
+                      </div>
+                      <div className="text-[10.5px] font-bold text-amber-950">
+                        {photoBusy
+                          ? locale === 'fa'
+                            ? 'در حال بهینه‌سازی عکس...'
+                            : 'Optimizing photo...'
+                          : locale === 'fa'
+                            ? 'انتخاب عکس از دستگاه (یا بکش اینجا)'
+                            : 'Choose photo from device (or drop)'}
+                      </div>
+                      <div className="text-[9px] text-stone-500">
+                        {locale === 'fa'
+                          ? 'JPG · PNG · WebP — فشرده‌سازی خودکار و ذخیره داخل مپ'
+                          : 'JPG · PNG · WebP — auto-optimized & embedded in map'}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {recentPhotos.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-[9.5px] font-semibold text-stone-600">
+                      {locale === 'fa' ? 'عکس‌های اخیر این جلسه:' : 'Recent photos:'}
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {recentPhotos.map((rp, idx) => (
+                        <button
+                          key={`${rp.url.slice(0, 48)}_${idx}`}
+                          type="button"
+                          onClick={() => {
+                            const dims = computeFrameDimensionsForAspect(config.photoWidthM, rp.aspect);
+                            setPhotoSizeKB(rp.sizeKB ?? null);
+                            onChangeConfig({
+                              photoImageUrl: rp.url,
+                              photoAspect: rp.aspect,
+                              photoWidthM: dims.widthM,
+                              photoHeightM: dims.heightM,
+                              photoLockAspect: true,
+                            });
+                          }}
+                          className={`h-9 w-9 overflow-hidden rounded border-2 transition cursor-pointer ${
+                            config.photoImageUrl === rp.url
+                              ? 'border-amber-700 ring-1 ring-amber-500 scale-105'
+                              : 'border-stone-300 hover:border-amber-500'
+                          }`}
+                        >
+                          <img src={rp.url} alt="" className="h-full w-full object-cover" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex gap-1">
+                  <input
+                    type="url"
+                    dir="ltr"
+                    value={photoUrlDraft}
+                    onChange={(e) => setPhotoUrlDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        const safe = sanitizePhotoImageUrl(photoUrlDraft);
+                        if (safe) {
+                          setPhotoError(null);
+                          setPhotoSizeKB(null);
+                          onChangeConfig({ photoImageUrl: safe, photoAspect: null });
+                          setPhotoUrlDraft('');
+                        } else {
+                          setPhotoError(describePhotoError('invalid_url'));
+                        }
+                      }
+                    }}
+                    placeholder={
+                      locale === 'fa' ? 'یا لینک مستقیم عکس https://...' : 'Or direct https:// image URL'
+                    }
+                    className="min-w-0 flex-1 rounded-lg border border-amber-300 bg-white px-2 py-1 text-[9.5px] outline-none focus:border-amber-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const safe = sanitizePhotoImageUrl(photoUrlDraft);
+                      if (safe) {
+                        setPhotoError(null);
+                        setPhotoSizeKB(null);
+                        onChangeConfig({ photoImageUrl: safe, photoAspect: null });
+                        setPhotoUrlDraft('');
+                      } else {
+                        setPhotoError(describePhotoError('invalid_url'));
+                      }
+                    }}
+                    className="rounded-lg bg-stone-800 px-2.5 py-1 text-[9.5px] font-semibold text-white hover:bg-stone-900 cursor-pointer"
+                  >
+                    {locale === 'fa' ? 'اعمال' : 'Use'}
+                  </button>
+                </div>
+
+                {photoError && (
+                  <div className="rounded-lg bg-rose-100 px-2 py-1 text-[9.5px] text-rose-800">
+                    {photoError}
+                  </div>
+                )}
+
+                {/* Frame finish swatches + passe-partout mat toggle */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[9.5px] font-semibold text-amber-950">
+                    <span>{locale === 'fa' ? 'رنگ و جنس قاب' : 'Frame finish'}</span>
+                    <label className="flex items-center gap-1 font-medium cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={config.photoWithMat}
+                        onChange={(e) => onChangeConfig({ photoWithMat: e.target.checked })}
+                        className="h-3 w-3 accent-amber-700"
+                      />
+                      <span>{locale === 'fa' ? 'حاشیه سفید (پاسپارتو)' : 'White mat'}</span>
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {PHOTO_FRAME_FINISHES.map((pf) => (
+                      <button
+                        key={pf.hex}
+                        type="button"
+                        title={locale === 'fa' ? pf.nameFa : pf.nameEn}
+                        onClick={() => onChangeConfig({ photoFrameColor: pf.hex })}
+                        style={{ backgroundColor: pf.hex }}
+                        className={`h-6 w-6 rounded-full border shadow-xs transition cursor-pointer ${
+                          config.photoFrameColor.toUpperCase() === pf.hex.toUpperCase()
+                            ? 'scale-110 border-stone-900 ring-2 ring-amber-600'
+                            : 'border-black/25 hover:scale-105'
+                        }`}
+                      />
+                    ))}
+                    <label
+                      title={locale === 'fa' ? 'رنگ دلخواه قاب' : 'Custom frame color'}
+                      className="relative flex h-6 w-6 items-center justify-center overflow-hidden rounded-full border border-dashed border-stone-400 bg-white text-[10px] font-bold text-stone-600 hover:border-stone-700 cursor-pointer"
+                    >
+                      +
+                      <input
+                        type="color"
+                        value={config.photoFrameColor}
+                        onChange={(e) => onChangeConfig({ photoFrameColor: e.target.value })}
+                        className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {/* Quick aspect ratio presets */}
+                <div className="flex flex-wrap items-center gap-1">
+                  {(
+                    [
+                      ...(config.photoAspect
+                        ? [{ label: locale === 'fa' ? 'اصلی' : 'Auto', ratio: config.photoAspect }]
+                        : []),
+                      { label: '4:3', ratio: 4 / 3 },
+                      { label: '16:9', ratio: 16 / 9 },
+                      { label: '1:1', ratio: 1 },
+                      { label: '3:4', ratio: 3 / 4 },
+                      { label: '9:16', ratio: 9 / 16 },
+                    ] as Array<{ label: string; ratio: number }>
+                  ).map((ap) => (
+                    <button
+                      key={ap.label}
+                      type="button"
+                      onClick={() => {
+                        const dims = computeFrameDimensionsForAspect(config.photoWidthM, ap.ratio);
+                        onChangeConfig({
+                          photoWidthM: dims.widthM,
+                          photoHeightM: dims.heightM,
+                          photoAspect: ap.ratio,
+                          photoLockAspect: true,
+                        });
+                      }}
+                      className="rounded-md border border-amber-300/90 bg-white px-1.5 py-0.5 text-[9.5px] font-semibold text-amber-950 hover:bg-amber-100 cursor-pointer"
+                    >
+                      {ap.label}
+                    </button>
+                  ))}
+                  <label className="ms-auto flex items-center gap-1 text-[9px] text-stone-600 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={config.photoLockAspect}
+                      onChange={(e) => onChangeConfig({ photoLockAspect: e.target.checked })}
+                      className="h-2.5 w-2.5 accent-amber-700"
+                    />
+                    <span>{locale === 'fa' ? 'قفل تناسب' : 'Lock ratio'}</span>
+                  </label>
+                </div>
+
+                <label className="block space-y-0.5 text-[10px] text-amber-950">
+                  <div className="flex justify-between font-semibold">
+                    <span>{locale === 'fa' ? 'عرض قاب' : 'Frame width'}</span>
+                    <span className="font-mono">{config.photoWidthM.toFixed(2)}m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={PHOTO_FRAME_MIN_W_M}
+                    max={PHOTO_FRAME_MAX_W_M}
+                    step={0.05}
+                    value={config.photoWidthM}
+                    onChange={(e) => {
+                      const nextW = Number(e.target.value);
+                      if (config.photoLockAspect) {
+                        const ratio = config.photoAspect ?? config.photoWidthM / Math.max(0.1, config.photoHeightM);
+                        const dims = computeFrameDimensionsForAspect(nextW, ratio);
+                        onChangeConfig({ photoWidthM: dims.widthM, photoHeightM: dims.heightM });
+                      } else {
+                        onChangeConfig({ photoWidthM: nextW });
+                      }
+                    }}
+                    className="w-full accent-amber-700 cursor-pointer"
+                  />
+                </label>
+
+                <label className="block space-y-0.5 text-[10px] text-amber-950">
+                  <div className="flex justify-between font-semibold">
+                    <span>{locale === 'fa' ? 'ارتفاع قاب' : 'Frame height'}</span>
+                    <span className="font-mono">{config.photoHeightM.toFixed(2)}m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={PHOTO_FRAME_MIN_H_M}
+                    max={PHOTO_FRAME_MAX_H_M}
+                    step={0.05}
+                    value={config.photoHeightM}
+                    onChange={(e) =>
+                      onChangeConfig({
+                        photoHeightM: Number(e.target.value),
+                        photoLockAspect: false,
+                      })
+                    }
+                    className="w-full accent-amber-700 cursor-pointer"
+                  />
+                </label>
               </div>
             )}
 

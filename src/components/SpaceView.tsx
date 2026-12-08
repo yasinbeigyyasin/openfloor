@@ -13,6 +13,15 @@ import {
   X,
 } from 'lucide-react';
 import {
+  PHOTO_FRAME_MAX_H_M,
+  PHOTO_FRAME_MAX_W_M,
+  PHOTO_FRAME_MIN_H_M,
+  PHOTO_FRAME_MIN_W_M,
+  PHOTO_MAT_DEFAULT,
+  PHOTO_MAT_NONE,
+  sanitizePhotoImageUrl,
+} from '../../shared/photoFrame';
+import {
   QUICK_REACTIONS,
   type ChatMessage,
   type ChatScope,
@@ -328,6 +337,14 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     rotationRad: 0,
     boardHeightM: 1.2,
     boardMountY: 0.95,
+    photoImageUrl: '',
+    photoWidthM: 1.15,
+    photoHeightM: 0.86,
+    photoMountY: 1.25,
+    photoAspect: 4 / 3,
+    photoLockAspect: true,
+    photoWithMat: true,
+    photoFrameColor: '#4B3222',
     windowHeightM: 1.45,
     windowSillM: 0.86,
     windowFrameColor: '#F3EFE7',
@@ -4901,6 +4918,27 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         });
         if (mounted.snapped) return mounted.item;
       }
+      if (preset.kind === 'photo_frame') {
+        const renderPpm = Math.min(getMapPxPerMeter(mapRef.current), 50);
+        const frameW = Math.max(14, Number((cfg.photoWidthM * renderPpm).toFixed(1)));
+        const safeUrl = sanitizePhotoImageUrl(cfg.photoImageUrl);
+        temp.w = frameW;
+        temp.h = preset.h;
+        temp.x = wx - frameW / 2;
+        temp.y = wy - preset.h / 2;
+        temp.color = cfg.photoFrameColor || preset.defaultColor;
+        temp.accent = cfg.photoWithMat ? PHOTO_MAT_DEFAULT : PHOTO_MAT_NONE;
+        temp.heightM = Number(cfg.photoHeightM.toFixed(2));
+        temp.mountY = Number(cfg.photoMountY.toFixed(2));
+        if (safeUrl) temp.imageUrl = safeUrl;
+        const mounted = snapWallMountToWall(mapRef.current.walls, temp, {
+          tolerance: 76,
+          allowWindowWalls: false,
+          faceGapPx: 0.25,
+        });
+        if (mounted.snapped) return mounted.item;
+        return temp;
+      }
       if (preset.kind === 'wall_flag') {
         // Auto-snap wall flags completely flush onto either face of the nearest solid/brick/cement wall!
         const rawCenter: FurnitureItem = {
@@ -5665,8 +5703,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
       if (cfg.tool === 'furniture') {
         let placed = buildFurnitureFromCursor(wClamped.x, wClamped.y, cfg);
-        // When pointing directly at a 3D wall face with `wall_flag`, mount flush right at the clicked spot & height!
-        if (cfg.furnitureKind === 'wall_flag') {
+        // When pointing directly at a 3D wall face with `wall_flag` or `photo_frame`, mount flush right at the clicked spot & height!
+        if (cfg.furnitureKind === 'wall_flag' || cfg.furnitureKind === 'photo_frame') {
           const hit = pickWallFaceAt(e.clientX, e.clientY, wClamped);
           const wl = hit ? mapRef.current.walls.find((x) => x.id === hit.wallId) : undefined;
           if (hit && wl) {
@@ -5685,11 +5723,19 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             const snapCy = wl.y1 + uy * centerS + frontNy * sideSign * offset;
             const rot = hit.side === 'front' ? Math.atan2(uy, ux) : Math.atan2(-uy, -ux);
             const renderPpm = Math.min(getMapPxPerMeter(mapRef.current), 50);
-            const flagHm = Math.max(1.35, placed.w / renderPpm) / 1.75;
+            const itemHm =
+              cfg.furnitureKind === 'photo_frame'
+                ? placed.heightM ?? cfg.photoHeightM
+                : Math.max(1.35, placed.w / renderPpm) / 1.75;
             const wallHm = wl.heightM ?? 2.92;
-            const clickY = typeof hit.v === 'number' ? hit.v * wallHm : 1.92;
+            const defaultCenterY = cfg.furnitureKind === 'photo_frame' ? 1.62 : 1.92;
+            const clickY = typeof hit.v === 'number' ? hit.v * wallHm : defaultCenterY;
+            const minMountY = cfg.furnitureKind === 'photo_frame' ? 0.15 : 0.25;
             const mountY = Number(
-              Math.max(0.25, Math.min(Math.max(0.25, wallHm - flagHm - 0.08), clickY - flagHm / 2)).toFixed(2),
+              Math.max(
+                minMountY,
+                Math.min(Math.max(minMountY, wallHm - itemHm - 0.06), clickY - itemHm / 2),
+              ).toFixed(2),
             );
             placed = {
               ...placed,
@@ -5710,6 +5756,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 placed.kind === 'chalkboard' ||
                 placed.kind === 'noticeboard' ||
                 placed.kind === 'wall_flag' ||
+                placed.kind === 'photo_frame' ||
                 isRadiatorKind(placed.kind)
                 ? '⛔ این مورد باید روی یکی از دیوارهای همین طبقه قرار بگیرد!'
                 : placed.kind === 'pillar' || placed.kind === 'railing'
@@ -6952,7 +6999,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
               : '🪟 Wall-only window — move cursor onto a solid or brick wall';
           setRoomActionHint((prev) => (prev?.label === lbl ? prev : { label: lbl, tone: 'orange' }));
         }
-      } else if (cfg.tool === 'furniture' && cfg.furnitureKind === 'wall_flag') {
+      } else if (
+        cfg.tool === 'furniture' &&
+        (cfg.furnitureKind === 'wall_flag' || cfg.furnitureKind === 'photo_frame')
+      ) {
         eraseHoverRef.current = null;
         setEraseHoverLabel((prev) => (prev === null ? prev : null));
         const hit = pickWallFaceAt(e.clientX, e.clientY, w);
@@ -6974,11 +7024,19 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           const snapCy = wl.y1 + uy * centerS + frontNy * sideSign * offset;
           const rot = hit.side === 'front' ? Math.atan2(uy, ux) : Math.atan2(-uy, -ux);
           const renderPpm = Math.min(getMapPxPerMeter(mapRef.current), 50);
-          const flagHm = Math.max(1.35, ghostItem.w / renderPpm) / 1.75;
+          const itemHm =
+            cfg.furnitureKind === 'photo_frame'
+              ? ghostItem.heightM ?? cfg.photoHeightM
+              : Math.max(1.35, ghostItem.w / renderPpm) / 1.75;
           const wallHm = wl.heightM ?? 2.92;
-          const clickY = typeof hit.v === 'number' ? hit.v * wallHm : 1.92;
+          const defaultCenterY = cfg.furnitureKind === 'photo_frame' ? 1.62 : 1.92;
+          const clickY = typeof hit.v === 'number' ? hit.v * wallHm : defaultCenterY;
+          const minMountY = cfg.furnitureKind === 'photo_frame' ? 0.15 : 0.25;
           const mountY = Number(
-            Math.max(0.25, Math.min(Math.max(0.25, wallHm - flagHm - 0.08), clickY - flagHm / 2)).toFixed(2),
+            Math.max(
+              minMountY,
+              Math.min(Math.max(minMountY, wallHm - itemHm - 0.06), clickY - itemHm / 2),
+            ).toFixed(2),
           );
           ghostItem = {
             ...ghostItem,
@@ -6990,7 +7048,27 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           };
         }
         builderPreviewRef.current = { kind: 'furniture', item: ghostItem };
-        setRoomActionHint((prev) => (prev === null ? prev : null));
+        if (cfg.furnitureKind === 'photo_frame') {
+          const dimTxt = `${cfg.photoWidthM.toFixed(2)}×${cfg.photoHeightM.toFixed(2)}m`;
+          const lbl =
+            hit && wl
+              ? locale === 'fa'
+                ? cfg.photoImageUrl
+                  ? `🖼️ کلیک کن تا قاب عکس (${dimTxt}) روی دیوار نصب شود`
+                  : `🖼️ کلیک برای نصب قاب (${dimTxt}) — عکس را از پنل انتخاب کن`
+                : cfg.photoImageUrl
+                  ? `🖼️ Click to hang photo frame (${dimTxt})`
+                  : `🖼️ Click to hang frame (${dimTxt}) — pick a photo in panel`
+              : locale === 'fa'
+                ? '🖼️ ماوس را روی هر دیواری ببر و کلیک کن'
+                : '🖼️ Hover any wall face and click to hang photo';
+          const tone: 'emerald' | 'orange' = hit && wl ? 'emerald' : 'orange';
+          setRoomActionHint((prev) =>
+            prev?.label === lbl && prev?.tone === tone ? prev : { label: lbl, tone },
+          );
+        } else {
+          setRoomActionHint((prev) => (prev === null ? prev : null));
+        }
       } else if (cfg.tool === 'furniture' && cfg.furnitureKind === 'free_whiteboard') {
         eraseHoverRef.current = null;
         setEraseHoverLabel((prev) => (prev === null ? prev : null));
@@ -7884,7 +7962,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
               if (f) {
                 f.x = moveFinalX;
                 f.y = moveFinalY;
-                if (f.kind === 'wall_flag') {
+                if (f.kind === 'wall_flag' || f.kind === 'photo_frame') {
                   const res = snapWallMountToWall(draft.walls, f, {
                     tolerance: 76,
                     allowWindowWalls: false,
@@ -8333,6 +8411,21 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 mountY: Number((selFurn.mountY ?? 0.95).toFixed(2)),
               }
             : null;
+        const renderPpmSel = Math.min(ppm, 50);
+        const selectedPhotoFrameInfo =
+          selFurn && selFurn.kind === 'photo_frame'
+            ? {
+                id: selFurn.id,
+                widthM: Number((selFurn.w / renderPpmSel).toFixed(2)),
+                heightM: Number(
+                  (selFurn.heightM ?? (selFurn.w / renderPpmSel) * 0.75).toFixed(2),
+                ),
+                mountY: Number((selFurn.mountY ?? 1.25).toFixed(2)),
+                frameColor: selFurn.color ?? '#4B3222',
+                withMat: selFurn.accent !== PHOTO_MAT_NONE,
+                imageUrl: selFurn.imageUrl,
+              }
+            : null;
         const selectedWindowInfo = (() => {
           if (!selWall || !selWall.id.startsWith('win_')) return null;
           const dx = selWall.x2 - selWall.x1;
@@ -8511,6 +8604,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             buildingCurrentElevM={buildingCurrentElevM}
             selectedFurnitureKind={selFurn?.kind ?? null}
             selectedBoardInfo={selectedBoardInfo}
+            selectedPhotoFrameInfo={selectedPhotoFrameInfo}
             selectedWindowInfo={selectedWindowInfo}
             canUndo={undoCount > 0}
             canRedo={redoCount > 0}
@@ -8813,6 +8907,41 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 }
                 if (typeof patch.mountY === 'number' && Number.isFinite(patch.mountY)) {
                   it.mountY = Number(Math.max(0.1, Math.min(4.2, patch.mountY)).toFixed(2));
+                }
+              });
+            }}
+            onUpdateSelectedPhotoFrame={(patch) => {
+              if (selectedTarget?.kind !== 'furniture') return;
+              const targetId = selectedTarget.id;
+              mutateMap((draft) => {
+                const it = draft.furniture.find((f) => f.id === targetId);
+                if (!it || it.kind !== 'photo_frame') return;
+                if (typeof patch.widthM === 'number' && Number.isFinite(patch.widthM)) {
+                  const clampedW = Math.max(PHOTO_FRAME_MIN_W_M, Math.min(PHOTO_FRAME_MAX_W_M, patch.widthM));
+                  const curCx = it.x + it.w / 2;
+                  const nextW = Math.max(14, Number((clampedW * renderPpmSel).toFixed(1)));
+                  it.w = nextW;
+                  it.x = Number((curCx - nextW / 2).toFixed(1));
+                }
+                if (typeof patch.heightM === 'number' && Number.isFinite(patch.heightM)) {
+                  it.heightM = Number(
+                    Math.max(PHOTO_FRAME_MIN_H_M, Math.min(PHOTO_FRAME_MAX_H_M, patch.heightM)).toFixed(2),
+                  );
+                }
+                if (typeof patch.mountY === 'number' && Number.isFinite(patch.mountY)) {
+                  it.mountY = Number(Math.max(0.15, Math.min(4.5, patch.mountY)).toFixed(2));
+                }
+                if (typeof patch.frameColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(patch.frameColor)) {
+                  it.color = patch.frameColor;
+                }
+                if (typeof patch.withMat === 'boolean') {
+                  it.accent = patch.withMat ? PHOTO_MAT_DEFAULT : PHOTO_MAT_NONE;
+                }
+                if (patch.imageUrl === null) {
+                  delete it.imageUrl;
+                } else if (typeof patch.imageUrl === 'string') {
+                  const safe = sanitizePhotoImageUrl(patch.imageUrl);
+                  if (safe) it.imageUrl = safe;
                 }
               });
             }}

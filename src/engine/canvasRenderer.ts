@@ -2060,6 +2060,23 @@ function drawFurniture(ctx: CanvasRenderingContext2D, item: FurnitureItem) {
       break;
     }
 
+    case 'photo_frame': {
+      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+      ctx.rotate(item.rotation ?? 0);
+      const fw = item.w;
+      const fh = Math.max(7, item.h);
+      // Outer molded frame bar sitting flush against wall
+      ctx.fillStyle = item.color ?? '#4B3222';
+      ctx.fillRect(-fw / 2, -fh / 2, fw, fh);
+      // Inner mat / photo strip indicating outward front face (+Y in 2D top-down)
+      ctx.fillStyle = item.imageUrl ? '#62A8D8' : '#E7DEC9';
+      ctx.fillRect(-fw / 2 + 3, -fh / 2 + 2.2, Math.max(4, fw - 6), Math.max(2.5, fh - 3.2));
+      ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+      ctx.lineWidth = 0.8;
+      ctx.strokeRect(-fw / 2, -fh / 2, fw, fh);
+      break;
+    }
+
     case 'wall_flag': {
       ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
       ctx.rotate(item.rotation ?? 0);

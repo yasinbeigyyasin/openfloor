@@ -97,6 +97,8 @@ export interface CustomMapPatch {
     heightM?: number;
     mountY?: number;
     doorOpen?: boolean;
+    /** Optional safe raster data URL or https image URL for custom wall-mounted `photo_frame` items */
+    imageUrl?: string;
   }>;
   seats: Array<{
     id: string;

@@ -108,6 +108,7 @@ export const FURNITURE_CATALOG: FurniturePreset[] = [
   { kind: 'noticeboard', nameFa: 'تابلوی اعلانات', nameEn: 'Noticeboard', category: 'school', w: 116, h: 12, solid: false, defaultColor: '#C69D72', defaultAccent: '#6B4E34', icon: '📌' },
   { kind: 'flag_pole', nameFa: 'میله پرچم پهلوی (حیاط)', nameEn: 'Lion & Sun Flagpole (Yard)', category: 'school', w: 34, h: 34, solid: true, defaultColor: '#E8ECEF', defaultAccent: '#D4A017', icon: '🚩' },
   { kind: 'wall_flag', nameFa: 'پرچم دیواری پهلوی', nameEn: 'Lion & Sun Wall Flag', category: 'school', w: 96, h: 4, solid: false, defaultColor: '#D4A017', defaultAccent: '#1E963B', icon: '🏳️' },
+  { kind: 'photo_frame', nameFa: 'قاب عکس دیواری (عکس دلخواه)', nameEn: 'Wall Photo Frame (Custom Photo)', category: 'decor', w: 56, h: 4, solid: false, defaultColor: '#4B3222', defaultAccent: '#F6F3EC', icon: '🖼️' },
   { kind: 'lab_table', nameFa: 'میز آزمایشگاه', nameEn: 'Science Lab Table', category: 'school', w: 164, h: 64, solid: true, defaultColor: '#2F343A', defaultAccent: '#4FA7B8', icon: '🧪', autoSeats: 2 },
   { kind: 'water_cooler', nameFa: 'آبسردکن مدرسه', nameEn: 'Water Cooler', category: 'school', w: 36, h: 36, solid: true, defaultColor: '#F2F4F6', defaultAccent: '#62B6DC', icon: '🚰' },
   { kind: 'trash_bin', nameFa: 'سطل زباله', nameEn: 'Trash Bin', category: 'school', w: 28, h: 28, solid: true, defaultColor: '#4E6B82', icon: '🗑️' },
@@ -3300,7 +3301,7 @@ const ROOM_EDGE_TOL = 18;
 const ROOM_MIN_OVERLAP = 28;
 const ROOM_MIN_STUB = 14;
 const ROOM_INTERIOR_EPS = 2;
-const WALL_MOUNT_KINDS = new Set<FurnitureKind>(['chalkboard', 'noticeboard', 'wall_flag', 'screen']);
+const WALL_MOUNT_KINDS = new Set<FurnitureKind>(['chalkboard', 'noticeboard', 'wall_flag', 'photo_frame', 'screen']);
 
 function isHorizontalWall(w: WallSegment): boolean {
   return Math.abs(w.y1 - w.y2) <= 4 && Math.abs(w.x2 - w.x1) > 4;
@@ -5427,6 +5428,7 @@ export function isUpperLevelItemSupported(
     item.kind === 'chalkboard' ||
     item.kind === 'noticeboard' ||
     item.kind === 'wall_flag' ||
+    item.kind === 'photo_frame' ||
     isRadiatorKind(item.kind)
   ) {
     const wallReach = Math.max(30, Math.min(item.w, item.h) * 0.5 + 18);

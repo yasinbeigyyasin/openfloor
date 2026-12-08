@@ -338,7 +338,7 @@ interface AliveSocket extends WebSocket {
 const wss = new WebSocketServer({
   server,
   path: '/ws',
-  maxPayload: 1024 * 1024,
+  maxPayload: 4 * 1024 * 1024,
 });
 
 function rawDataToUint8Array(data: RawData): Uint8Array {
