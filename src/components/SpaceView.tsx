@@ -25,7 +25,12 @@ import {
   type ServerMessage,
   type UserStatus,
 } from '../../shared/protocol';
-import { isLiveBoardKind, parseLiveBoardUrl } from '../engine/liveBoard';
+import {
+  LIVE_BOARD_RESOLUTIONS,
+  isLiveBoardKind,
+  parseLiveBoardUrl,
+  type LiveBoardResolution,
+} from '../engine/liveBoard';
 import { LiveBoardModal } from './LiveBoardModal';
 import {
   applyCustomMapPatch,
@@ -561,6 +566,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   const boardFallbackFramesRef = useRef<Record<string, string>>({});
   const [boardFallbackFrames, setBoardFallbackFrames] = useState<Record<string, string>>({});
   const activeCastBoardIdRef = useRef<string | null>(null);
+  const [boardResolution, setBoardResolution] = useState<LiveBoardResolution>('1080p');
+  const boardResolutionRef = useRef<LiveBoardResolution>('1080p');
   const [openBoardModal, setOpenBoardModal] = useState<{
     boardId: string;
     view: 'controls' | 'theater';
@@ -2509,6 +2516,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     openBoardModalRef.current = openBoardModal;
   }, [openBoardModal]);
 
+  useEffect(() => {
+    boardResolutionRef.current = boardResolution;
+  }, [boardResolution]);
+
   const castBoardUrl = useCallback(
     (boardId: string, url: string, label?: string) => {
       const parsed = parseLiveBoardUrl(url);
@@ -2541,7 +2552,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   );
 
   const startBoardScreenCast = useCallback(
-    async (boardId: string) => {
+    async (boardId: string, resolution: LiveBoardResolution = boardResolutionRef.current) => {
       if (!navigator.mediaDevices?.getDisplayMedia) {
         pushToast(tRef.current.toasts.screenDenied);
         throw new Error('unsupported');
@@ -2552,15 +2563,26 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         localScreenTrackRef.current.stop();
         localScreenTrackRef.current = null;
       }
+      const dims = LIVE_BOARD_RESOLUTIONS[resolution];
       let s: MediaStream;
       try {
         s = await navigator.mediaDevices.getDisplayMedia({
-          video: { frameRate: { ideal: 24 }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          video: {
+            width: { ideal: dims.width },
+            height: { ideal: dims.height },
+            aspectRatio: { ideal: 16 / 9 },
+            frameRate: { ideal: 24 },
+          },
           audio: true,
         });
       } catch {
         s = await navigator.mediaDevices.getDisplayMedia({
-          video: { frameRate: { ideal: 20 } },
+          video: {
+            width: { ideal: dims.width },
+            height: { ideal: dims.height },
+            aspectRatio: { ideal: 16 / 9 },
+            frameRate: { ideal: 20 },
+          },
           audio: false,
         });
       }
@@ -2634,8 +2656,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     void video.play().catch(() => undefined);
 
     const canvas = document.createElement('canvas');
-    canvas.width = 768;
-    canvas.height = 432;
+    canvas.width = 1280;
+    canvas.height = 720;
     const ctx = canvas.getContext('2d');
 
     const pushFrame = () => {
@@ -2657,8 +2679,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       const dh = video.videoHeight * scale;
       ctx.drawImage(video, (cw - dw) * 0.5, (ch - dh) * 0.5, dw, dh);
       try {
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.56);
-        if (dataUrl.length <= 165_000) {
+        let dataUrl = canvas.toDataURL('image/jpeg', 0.56);
+        if (dataUrl.length > 260_000) dataUrl = canvas.toDataURL('image/jpeg', 0.42);
+        if (dataUrl.length > 260_000) dataUrl = canvas.toDataURL('image/jpeg', 0.3);
+        if (dataUrl.length <= 272_000) {
           sendWs({ type: 'board_frame', boardId, dataUrl });
         }
       } catch {
@@ -3912,15 +3936,21 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 locale: localeRef.current,
               });
 
-              // Zero-React-rerender 60fps CSS3D matrix3d homography alignment for live iframe websites on 3D boards!
+              // Zero-React-rerender 60fps CSS3D matrix3d homography alignment for live 16:9 (1920×1080 / 1280×720) iframe websites!
               const modalOpen = Boolean(openBoardModalRef.current);
+              const resDims = LIVE_BOARD_RESOLUTIONS[boardResolutionRef.current];
               for (const [bid, el] of iframeOverlayElsRef.current.entries()) {
                 const st = curBoards[bid];
                 if (!st || st.mode !== 'url' || buildModeRef.current || modalOpen) {
                   if (el.style.display !== 'none') el.style.display = 'none';
                   continue;
                 }
-                const proj = world3dRef.current.projectBoardOverlay(bid, curMap, 1280, 720);
+                const proj = world3dRef.current.projectBoardOverlay(
+                  bid,
+                  curMap,
+                  resDims.width,
+                  resDims.height,
+                );
                 if (!proj) {
                   if (el.style.display !== 'none') el.style.display = 'none';
                 } else {
@@ -7699,8 +7729,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                   position: 'absolute',
                   top: 0,
                   left: 0,
-                  width: 1280,
-                  height: 720,
+                  width: LIVE_BOARD_RESOLUTIONS[boardResolution].width,
+                  height: LIVE_BOARD_RESOLUTIONS[boardResolution].height,
                   transformOrigin: '0 0',
                   willChange: 'transform',
                   overflow: 'hidden',
@@ -8999,6 +9029,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             boardTitle={title}
             state={liveBoards[bId] ?? null}
             selfId={selfId}
+            resolution={boardResolution}
+            onChangeResolution={setBoardResolution}
             localScreenStream={localScreenStreamRef.current}
             remoteScreenStreams={rStreams}
             fallbackFrameUrl={boardFallbackFrames[bId] ?? boardFallbackFramesRef.current[bId]}

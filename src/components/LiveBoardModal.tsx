@@ -12,7 +12,11 @@ import {
   X,
 } from 'lucide-react';
 import type { LiveBoardState } from '../../shared/protocol';
-import { parseLiveBoardUrl } from '../engine/liveBoard';
+import {
+  LIVE_BOARD_RESOLUTIONS,
+  parseLiveBoardUrl,
+  type LiveBoardResolution,
+} from '../engine/liveBoard';
 import type { Locale } from '../i18n/translations';
 
 interface LiveBoardModalProps {
@@ -21,12 +25,14 @@ interface LiveBoardModalProps {
   boardTitle: string;
   state: LiveBoardState | null;
   selfId: string;
+  resolution: LiveBoardResolution;
+  onChangeResolution: (res: LiveBoardResolution) => void;
   localScreenStream: MediaStream | null;
   remoteScreenStreams: Map<string, MediaStream>;
   fallbackFrameUrl?: string;
   initialView: 'controls' | 'theater';
   onCastUrl: (boardId: string, url: string, label?: string) => void;
-  onStartScreenCast: (boardId: string) => Promise<void> | void;
+  onStartScreenCast: (boardId: string, resolution: LiveBoardResolution) => Promise<void> | void;
   onStopCast: (boardId: string) => void;
   onClose: () => void;
 }
@@ -44,6 +50,8 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
   boardTitle,
   state,
   selfId,
+  resolution,
+  onChangeResolution,
   localScreenStream,
   remoteScreenStreams,
   fallbackFrameUrl,
@@ -122,7 +130,7 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
     setError(null);
     setBusyScreen(true);
     try {
-      await onStartScreenCast(boardId);
+      await onStartScreenCast(boardId, resolution);
       onClose();
     } catch {
       setError(
@@ -156,6 +164,12 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
             </span>
             <span className="hidden text-xs text-white/55 sm:inline">
               • {fa ? `توسط ${state.presenterName}` : `by ${state.presenterName}`}
+            </span>
+            <span
+              dir="ltr"
+              className="hidden rounded border border-white/15 bg-white/8 px-1.5 py-0.5 font-mono text-[10px] text-white/75 md:inline"
+            >
+              16:9 · {LIVE_BOARD_RESOLUTIONS[resolution].shortLabel}
             </span>
           </div>
           <div className="flex items-center gap-1.5">
@@ -243,7 +257,7 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
               className="max-h-full max-w-full rounded-xl border border-white/10 bg-black object-contain shadow-2xl"
             />
           ) : parsedActive ? (
-            <div className="relative h-full w-full max-w-6xl overflow-hidden rounded-xl border border-white/15 bg-white shadow-2xl">
+            <div className="relative aspect-video max-h-full w-full max-w-[min(100%,calc((100vh-88px)*16/9))] overflow-hidden rounded-xl border border-white/15 bg-white shadow-2xl">
               <iframe
                 src={parsedActive.embedUrl}
                 title={state.label || parsedActive.host}
@@ -300,6 +314,29 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
         </div>
 
         <div className="space-y-4 p-5">
+          {/* 16:9 Resolution selector (1920×1080 Full HD / 1280×720 HD) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2">
+            <span className="text-[11px] font-semibold text-white/80">
+              {fa ? 'رزولوشن و نسبت صفحه (16:9)' : 'Display resolution (16:9)'}
+            </span>
+            <div dir="ltr" className="flex items-center gap-1 rounded-lg bg-black/40 p-0.5">
+              {(['1080p', '720p'] as const).map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => onChangeResolution(r)}
+                  className={`rounded-md px-2.5 py-1 font-mono text-[10px] font-bold transition cursor-pointer ${
+                    resolution === r
+                      ? 'bg-[#d97757] text-white shadow'
+                      : 'text-white/65 hover:text-white'
+                  }`}
+                >
+                  {LIVE_BOARD_RESOLUTIONS[r].shortLabel}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* Current active cast banner */}
           {state && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-400/25 bg-emerald-500/10 px-3.5 py-2.5">

@@ -4944,16 +4944,16 @@
       {
         "id": "cafe_live_screen",
         "kind": "screen",
-        "x": 6320,
+        "x": 6383.53,
         "y": 7598,
-        "w": 352,
+        "w": 224.94,
         "h": 10,
         "rotation": 0,
         "color": "#15181E",
         "accent": "#343B46",
         "solid": false,
-        "heightM": 2.5,
-        "mountY": 0.78,
+        "heightM": 2.95,
+        "mountY": 0.52,
         "level": 0
       },
       {
@@ -5112,8 +5112,8 @@
       {
         "id": "cafe_lamp_nw",
         "kind": "lamp",
-        "x": 6282,
-        "y": 7626,
+        "x": 6340,
+        "y": 7628,
         "w": 28,
         "h": 28,
         "color": "#F5D0A9",
@@ -5124,8 +5124,8 @@
       {
         "id": "cafe_lamp_ne",
         "kind": "lamp",
-        "x": 6706,
-        "y": 7626,
+        "x": 6652,
+        "y": 7628,
         "w": 28,
         "h": 28,
         "color": "#F5D0A9",

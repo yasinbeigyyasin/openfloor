@@ -5829,14 +5829,27 @@ export class World3DEngine {
         const centerY = bottomY + bh * 0.5;
         const depth = Math.max(0.06, Math.min(0.16, h));
         const bezel = isLargeCinema ? 0.085 : 0.045;
-        const innerW = Math.max(0.32, bw - bezel * 2);
-        const innerH = Math.max(0.24, bh - bezel * 2);
+        let innerW = Math.max(0.32, bw - bezel * 2);
+        let innerH = Math.max(0.24, bh - bezel * 2);
+        let frameW = bw;
+        let frameH = bh;
+        // Lock large cinema screens strictly to 16:9 inner active display area (1920×1080 / 1280×720 zero-stretch!)
+        if (isLargeCinema) {
+          const targetAspect = 16 / 9;
+          if (innerW / innerH > targetAspect) {
+            innerW = innerH * targetAspect;
+          } else {
+            innerH = innerW / targetAspect;
+          }
+          frameW = innerW + bezel * 2;
+          frameH = innerH + bezel * 2;
+        }
 
         const frameMat = std(item.color ?? '#17191D', 0.34, 0.65);
         const trimMat = std(item.accent ?? '#323842', 0.28, 0.82);
 
         // Sleek aluminum chassis
-        const chassis = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, depth), frameMat);
+        const chassis = new THREE.Mesh(new THREE.BoxGeometry(frameW, frameH, depth), frameMat);
         chassis.position.set(0, centerY, 0);
         chassis.castShadow = !ghost;
         chassis.receiveShadow = !ghost;
@@ -5849,39 +5862,39 @@ export class World3DEngine {
             transparent: true,
             opacity: mood === 'night' ? 0.32 : 0.18,
           });
-          const topGlow = new THREE.Mesh(new THREE.PlaneGeometry(bw + 0.18, 0.11), glowMat);
-          topGlow.position.set(0, centerY + bh * 0.5 + 0.03, -depth * 0.45);
-          const botGlow = new THREE.Mesh(new THREE.PlaneGeometry(bw + 0.18, 0.11), glowMat);
-          botGlow.position.set(0, centerY - bh * 0.5 - 0.03, -depth * 0.45);
+          const topGlow = new THREE.Mesh(new THREE.PlaneGeometry(frameW + 0.18, 0.11), glowMat);
+          topGlow.position.set(0, centerY + frameH * 0.5 + 0.03, -depth * 0.45);
+          const botGlow = new THREE.Mesh(new THREE.PlaneGeometry(frameW + 0.18, 0.11), glowMat);
+          botGlow.position.set(0, centerY - frameH * 0.5 - 0.03, -depth * 0.45);
           group.add(topGlow, botGlow);
 
-          // Slim stereo wall speakers flanking the big screen + floating media console shelf
+          // Slim stereo wall speakers flanking the big 16:9 screen
           const spkMat = std('#1E2126', 0.48, 0.35);
           const grilleMat = std('#101215', 0.85, 0.12);
           for (const sx of [-1, 1] as const) {
-            const spk = new THREE.Mesh(new THREE.BoxGeometry(0.22, Math.min(1.15, bh * 0.52), 0.16), spkMat);
-            spk.position.set(sx * (bw * 0.5 + 0.22), centerY, 0.03);
-            const grille = new THREE.Mesh(new THREE.PlaneGeometry(0.16, Math.min(1.0, bh * 0.45)), grilleMat);
-            grille.position.set(sx * (bw * 0.5 + 0.22), centerY, 0.114);
+            const spk = new THREE.Mesh(new THREE.BoxGeometry(0.22, Math.min(1.25, frameH * 0.48), 0.16), spkMat);
+            spk.position.set(sx * (frameW * 0.5 + 0.22), centerY, 0.03);
+            const grille = new THREE.Mesh(new THREE.PlaneGeometry(0.16, Math.min(1.1, frameH * 0.42)), grilleMat);
+            grille.position.set(sx * (frameW * 0.5 + 0.22), centerY, 0.114);
             group.add(spk, grille);
           }
           const ledDot = new THREE.Mesh(
             new THREE.BoxGeometry(0.09, 0.018, 0.01),
             new THREE.MeshBasicMaterial({ color: '#4ADE80' }),
           );
-          ledDot.position.set(bw * 0.5 - 0.18, centerY - bh * 0.5 + bezel * 0.45, depth * 0.5 + 0.008);
+          ledDot.position.set(frameW * 0.5 - 0.18, centerY - frameH * 0.5 + bezel * 0.45, depth * 0.5 + 0.008);
           group.add(ledDot);
         }
 
         // Raised perimeter bezel bars
-        const topB = new THREE.Mesh(new THREE.BoxGeometry(bw, bezel, 0.024), trimMat);
-        topB.position.set(0, centerY + bh * 0.5 - bezel * 0.5, depth * 0.5 + 0.006);
-        const botB = new THREE.Mesh(new THREE.BoxGeometry(bw, bezel, 0.024), trimMat);
-        botB.position.set(0, centerY - bh * 0.5 + bezel * 0.5, depth * 0.5 + 0.006);
-        const leftB = new THREE.Mesh(new THREE.BoxGeometry(bezel, bh - bezel * 2, 0.024), trimMat);
-        leftB.position.set(-bw * 0.5 + bezel * 0.5, centerY, depth * 0.5 + 0.006);
-        const rightB = new THREE.Mesh(new THREE.BoxGeometry(bezel, bh - bezel * 2, 0.024), trimMat);
-        rightB.position.set(bw * 0.5 - bezel * 0.5, centerY, depth * 0.5 + 0.006);
+        const topB = new THREE.Mesh(new THREE.BoxGeometry(frameW, bezel, 0.024), trimMat);
+        topB.position.set(0, centerY + frameH * 0.5 - bezel * 0.5, depth * 0.5 + 0.006);
+        const botB = new THREE.Mesh(new THREE.BoxGeometry(frameW, bezel, 0.024), trimMat);
+        botB.position.set(0, centerY - frameH * 0.5 + bezel * 0.5, depth * 0.5 + 0.006);
+        const leftB = new THREE.Mesh(new THREE.BoxGeometry(bezel, frameH - bezel * 2, 0.024), trimMat);
+        leftB.position.set(-frameW * 0.5 + bezel * 0.5, centerY, depth * 0.5 + 0.006);
+        const rightB = new THREE.Mesh(new THREE.BoxGeometry(bezel, frameH - bezel * 2, 0.024), trimMat);
+        rightB.position.set(frameW * 0.5 - bezel * 0.5, centerY, depth * 0.5 + 0.006);
         group.add(topB, botB, leftB, rightB);
 
         const isLight = (item.color ?? '').toUpperCase().startsWith('#F');
@@ -15502,78 +15515,80 @@ export class World3DEngine {
     if (this.idleCinemaTex) return this.idleCinemaTex;
     if (typeof document === 'undefined') return undefined;
     const canvas = document.createElement('canvas');
-    canvas.width = 1024;
-    canvas.height = 576;
+    canvas.width = 1280;
+    canvas.height = 720;
     const ctx = canvas.getContext('2d');
     if (!ctx) return undefined;
 
-    const grad = ctx.createLinearGradient(0, 0, 1024, 576);
+    const grad = ctx.createLinearGradient(0, 0, 1280, 720);
     grad.addColorStop(0, '#141923');
     grad.addColorStop(0.55, '#1D2230');
     grad.addColorStop(1, '#261C19');
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 1024, 576);
+    ctx.fillRect(0, 0, 1280, 720);
 
     // Subtle warm spotlight vignette
-    const glow = ctx.createRadialGradient(512, 260, 40, 512, 260, 460);
+    const glow = ctx.createRadialGradient(640, 325, 50, 640, 325, 575);
     glow.addColorStop(0, 'rgba(217, 119, 87, 0.24)');
     glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = glow;
-    ctx.fillRect(0, 0, 1024, 576);
+    ctx.fillRect(0, 0, 1280, 720);
 
     // Subtle decorative frame
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
     ctx.lineWidth = 3;
-    ctx.strokeRect(36, 36, 952, 504);
+    ctx.strokeRect(44, 44, 1192, 632);
 
     // LIVE READY badge
     ctx.fillStyle = 'rgba(217, 119, 87, 0.22)';
     ctx.strokeStyle = 'rgba(244, 162, 97, 0.65)';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.roundRect(392, 130, 240, 44, 22);
+    ctx.roundRect(480, 166, 320, 52, 26);
     ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = '#FCD9B6';
-    ctx.font = '600 20px Vazirmatn, Inter, system-ui, sans-serif';
+    ctx.font = '600 24px Vazirmatn, Inter, system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(locale === 'fa' ? '☕ کافه و سینمای زنده' : '☕ LIVE SCREEN CAFÉ', 512, 152);
+    ctx.fillText(locale === 'fa' ? '☕ کافه و سینمای زنده' : '☕ LIVE SCREEN CAFÉ', 640, 192);
 
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = '700 46px Vazirmatn, Inter, system-ui, sans-serif';
+    ctx.font = '700 54px Vazirmatn, Inter, system-ui, sans-serif';
     ctx.fillText(
       locale === 'fa' ? 'صفحه نمایش آماده پخش زنده است' : 'Big Screen Ready to Cast',
-      512,
-      274,
+      640,
+      340,
     );
 
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
-    ctx.font = '400 24px Vazirmatn, Inter, system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.74)';
+    ctx.font = '400 28px Vazirmatn, Inter, system-ui, sans-serif';
     ctx.fillText(
       locale === 'fa'
         ? 'کلیک کنید یا کلید [E] را بزنید تا سایت، ویدیو یا تب مرورگر پخش شود'
         : 'Click screen or press [E] to cast any website, video, or browser tab live',
-      512,
-      344,
+      640,
+      428,
     );
 
     ctx.fillStyle = 'rgba(74, 222, 128, 0.9)';
     ctx.beginPath();
-    ctx.arc(415, 422, 6, 0, Math.PI * 2);
+    ctx.arc(462, 526, 7, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.56)';
-    ctx.font = '500 18px Vazirmatn, Inter, system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
+    ctx.font = '500 21px Vazirmatn, Inter, system-ui, sans-serif';
     ctx.fillText(
-      locale === 'fa' ? 'هم‌زمان برای همهٔ اعضای کافه' : 'Synced live for everyone in the room',
-      528,
-      422,
+      locale === 'fa'
+        ? '16:9 Full HD (1920×1080 / 1280×720) — هم‌زمان برای همه'
+        : '16:9 Full HD (1920×1080 / 1280×720) — Live for everyone',
+      656,
+      526,
     );
 
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = Math.min(2, this.maxAniso);
+    tex.anisotropy = Math.min(4, this.maxAniso);
     tex.userData = { shared: true };
     tex.needsUpdate = true;
     this.idleCinemaTex = tex;
@@ -15661,41 +15676,41 @@ export class World3DEngine {
     if (typeof document === 'undefined') return null;
     if (!entry.canvasEl) {
       entry.canvasEl = document.createElement('canvas');
-      entry.canvasEl.width = 1024;
-      entry.canvasEl.height = 576;
+      entry.canvasEl.width = 1280;
+      entry.canvasEl.height = 720;
       entry.canvasCtx = entry.canvasEl.getContext('2d');
     }
     const ctx = entry.canvasCtx;
     if (!ctx || !entry.canvasEl) return null;
 
-    const grad = ctx.createLinearGradient(0, 0, 1024, 576);
+    const grad = ctx.createLinearGradient(0, 0, 1280, 720);
     grad.addColorStop(0, '#0F172A');
     grad.addColorStop(1, '#1E293B');
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 1024, 576);
+    ctx.fillRect(0, 0, 1280, 720);
 
     ctx.strokeStyle = 'rgba(255,255,255,0.16)';
     ctx.lineWidth = 3;
-    ctx.strokeRect(28, 28, 968, 520);
+    ctx.strokeRect(36, 36, 1208, 648);
 
     ctx.fillStyle = accentHex;
     ctx.beginPath();
-    ctx.roundRect(412, 138, 200, 42, 21);
+    ctx.roundRect(515, 175, 250, 50, 25);
     ctx.fill();
 
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = '700 18px Vazirmatn, Inter, system-ui, sans-serif';
+    ctx.font = '700 22px Vazirmatn, Inter, system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(badge, 512, 159);
+    ctx.fillText(badge, 640, 200);
 
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = '700 40px Vazirmatn, Inter, system-ui, sans-serif';
-    ctx.fillText(title.slice(0, 44), 512, 276);
+    ctx.font = '700 48px Vazirmatn, Inter, system-ui, sans-serif';
+    ctx.fillText(title.slice(0, 44), 640, 345);
 
-    ctx.fillStyle = 'rgba(226, 232, 240, 0.8)';
-    ctx.font = '400 22px Vazirmatn, Inter, system-ui, sans-serif';
-    ctx.fillText(subtitle.slice(0, 72), 512, 348);
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.82)';
+    ctx.font = '400 26px Vazirmatn, Inter, system-ui, sans-serif';
+    ctx.fillText(subtitle.slice(0, 72), 640, 434);
 
     return entry.canvasEl;
   }
@@ -15752,6 +15767,7 @@ export class World3DEngine {
             vTex.colorSpace = THREE.SRGBColorSpace;
             vTex.minFilter = THREE.LinearFilter;
             vTex.magFilter = THREE.LinearFilter;
+            vTex.anisotropy = Math.min(4, this.maxAniso);
             vTex.generateMipmaps = false;
 
             const mat = new THREE.MeshBasicMaterial({
@@ -15775,14 +15791,15 @@ export class World3DEngine {
             this.releaseBoardActiveMedia(entry);
             if (!entry.canvasEl) {
               entry.canvasEl = document.createElement('canvas');
-              entry.canvasEl.width = 1024;
-              entry.canvasEl.height = 576;
+              entry.canvasEl.width = 1280;
+              entry.canvasEl.height = 720;
               entry.canvasCtx = entry.canvasEl.getContext('2d');
             }
             const cTex = new THREE.CanvasTexture(entry.canvasEl);
             cTex.colorSpace = THREE.SRGBColorSpace;
             cTex.minFilter = THREE.LinearFilter;
             cTex.magFilter = THREE.LinearFilter;
+            cTex.anisotropy = Math.min(4, this.maxAniso);
             cTex.generateMipmaps = false;
             const mat = new THREE.MeshBasicMaterial({ map: cTex, toneMapped: false });
             entry.activeTex = cTex;

@@ -1,5 +1,17 @@
 export type LiveBoardMediaKind = 'iframe' | 'video' | 'image';
 
+export type LiveBoardResolution = '1080p' | '720p';
+
+export const LIVE_BOARD_ASPECT = 16 / 9;
+
+export const LIVE_BOARD_RESOLUTIONS: Record<
+  LiveBoardResolution,
+  { width: number; height: number; shortLabel: string }
+> = {
+  '1080p': { width: 1920, height: 1080, shortLabel: '1920×1080' },
+  '720p': { width: 1280, height: 720, shortLabel: '1280×720' },
+};
+
 export interface ParsedLiveBoardUrl {
   /** Normalized original user URL (safe http/https) */
   originalUrl: string;

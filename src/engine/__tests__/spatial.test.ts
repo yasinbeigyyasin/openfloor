@@ -5465,11 +5465,16 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(lSample.inClosedRoom).toBe(true);
     expect(lSample.indoor).toBeGreaterThan(0.6);
 
-    // Giant live screen exists on north wall (8.0m wide)
+    // Giant 16:9 live cinema screen exists on north wall (inner active area strictly 16:9 for 1920×1080 / 1280×720!)
     const screen = map.furniture.find((f) => f.id === 'cafe_live_screen')!;
     expect(screen).toBeDefined();
     expect(screen.kind).toBe('screen');
-    expect(screen.w).toBeGreaterThanOrEqual(300);
+    expect(screen.w).toBeGreaterThanOrEqual(220);
+    const bezelM = 0.085;
+    const innerW = screen.w / 44 - bezelM * 2;
+    const innerH = (screen.heightM ?? 2.95) - bezelM * 2;
+    expect(innerW / innerH).toBeCloseTo(16 / 9, 3);
+    expect((screen.mountY ?? 0) + (screen.heightM ?? 0)).toBeLessThan(3.6); // fits under café ceiling
 
     // At least 15 lounge seats + 20 total indoor seats (well above 13!), non-overlapping, clear sightline to big screen!
     const indoorCafeSeats = map.seats.filter(
@@ -5509,7 +5514,13 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
   it('62. Live board URL parser, CSS3D homography & RoomManager playOnly live screen sync work cleanly', async () => {
     const fs = await import('node:fs');
     const path = await import('node:path');
-    const { parseLiveBoardUrl, computeQuadCssMatrix3d } = await import('../liveBoard');
+    const { parseLiveBoardUrl, computeQuadCssMatrix3d, LIVE_BOARD_RESOLUTIONS } = await import(
+      '../liveBoard'
+    );
+    expect(LIVE_BOARD_RESOLUTIONS['1080p']).toMatchObject({ width: 1920, height: 1080 });
+    expect(LIVE_BOARD_RESOLUTIONS['720p']).toMatchObject({ width: 1280, height: 720 });
+    expect(LIVE_BOARD_RESOLUTIONS['1080p'].width / LIVE_BOARD_RESOLUTIONS['1080p'].height).toBeCloseTo(16 / 9, 5);
+    expect(LIVE_BOARD_RESOLUTIONS['720p'].width / LIVE_BOARD_RESOLUTIONS['720p'].height).toBeCloseTo(16 / 9, 5);
 
     // Safe URL validation & auto-embed conversions
     expect(parseLiveBoardUrl('javascript:alert(1)')).toBeNull();

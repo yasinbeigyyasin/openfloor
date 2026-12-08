@@ -17,7 +17,7 @@ import {
 const MAX_ROOM_PEERS = 60;
 const MAX_CHAT_HISTORY = 40;
 const MAX_LIVE_BOARDS_PER_ROOM = 24;
-const MAX_BOARD_FRAME_CHARS = 180_000;
+const MAX_BOARD_FRAME_CHARS = 280_000;
 const LIVE_BOARD_KINDS = new Set<string>(['screen', 'free_whiteboard', 'chalkboard']);
 const MAX_COORD_X = 20000;
 const MAX_COORD_Y = 20000;
