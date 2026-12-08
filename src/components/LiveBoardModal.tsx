@@ -36,6 +36,10 @@ interface LiveBoardModalProps {
   onToggleBoardMute?: () => void;
   /** True when the remote screen share includes a live tab/system audio track. */
   hasScreenAudio?: boolean;
+  /** True when opened from a placeable `media_laptop` controlling map PA speakers. */
+  isLaptop?: boolean;
+  /** Count of `pa_speaker` units currently placed on the map. */
+  speakerCount?: number;
   initialView: 'controls' | 'theater';
   onCastUrl: (boardId: string, url: string, label?: string) => void;
   onStartScreenCast: (boardId: string, resolution: LiveBoardResolution) => Promise<void> | void;
@@ -47,6 +51,14 @@ const QUICK_SITES = [
   { labelFa: 'ویکی‌پدیا فارسی', labelEn: 'Wikipedia', url: 'https://fa.wikipedia.org/wiki/%D8%B5%D9%81%D8%AD%D9%87%D9%94_%D8%A7%D8%B5%D9%84%DB%8C' },
   { labelFa: 'آپارات', labelEn: 'Aparat', url: 'https://www.aparat.com' },
   { labelFa: 'نقشه آزاد', labelEn: 'OpenStreetMap', url: 'https://www.openstreetmap.org/export/embed.html?bbox=51.20%2C35.60%2C51.55%2C35.82&layer=mapnik' },
+  { labelFa: 'ماشین‌حساب Desmos', labelEn: 'Desmos', url: 'https://www.desmos.com/calculator' },
+];
+
+const LAPTOP_QUICK_SITES = [
+  { labelFa: 'آپارات', labelEn: 'Aparat', url: 'https://www.aparat.com' },
+  { labelFa: 'تخته رسم Excalidraw', labelEn: 'Excalidraw', url: 'https://excalidraw.com' },
+  { labelFa: 'ویکی‌پدیا فارسی', labelEn: 'Wikipedia', url: 'https://fa.wikipedia.org/wiki/%D8%B5%D9%81%D8%AD%D9%87%D9%94_%D8%A7%D8%B5%D9%84%DB%8C' },
+  { labelFa: 'رادیو Lofi (YouTube)', labelEn: 'Lofi Radio', url: 'https://www.youtube.com/watch?v=jfKfPfyJRdk' },
   { labelFa: 'ماشین‌حساب Desmos', labelEn: 'Desmos', url: 'https://www.desmos.com/calculator' },
 ];
 
@@ -64,6 +76,8 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
   boardMuted,
   onToggleBoardMute,
   hasScreenAudio,
+  isLaptop = false,
+  speakerCount = 0,
   initialView,
   onCastUrl,
   onStartScreenCast,
@@ -136,7 +150,13 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
     }
     setError(null);
     onCastUrl(boardId, parsed.originalUrl, labelInput.trim() || parsed.host);
-    onClose();
+    if (isLaptop) {
+      // Open the interactive laptop window immediately so the user can browse/play inside it,
+      // then close anytime to keep audio playing through all map PA speakers while walking!
+      setView('theater');
+    } else {
+      onClose();
+    }
   };
 
   const handleShareScreen = async () => {
@@ -187,7 +207,7 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
             </span>
           </div>
           <div className="flex items-center gap-1.5">
-            {isPresenter ? (
+            {isPresenter && !(isLaptop && state.mode === 'url') ? (
               <span
                 className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-white/12 bg-white/6 px-2.5 py-1.5 text-[11px] text-white/70"
                 title={
@@ -200,7 +220,10 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
                 {fa ? 'بدون اکو (بی‌صدا برای شما)' : 'Muted for you'}
               </span>
             ) : (
-              (state.mode === 'screen' || parsedActive?.mediaKind === 'video' || parsedActive?.mediaKind === 'iframe') && (
+              (state.mode === 'screen' ||
+                parsedActive?.mediaKind === 'video' ||
+                parsedActive?.mediaKind === 'audio' ||
+                parsedActive?.mediaKind === 'iframe') && (
                 <button
                   type="button"
                   onClick={toggleMute}
@@ -284,6 +307,37 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
                 </p>
               </div>
             )
+          ) : parsedActive?.mediaKind === 'audio' ? (
+            <div className="flex w-full max-w-md flex-col items-center gap-4 rounded-2xl border border-emerald-400/25 bg-gradient-to-b from-emerald-950/70 to-[#11151d] p-7 text-center shadow-2xl">
+              <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-emerald-500/20 text-3xl text-emerald-300">
+                🔊
+              </div>
+              <div>
+                <h4 className="text-base font-bold text-white">{state.label || parsedActive.host}</h4>
+                <p className="mt-1 text-xs text-emerald-200/80">
+                  {speakerCount > 0
+                    ? fa
+                      ? `در حال پخش هم‌زمان روی ${speakerCount} بلندگو در نقشه`
+                      : `Broadcasting live across ${speakerCount} PA speaker(s) on the map`
+                    : fa
+                      ? 'در حال پخش از بلندگوی لپ‌تاپ'
+                      : 'Playing from laptop speakers'}
+                </p>
+              </div>
+              <audio
+                src={parsedActive.embedUrl}
+                autoPlay
+                loop
+                controls
+                muted={muted}
+                className="w-full"
+              />
+              <p className="text-[11px] text-white/55">
+                {fa
+                  ? 'می‌توانید این پنجره را ببندید؛ صدا به‌صورت خودکار در حیاط و از بلندگوها ادامه دارد.'
+                  : 'You can close this window; audio keeps playing spatially from the PA speakers.'}
+              </p>
+            </div>
           ) : parsedActive?.mediaKind === 'video' ? (
             <video
               src={parsedActive.embedUrl}
@@ -291,7 +345,7 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
               loop
               controls
               playsInline
-              muted={isPresenter || muted}
+              muted={(isPresenter && !isLaptop) || muted}
               className="max-h-full max-w-full rounded-xl border border-white/10 bg-black shadow-2xl"
             />
           ) : parsedActive?.mediaKind === 'image' ? (
@@ -304,7 +358,7 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
             <div className="relative aspect-video max-h-full w-full max-w-[min(100%,calc((100vh-88px)*16/9))] overflow-hidden rounded-xl border border-white/15 bg-white shadow-2xl">
               <iframe
                 src={buildBoardIframeUrl(parsedActive.embedUrl, {
-                  muted: isPresenter || muted,
+                  muted: (isPresenter && !isLaptop) || muted,
                   autoplay: true,
                 })}
                 title={state.label || parsedActive.host}
@@ -345,9 +399,17 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
             <div>
               <h3 className="text-sm font-bold">{boardTitle}</h3>
               <p className="text-[11px] text-white/60">
-                {fa
-                  ? 'پخش هم‌زمان و زنده برای همهٔ حاضران در کافه و اتاق'
-                  : 'Live synced display visible to everyone in the room'}
+                {isLaptop
+                  ? speakerCount > 0
+                    ? fa
+                      ? `متصل به ${speakerCount} بلندگو — سایت، اپلیکیشن یا تب مرورگر باز کنید تا همه بشنوند`
+                      : `Linked to ${speakerCount} PA speaker(s) — open a site, app, or browser tab for everyone`
+                    : fa
+                      ? 'سایت، اپلیکیشن یا تب مرورگر باز کنید (برای پخش در کل فضا، بلندگو در ساخت مپ بگذارید)'
+                      : 'Open a website, app, or tab (place PA Speakers in Build Mode to project further)'
+                  : fa
+                    ? 'پخش هم‌زمان و زنده برای همهٔ حاضران در کافه و اتاق'
+                    : 'Live synced display visible to everyone in the room'}
               </p>
             </div>
           </div>
@@ -360,7 +422,26 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
           </button>
         </div>
 
-        <div className="space-y-4 p-5">
+        <div className="space-y-4 p-5 max-h-[calc(100dvh-100px)] overflow-y-auto">
+          {isLaptop && (
+            <div
+              className={`flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-[11px] font-medium ${
+                speakerCount > 0
+                  ? 'border-emerald-400/30 bg-emerald-500/12 text-emerald-200'
+                  : 'border-amber-400/25 bg-amber-500/10 text-amber-200'
+              }`}
+            >
+              <span>
+                {speakerCount > 0
+                  ? fa
+                    ? `🔊 ${speakerCount} بلندگوی فعال متصل — صدای تب و لینک‌ها از نزدیک‌ترین بلندگوها پخش می‌شود`
+                    : `🔊 ${speakerCount} active PA speaker(s) linked — tab & media audio radiates from them`
+                  : fa
+                    ? '💡 هنوز بلندگویی روی نقشه نگذاشته‌اید (از ساخت نقشه ← بلندگو 🔊 اضافه کنید)'
+                    : '💡 No PA speakers placed yet (add PA Speaker 🔊 in Build Mode for wide coverage)'}
+              </span>
+            </div>
+          )}
           {/* 16:9 Resolution selector (1920×1080 Full HD / 1280×720 HD) */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2">
             <span className="text-[11px] font-semibold text-white/80">
@@ -470,27 +551,43 @@ export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
           <form onSubmit={handleSubmitUrl} className="space-y-2.5 rounded-xl border border-white/10 bg-white/[0.03] p-3.5">
             <div className="flex items-center gap-1.5 text-xs font-bold text-white/90">
               <Globe className="h-3.5 w-3.5 text-sky-300" />
-              {fa
-                ? 'روش ۲: گذاشتن لینک سایت / یوتیوب / آپارات / ویدیو MP4'
-                : 'Option 2: Put Live Website / YouTube / Video / Image Link'}
+              {isLaptop
+                ? fa
+                  ? 'روش ۲: باز کردن سایت / اپلیکیشن / یوتیوب / آپارات / ساندکلود / اسپاتیفای / لینک MP3'
+                  : 'Option 2: Open Website / Web App / YouTube / SoundCloud / Spotify / MP3'
+                : fa
+                  ? 'روش ۲: گذاشتن لینک سایت / یوتیوب / آپارات / ویدیو MP4'
+                  : 'Option 2: Put Live Website / YouTube / Video / Image Link'}
             </div>
             <input
               type="text"
               dir="ltr"
               value={urlInput}
               onChange={(e) => setUrlInput(e.target.value)}
-              placeholder="https://aparat.com/v/... or https://youtube.com/watch?v=... or any site"
+              placeholder={
+                isLaptop
+                  ? 'https://youtube.com/... | soundcloud.com/... | aparat.com/... | .mp3 | any app'
+                  : 'https://aparat.com/v/... or https://youtube.com/watch?v=... or any site'
+              }
               className="w-full rounded-xl border border-white/15 bg-black/35 px-3 py-2 text-xs text-white placeholder:text-white/35 focus:border-[#d97757] focus:outline-none"
             />
             <input
               type="text"
               value={labelInput}
               onChange={(e) => setLabelInput(e.target.value)}
-              placeholder={fa ? 'عنوان اختیاری (مثلاً: پخش مسابقه / سایت کلاس)' : 'Optional label (e.g. Match stream / Demo site)'}
+              placeholder={
+                isLaptop
+                  ? fa
+                    ? 'عنوان اختیاری (مثلاً: موزیک حیاط / رادیو / اپلیکیشن)'
+                    : 'Optional label (e.g. Courtyard music / App)'
+                  : fa
+                    ? 'عنوان اختیاری (مثلاً: پخش مسابقه / سایت کلاس)'
+                    : 'Optional label (e.g. Match stream / Demo site)'
+              }
               className="w-full rounded-xl border border-white/12 bg-black/25 px-3 py-1.5 text-xs text-white placeholder:text-white/35 focus:border-white/30 focus:outline-none"
             />
             <div className="flex flex-wrap gap-1.5">
-              {QUICK_SITES.map((s) => (
+              {(isLaptop ? LAPTOP_QUICK_SITES : QUICK_SITES).map((s) => (
                 <button
                   key={s.url}
                   type="button"

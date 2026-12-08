@@ -38,10 +38,13 @@ import { getCarDisplayName } from '../../shared/carKinds';
 import {
   LIVE_BOARD_RESOLUTIONS,
   buildBoardIframeUrl,
+  computeSpeakerBroadcastLink,
   isLiveBoardKind,
+  isMediaLaptopKind,
   parseLiveBoardUrl,
   type LiveBoardResolution,
 } from '../engine/liveBoard';
+import { GameAudioEngine } from '../engine/gameAudio';
 import { LiveBoardModal } from './LiveBoardModal';
 import {
   applyCustomMapPatch,
@@ -251,7 +254,8 @@ interface HudSnapshot {
 
 const DEFAULT_SETTINGS: SpaceSettings = {
   masterVolume: 0.9,
-  hearingRadius: 660,
+  sfxVolume: 0.48,
+  hearingRadius: 1100,
   headTracked: false,
   wallOcclusion: true,
   showHearingRing: true,
@@ -401,14 +405,42 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatScope, setChatScope] = useState<ChatScope>('nearby');
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settings, setSettings] = useState<SpaceSettings>(() => ({
-    ...DEFAULT_SETTINGS,
-    ...loadSavedGraphics(),
-  }));
+  const [settings, setSettings] = useState<SpaceSettings>(() => {
+    let savedSfx = DEFAULT_SETTINGS.sfxVolume;
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('openfloor.sfxVolume') : null;
+      if (raw !== null) {
+        const n = Number(raw);
+        if (Number.isFinite(n) && n >= 0 && n <= 1) savedSfx = n;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return {
+      ...DEFAULT_SETTINGS,
+      ...loadSavedGraphics(),
+      sfxVolume: savedSfx,
+    };
+  });
+  const gameAudioRef = useRef<GameAudioEngine | null>(null);
+  const laptopIframeGainRef = useRef<Map<string, number>>(new Map());
+  const lastYtVolSentRef = useRef<Map<string, number>>(new Map());
+  const lastFootPosRef = useRef<{ x: number; y: number }>({ x: Number.NaN, y: Number.NaN });
   const [liveFps, setLiveFps] = useState(0);
   const updateSettings = useCallback((patch: Partial<SpaceSettings>) => {
     setSettings((prev) => {
       const next = { ...prev, ...patch };
+      if (patch.sfxVolume !== undefined) {
+        gameAudioRef.current?.setSfxVolume(next.sfxVolume);
+        try {
+          localStorage.setItem('openfloor.sfxVolume', String(next.sfxVolume));
+        } catch {
+          // ignore
+        }
+      }
+      if (patch.masterVolume !== undefined) {
+        gameAudioRef.current?.setMasterVolume(next.masterVolume);
+      }
       if (
         patch.graphicsQuality !== undefined ||
         patch.shadowsEnabled !== undefined ||
@@ -1452,6 +1484,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
       // Send tiny ~60-byte `door_toggle` message instead of serializing the entire 126KB map!
       sendWs({ type: 'door_toggle', doorId, open: nextOpen });
+      const toggledDoor = curMap.furniture.find((f) => f.id === doorId);
+      const isMetalDoor = Boolean(toggledDoor && toggledDoor.kind.startsWith('iron'));
+      gameAudioRef.current?.attachContext(audioEngine.getContext());
+      gameAudioRef.current?.playDoor(nextOpen, isMetalDoor, 0);
 
       pushToast(
         nextOpen
@@ -1515,13 +1551,15 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         drivingCar: { speedKmh: 0, driftIntensity: 0, driftScore: 0, reversing: false },
       }));
       const carLabel = getCarDisplayName(state.carKind, locale);
+      gameAudioRef.current?.attachContext(audioEngine.ensureContext());
+      gameAudioRef.current?.playCarStart();
       pushToast(
         locale === 'fa'
-          ? `🚗 سوار ${carLabel} شدید! (WASD رانندگی · Space ترمز دستی/دریفت · E پیاده شدن)`
-          : `🚗 Driving ${carLabel}! (WASD drive · Space handbrake drift · E exit)`,
+          ? `🚗 سوار ${carLabel} شدید! (WASD رانندگی · Space دریفت · H بوق · E پیاده شدن)`
+          : `🚗 Driving ${carLabel}! (WASD drive · Space drift · H horn · E exit)`,
       );
     },
-    [sendWs, pushToast, locale],
+    [sendWs, pushToast, locale, audioEngine],
   );
 
   const exitCar = useCallback(
@@ -1529,6 +1567,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       const st = activeCarRef.current;
       if (!st) return;
       activeCarRef.current = null;
+      gameAudioRef.current?.playCarStop();
+      gameAudioRef.current?.updateDriving(null, performance.now());
       const curMap = mapRef.current;
       const idx = curMap.furniture.findIndex((f) => f.id === st.carId);
       if (idx !== -1) {
@@ -1629,17 +1669,39 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     if (!is3DRef.current) return;
     setCameraMode((prev) => {
       const next: CameraMode = prev === 'orbit' ? 'first_person' : 'orbit';
-      camera3DRef.current.mode = next;
+      const cam3d = camera3DRef.current;
+      cam3d.mode = next;
       preBuildCamModeRef.current = next;
       if (next === 'first_person') {
         setBuildMode(false);
-        camera3DRef.current.followSelf = true;
-        camera3DRef.current.fpPitch = -0.02;
-      } else if (typeof document !== 'undefined' && document.pointerLockElement) {
-        document.exitPointerLock?.();
+        cam3d.followSelf = true;
+        cam3d.fpPitch = -0.02;
+      } else {
+        if (typeof document !== 'undefined' && document.pointerLockElement) {
+          document.exitPointerLock?.();
+        }
+        // Frame a comfortable over-the-shoulder third-person view when switching during gameplay
+        if (!buildModeRef.current) {
+          const driving = Boolean(activeCarRef.current);
+          cam3d.followSelf = true;
+          cam3d.distance = driving ? 8.2 : 4.8;
+          cam3d.pitch = driving ? 0.36 : 0.28;
+        }
       }
       return next;
     });
+  }, []);
+
+  // Initialize lightweight procedural game SFX synthesizer (auto-ducks under voice chat)
+  useEffect(() => {
+    const ga = new GameAudioEngine();
+    ga.setMasterVolume(settingsRef.current.masterVolume);
+    ga.setSfxVolume(settingsRef.current.sfxVolume ?? 0.48);
+    gameAudioRef.current = ga;
+    return () => {
+      ga.dispose();
+      gameAudioRef.current = null;
+    };
   }, []);
 
   // Optional Pointer Lock free mouse-look in First-Person mode (double-click canvas to toggle, ESC to release)
@@ -2503,6 +2565,13 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
               navGridRef.current = null;
               rendererRef.current?.invalidateCache();
               world3dRef.current?.setDoorOpen(msg.doorId, msg.open);
+              const dCx = nextItem.x + nextItem.w * 0.5;
+              const dCy = nextItem.y + nextItem.h * 0.5;
+              const dDistM =
+                Math.hypot(dCx - selfRef.current.renderX, dCy - selfRef.current.renderY) /
+                Math.max(16, getMapPxPerMeter(curMap));
+              gameAudioRef.current?.attachContext(audioEngine.getContext());
+              gameAudioRef.current?.playDoor(msg.open, nextItem.kind.startsWith('iron'), dDistM);
               if (nearestDoorRef.current && nearestDoorRef.current.id === msg.doorId) {
                 nearestDoorRef.current = { id: msg.doorId, isOpen: msg.open };
                 setHud((prev) => ({ ...prev, nearDoor: { id: msg.doorId, isOpen: msg.open } }));
@@ -3351,7 +3420,12 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           if (!isPlayOnly) void toggleCam();
           break;
         case 'KeyH':
-          if (!isPlayOnly) toggleHand();
+          if (activeCarRef.current && !buildModeRef.current) {
+            gameAudioRef.current?.attachContext(audioEngine.ensureContext());
+            gameAudioRef.current?.setHorn(true);
+          } else if (!isPlayOnly) {
+            toggleHand();
+          }
           break;
         case 'KeyB':
           if (!isPlayOnly) toggleBuildMode();
@@ -3476,6 +3550,9 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
     const onKeyUp = (e: KeyboardEvent) => {
       keysRef.current.delete(e.code);
+      if (e.code === 'KeyH') {
+        gameAudioRef.current?.setHorn(false);
+      }
       if (e.code === 'Space' && pttRef.current) {
         pttRef.current = false;
         setPttActive(false);
@@ -3621,7 +3698,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           if (inFirstPerson) {
             cam3d.fpPitch = Math.max(-1.12, Math.min(1.02, cam3d.fpPitch + lk.velPitch * dt));
           } else {
-            cam3d.pitch = Math.max(0.28, Math.min(1.52, cam3d.pitch + lk.velPitch * dt));
+            const minOrbitPitch = buildModeRef.current ? 0.28 : 0.08;
+            cam3d.pitch = Math.max(minOrbitPitch, Math.min(1.52, cam3d.pitch + lk.velPitch * dt));
           }
           const damp = Math.exp(-11 * dt);
           lk.velYaw *= damp;
@@ -3651,6 +3729,27 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           td.handbrake || keys.has('Space') || keys.has('ShiftLeft') || keys.has('ShiftRight');
 
         stepCarPhysics(activeCar, { throttle, brake, steer, handbrake }, curMap, dt);
+
+        // Gentle procedural driving engine / tire / drift / bump SFX (auto-ducks under voice chat!)
+        const ga = gameAudioRef.current;
+        if (ga) {
+          const actx = audioEngine.getContext();
+          if (actx) ga.attachContext(actx);
+          const latSpeed = Math.abs(
+            -Math.sin(activeCar.heading) * activeCar.vx + Math.cos(activeCar.heading) * activeCar.vy,
+          );
+          ga.updateDriving(
+            {
+              kind: activeCar.carKind,
+              speedMps: activeCar.speedMps,
+              throttle,
+              brake,
+              handbrake,
+              lateralSpeedMps: latSpeed,
+            },
+            now,
+          );
+        }
 
         // Keep live 2D furniture entry synced in place (zero clone, zero rebuild!)
         const carFurn = curMap.furniture.find((f) => f.id === activeCar.carId);
@@ -4054,10 +4153,38 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
       const curPpm = getMapPxPerMeter(curMap);
       const scaleFactor = curPpm / PX_PER_METER;
-      // Use a comfortable courtyard hearing range on large custom/play-only school worlds (~22m)
-      const baseHearing = isPlayOnly ? Math.max(curSettings.hearingRadius, 960) : curSettings.hearingRadius;
+      // Generous open-campus hearing range (~25m default, ~35m in online play-only mode)
+      const baseHearing = isPlayOnly
+        ? Math.max(curSettings.hearingRadius, 1540)
+        : curSettings.hearingRadius;
       const effectiveHearingPx = Math.round(baseHearing * scaleFactor);
       audioEngine.setPxPerMeter(curPpm);
+
+      // Update on-foot footsteps & stop local car loop whenever not driving
+      const gaFrame = gameAudioRef.current;
+      if (gaFrame) {
+        const actx = audioEngine.getContext();
+        if (actx) gaFrame.attachContext(actx);
+        if (!activeCarRef.current || buildModeRef.current) {
+          gaFrame.updateDriving(null, now);
+        }
+        const lf = lastFootPosRef.current;
+        if (
+          !activeCarRef.current &&
+          !buildModeRef.current &&
+          !self.sittingSeatId &&
+          Number.isFinite(lf.x)
+        ) {
+          const stepM = Math.hypot(self.renderX - lf.x, self.renderY - lf.y) / Math.max(16, curPpm);
+          if (stepM > 0.002 && stepM < 1.5) {
+            const isSpr = joyVecRef.current.sprint || keys.has('ShiftLeft') || keys.has('ShiftRight');
+            const isInd = selfElevRef.current > 0.25;
+            gaFrame.stepFootsteps(stepM, isSpr, isInd);
+          }
+        }
+        lf.x = self.renderX;
+        lf.y = self.renderY;
+      }
 
       audioEngine.updateListener(
         self.renderX,
@@ -4192,40 +4319,100 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         peersArr.push(p);
       }
 
-      // 3b. Spatial audio for live screens / whiteboards (emanates from the 3D board itself;
-      // strictly muted inside the game for the presenter who put it up!)
+      // 3b. Spatial audio for live screens, whiteboards & PA-speaker-linked media laptops
       if (doAcoustic) {
+        // Auto-duck gentle game SFX whenever anyone (or local mic) is actively speaking
+        if (gameAudioRef.current) {
+          let maxRemoteVoice = 0;
+          for (const pr of peersArr) {
+            if (pr.audioLevel > maxRemoteVoice && pr.link?.audible) {
+              maxRemoteVoice = pr.audioLevel;
+            }
+          }
+          gameAudioRef.current.updateVoiceDucking(
+            maxRemoteVoice,
+            micOnRef.current || pttRef.current ? audioEngine.getLocalMicLevel() : 0,
+          );
+
+          // Soft proximity hum for closest moving remote player's car
+          let bestRemDistM = Infinity;
+          let bestRemSpeed = 0;
+          for (const [cid, rc] of remoteCarsRef.current.entries()) {
+            if (activeCarRef.current?.carId === cid) continue;
+            const spd = Math.abs(rc.speedMps ?? 0);
+            if (spd < 0.4) continue;
+            const dm =
+              Math.hypot(rc.renderX - self.renderX, rc.renderY - self.renderY) /
+              Math.max(16, curPpm);
+            if (dm < bestRemDistM) {
+              bestRemDistM = dm;
+              bestRemSpeed = spd;
+            }
+          }
+          gameAudioRef.current.updateRemoteCar(bestRemSpeed, bestRemDistM);
+        }
+
         const activeBoards = liveBoardsRef.current;
         const boardHandledPresenters = new Set<string>();
         const openModal = openBoardModalRef.current;
+        const nextLaptopGains = new Map<string, number>();
+        let anyLaptopPlaying = false;
+        let maxLaptopLevel = 0;
 
         for (const st of Object.values(activeBoards)) {
           const isSelfPresenter = st.presenterId === self.id;
           const isMutedByViewer = Boolean(mutedBoardsRef.current[st.boardId]);
           const inTheater = openModal?.boardId === st.boardId && openModal.view === 'theater';
           const furn = curMap.furniture.find((it) => it.id === st.boardId);
+          const isLaptop = Boolean(furn && isMediaLaptopKind(furn.kind));
           const bx = furn ? furn.x + furn.w * 0.5 : self.renderX;
           const by = furn ? furn.y + furn.h * 0.5 : self.renderY;
           const bZoneId = furn ? findZoneAt(curMap, bx, by)?.id ?? null : null;
           const isBigCinema = Boolean(furn && furn.kind === 'screen' && furn.w >= 140);
-          const boardMaxDist = Math.max(
-            effectiveHearingPx,
-            Math.round((isBigCinema ? 1150 : 880) * scaleFactor),
-          );
 
-          const boardLink = computeAcousticLink({
-            map: curMap,
-            listenerX: self.renderX,
-            listenerY: self.renderY,
-            listenerFacing: earFacing,
-            listenerZoneId: self.zoneId,
-            sourceX: bx,
-            sourceY: by,
-            sourceZoneId: bZoneId,
-            maxDistance: boardMaxDist,
-            wallOcclusionEnabled: curSettings.wallOcclusion,
-            headTracked: earHeadTracked,
-          });
+          let boardLink: ReturnType<typeof computeAcousticLink>;
+          let emitX = bx;
+          let emitY = by;
+
+          if (isLaptop) {
+            anyLaptopPlaying = true;
+            const castRes = computeSpeakerBroadcastLink({
+              map: curMap,
+              laptopX: bx,
+              laptopY: by,
+              laptopZoneId: bZoneId,
+              listenerX: self.renderX,
+              listenerY: self.renderY,
+              listenerFacing: earFacing,
+              listenerZoneId: self.zoneId,
+              laptopMaxDistPx: Math.max(Math.round(effectiveHearingPx * 0.72), Math.round(760 * scaleFactor)),
+              speakerMaxDistPx: Math.max(Math.round(effectiveHearingPx * 1.45), Math.round(2150 * scaleFactor)),
+              wallOcclusionEnabled: curSettings.wallOcclusion,
+              headTracked: earHeadTracked,
+            });
+            boardLink = castRes.link;
+            emitX = castRes.sourceX;
+            emitY = castRes.sourceY;
+            maxLaptopLevel = Math.max(maxLaptopLevel, boardLink.gain);
+          } else {
+            const boardMaxDist = Math.max(
+              effectiveHearingPx,
+              Math.round((isBigCinema ? 1350 : 960) * scaleFactor),
+            );
+            boardLink = computeAcousticLink({
+              map: curMap,
+              listenerX: self.renderX,
+              listenerY: self.renderY,
+              listenerFacing: earFacing,
+              listenerZoneId: self.zoneId,
+              sourceX: bx,
+              sourceY: by,
+              sourceZoneId: bZoneId,
+              maxDistance: boardMaxDist,
+              wallOcclusionEnabled: curSettings.wallOcclusion,
+              headTracked: earHeadTracked,
+            });
+          }
 
           if (st.mode === 'screen') {
             boardHandledPresenters.add(st.presenterId);
@@ -4244,23 +4431,49 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                   : boardLink;
               audioEngine.updateScreenAudioSpatial(
                 st.presenterId,
-                inTheater ? self.renderX : bx,
-                inTheater ? self.renderY : by,
+                inTheater ? self.renderX : emitX,
+                inTheater ? self.renderY : emitY,
                 effLink,
               );
             }
           } else if (st.mode === 'url' && st.url) {
             const parsed = parseLiveBoardUrl(st.url);
-            if (parsed?.mediaKind === 'video') {
-              // Keep presenter's own video muted in-game; mute 3D texture while Theater modal plays its own <video>
-              const mute3d = isSelfPresenter || isMutedByViewer || inTheater || !boardLink.audible;
+            if (parsed?.mediaKind === 'video' || parsed?.mediaKind === 'audio') {
+              // On media_laptop, let the presenter also hear URL music/video from the PA speakers (unless muted or in Theater)
+              const selfMute = isSelfPresenter && !isLaptop;
+              const mute3d = selfMute || isMutedByViewer || inTheater || !boardLink.audible;
               world3dRef.current?.setBoardVideoAudio(st.boardId, {
                 muted: mute3d,
                 volume: mute3d ? 0 : Math.min(1, boardLink.gain * curSettings.masterVolume),
               });
+            } else if (isLaptop && parsed?.mediaKind === 'iframe') {
+              const effGain = isMutedByViewer || inTheater || !boardLink.audible
+                ? 0
+                : Math.min(1, boardLink.gain * curSettings.masterVolume);
+              nextLaptopGains.set(st.boardId, effGain);
+              // Smoothly control YouTube iframe volume via official postMessage API based on speaker proximity!
+              if (parsed.host === 'youtube.com') {
+                const el = iframeOverlayElsRef.current.get(st.boardId);
+                const iframe = el?.querySelector('iframe');
+                const volInt = Math.round(effGain * 100);
+                if (iframe?.contentWindow && lastYtVolSentRef.current.get(st.boardId) !== volInt) {
+                  lastYtVolSentRef.current.set(st.boardId, volInt);
+                  try {
+                    iframe.contentWindow.postMessage(
+                      JSON.stringify({ event: 'command', func: 'setVolume', args: [volInt] }),
+                      '*',
+                    );
+                  } catch {
+                    // ignore cross-origin postMessage restriction
+                  }
+                }
+              }
             }
           }
         }
+
+        laptopIframeGainRef.current = nextLaptopGains;
+        world3dRef.current?.setSpeakersActive(anyLaptopPlaying, maxLaptopLevel);
 
         // Regular non-board screen share audio follows the presenter's own spatial link
         for (const p of peersArr) {
@@ -4484,9 +4697,18 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                   resDims.height,
                 );
                 if (!proj) {
-                  if (el.style.display !== 'none') el.style.display = 'none';
+                  // Keep media_laptop iframes alive (invisible 2x2 off-screen) while standing inside PA speaker range
+                  const lapGain = laptopIframeGainRef.current.get(bid) ?? 0;
+                  if (lapGain > 0.015) {
+                    el.style.display = 'block';
+                    el.style.opacity = '0';
+                    el.style.transform = 'translate3d(-9999px, -9999px, 0) scale(0.01)';
+                  } else if (el.style.display !== 'none') {
+                    el.style.display = 'none';
+                  }
                 } else {
                   el.style.display = 'block';
+                  el.style.opacity = '1';
                   el.style.transform = proj.transform;
                 }
               }
@@ -6021,7 +6243,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           const dYaw = stepX * sensX;
           const dPitch = stepY * sensY;
           cam3d.yaw += dYaw;
-          cam3d.pitch = Math.max(0.28, Math.min(1.52, cam3d.pitch + dPitch));
+          const minOrbitPitch = buildModeRef.current ? 0.28 : 0.08;
+          cam3d.pitch = Math.max(minOrbitPitch, Math.min(1.52, cam3d.pitch + dPitch));
           if (cam3d.pitch < 1.38) setIsTopDown(false);
           lk.velYaw = lk.velYaw * 0.45 + Math.max(-4, Math.min(4, dYaw / segDt)) * 0.55;
           lk.velPitch = lk.velPitch * 0.45 + Math.max(-2.5, Math.min(2.5, dPitch / segDt)) * 0.55;
@@ -8313,11 +8536,13 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             // If this board sits inside an enclosed private zone (e.g. Café), only mount the live iframe
             // when the player is inside that zone so its audio doesn't bleed across the entire campus!
             const bFurn = map.furniture.find((it) => it.id === st.boardId);
+            const isLap = Boolean(bFurn && isMediaLaptopKind(bFurn.kind));
             const bZone = bFurn
               ? findZoneAt(map, bFurn.x + bFurn.w * 0.5, bFurn.y + bFurn.h * 0.5)
               : null;
-            if (bZone?.kind === 'private' && hud.zoneId !== bZone.id) return null;
-            const iframeMuted = st.presenterId === selfId || Boolean(mutedBoards[st.boardId]);
+            const hasPaSpeakers = isLap && map.furniture.some((it) => it.kind === 'pa_speaker');
+            if (bZone?.kind === 'private' && hud.zoneId !== bZone.id && !hasPaSpeakers) return null;
+            const iframeMuted = (st.presenterId === selfId && !isLap) || Boolean(mutedBoards[st.boardId]);
             const iframeSrc = buildBoardIframeUrl(parsed.embedUrl, {
               muted: iframeMuted,
               autoplay: true,
@@ -9296,6 +9521,10 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           onSitToggle={sitNearest}
           onEnterCar={(carId) => enterCar(carId)}
           onExitCar={() => exitCar()}
+          onHornChange={(on) => {
+            if (on) gameAudioRef.current?.attachContext(audioEngine.ensureContext());
+            gameAudioRef.current?.setHorn(on);
+          }}
         />
       )}
 
@@ -9573,6 +9802,12 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             frameGeneration: settings.frameGeneration,
           }}
           fps={liveFps}
+          thirdPerson={cameraMode === 'orbit'}
+          sfxEnabled={(settings.sfxVolume ?? 0.48) > 0.01}
+          onToggleThirdPerson={toggleCameraMode}
+          onToggleSfx={() =>
+            updateSettings({ sfxVolume: (settings.sfxVolume ?? 0.48) > 0.01 ? 0 : 0.48 })
+          }
           onChangeGraphics={(patch) => updateSettings(patch)}
           onToggleMic={() => void toggleMic()}
           onCopyInvite={handleCopyInvite}
@@ -9619,13 +9854,18 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         const bItem = map.furniture.find((f) => f.id === bId);
         const bState = liveBoards[bId] ?? null;
         const isCafeBig = bItem?.kind === 'screen' && bItem.w >= 140;
-        const bLabel = isCafeBig
+        const isLap = isMediaLaptopKind(bItem?.kind);
+        const bLabel = isLap
           ? locale === 'fa'
-            ? 'صفحه بزرگ کافه'
-            : 'Café Big Screen'
-          : locale === 'fa'
-            ? 'تخته زنده'
-            : 'Live Board';
+            ? 'لپ‌تاپ پخش'
+            : 'Media Laptop'
+          : isCafeBig
+            ? locale === 'fa'
+              ? 'صفحه بزرگ کافه'
+              : 'Café Big Screen'
+            : locale === 'fa'
+              ? 'تخته زنده'
+              : 'Live Board';
         return (
           <div
             className={`pointer-events-none fixed left-1/2 z-30 -translate-x-1/2 ${
@@ -9638,15 +9878,19 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 onClick={() => setOpenBoardModal({ boardId: bId, view: 'controls' })}
                 className="inline-flex items-center gap-1.5 rounded-full bg-[#d97757]/90 px-3 py-1 text-[11px] font-bold text-white hover:bg-[#e18464] transition cursor-pointer"
               >
-                <span>📺</span>
+                <span>{isLap ? '💻' : '📺'}</span>
                 <span>
                   {bState
                     ? locale === 'fa'
                       ? `مدیریت ${bLabel}`
                       : `Manage ${bLabel}`
-                    : locale === 'fa'
-                      ? `پخش سایت روی ${bLabel}`
-                      : `Cast site on ${bLabel}`}
+                    : isLap
+                      ? locale === 'fa'
+                        ? 'باز کردن لپ‌تاپ (سایت / تب / بلندگوها)'
+                        : 'Open Laptop (Site / Tab / Speakers)'
+                      : locale === 'fa'
+                        ? `پخش سایت روی ${bLabel}`
+                        : `Cast site on ${bLabel}`}
                 </span>
                 {!isTouch && (
                   <kbd dir="ltr" className="rounded bg-black/25 px-1.5 py-0.5 text-[10px] font-bold">
@@ -9692,15 +9936,21 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         const bId = openBoardModal.boardId;
         const bItem = map.furniture.find((f) => f.id === bId);
         const isCafeBig = bItem?.kind === 'screen' && bItem.w >= 140;
+        const isLap = isMediaLaptopKind(bItem?.kind);
+        const speakerCount = map.furniture.filter((f) => f.kind === 'pa_speaker').length;
         const title =
           (locale === 'fa' ? bItem?.labelFa : bItem?.labelEn) ||
-          (isCafeBig
+          (isLap
             ? locale === 'fa'
-              ? 'صفحه نمایش بزرگ کافه ☕'
-              : 'Café Live Big Screen ☕'
-            : locale === 'fa'
-              ? 'تخته وایت‌برد زنده'
-              : 'Live Whiteboard');
+              ? 'لپ‌تاپ پخش و کنترل بلندگوها 💻'
+              : 'Media Laptop & PA Control 💻'
+            : isCafeBig
+              ? locale === 'fa'
+                ? 'صفحه نمایش بزرگ کافه ☕'
+                : 'Café Live Big Screen ☕'
+              : locale === 'fa'
+                ? 'تخته وایت‌برد زنده'
+                : 'Live Whiteboard');
         const activeBoardState = liveBoards[bId] ?? null;
         const rStreams = new Map<string, MediaStream>();
         for (const [pid, m] of remoteMediaRef.current.entries()) {
@@ -9727,6 +9977,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             boardMuted={Boolean(mutedBoards[bId])}
             onToggleBoardMute={() => toggleBoardMute(bId)}
             hasScreenAudio={remoteHasScreenAudio}
+            isLaptop={isLap}
+            speakerCount={speakerCount}
             initialView={openBoardModal.view}
             onCastUrl={castBoardUrl}
             onStartScreenCast={startBoardScreenCast}
@@ -9746,6 +9998,8 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           currentMapId={mapId}
           hasTurn={hasTurn}
           voiceTransport={voiceTransport}
+          thirdPerson={cameraMode === 'orbit'}
+          onToggleThirdPerson={toggleCameraMode}
           onChange={(patch) => updateSettings(patch)}
           onSelectMic={(id) => void selectMicDevice(id)}
           onSwitchMap={handleSwitchMap}

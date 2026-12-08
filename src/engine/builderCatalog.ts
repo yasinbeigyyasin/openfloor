@@ -154,6 +154,8 @@ export const FURNITURE_CATALOG: FurniturePreset[] = [
   { kind: 'lamp', nameFa: 'چراغ ایستاده گرم', nameEn: 'Floor Lamp', category: 'decor', w: 28, h: 28, solid: true, defaultColor: '#C8A464', defaultAccent: '#FFF1CC', icon: '💡' },
   { kind: 'bookshelf', nameFa: 'کتابخانه', nameEn: 'Bookshelf', category: 'decor', w: 104, h: 32, solid: true, defaultColor: '#8F6A49', defaultAccent: '#D97757', icon: '📚' },
   { kind: 'screen', nameFa: 'نمایشگر / وایت‌برد', nameEn: 'Display / Board', category: 'decor', w: 148, h: 12, solid: true, defaultColor: '#272422', defaultAccent: '#5A7F68', icon: '🖥️' },
+  { kind: 'pa_speaker', nameFa: 'بلندگو (پخش صدای لپ‌تاپ)', nameEn: 'PA Speaker (Broadcasts Laptop Audio)', category: 'decor', w: 30, h: 26, solid: true, defaultColor: '#1E2126', defaultAccent: '#10B981', icon: '🔊' },
+  { kind: 'media_laptop', nameFa: 'لپ‌تاپ پخش (سایت / تب / صدا)', nameEn: 'Media Laptop (Web / Tab / Audio)', category: 'decor', w: 38, h: 28, solid: false, defaultColor: '#CBD2D9', defaultAccent: '#1F242C', icon: '💻' },
   { kind: 'vinyl', nameFa: 'گرامافون', nameEn: 'Vinyl Player', category: 'decor', w: 60, h: 40, solid: true, defaultColor: '#5E4332', defaultAccent: '#1E1B18', icon: '🎵' },
   { kind: 'rug', nameFa: 'فرش بافته‌شده', nameEn: 'Woven Rug', category: 'decor', w: 240, h: 168, solid: false, defaultColor: '#E4D6C2', defaultAccent: '#CFBFA6', icon: '🟫' },
 

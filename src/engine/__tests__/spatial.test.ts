@@ -6593,4 +6593,258 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     expect(parsPersisted!.x + parsPersisted!.w * 0.5).toBeCloseTo(780, 0);
     expect(parsPersisted!.y + parsPersisted!.h * 0.5).toBeCloseTo(620, 0);
   });
+
+  it('70. gentle voice-ducked driving SFX, expanded hearing range, third-person wall/ceiling camera collision & PA speaker + media laptop broadcast', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const { computeCarEngineParams, computeVoiceDuckGain } = await import('../gameAudio');
+    const { resolveThirdPersonCamera } = await import('../cameraCollision');
+    const { computeSpeakerBroadcastLink, isLiveBoardKind, parseLiveBoardUrl } = await import('../liveBoard');
+    const { FURNITURE_CATALOG } = await import('../builderCatalog');
+    const { DRIVABLE_CAR_KINDS } = await import('../../../shared/carKinds');
+    const { sanitizeCustomMap } = await import('../../../server/rooms');
+
+    // 1. Driving engine SFX stays subtle (< 0.1 gain before sfxVolume & ducking) across all 5 cars & shifts 1..4
+    for (const kind of DRIVABLE_CAR_KINDS) {
+      const idle = computeCarEngineParams({
+        kind,
+        speedMps: 0,
+        throttle: 0,
+        brake: 0,
+        handbrake: false,
+        lateralSpeedMps: 0,
+      });
+      const fast = computeCarEngineParams({
+        kind,
+        speedMps: 16,
+        throttle: 1,
+        brake: 0,
+        handbrake: false,
+        lateralSpeedMps: 0,
+      });
+      const drift = computeCarEngineParams({
+        kind,
+        speedMps: 10,
+        throttle: 0.6,
+        brake: 0,
+        handbrake: true,
+        lateralSpeedMps: 3.2,
+      });
+      expect(idle.engineGain).toBeGreaterThan(0.01);
+      expect(idle.engineGain).toBeLessThan(0.04);
+      expect(fast.engineGain).toBeGreaterThan(idle.engineGain);
+      expect(fast.engineGain).toBeLessThan(0.095); // polite ceiling so voices stay clear
+      expect(fast.gear).toBe(4);
+      expect(idle.gear).toBe(1);
+      expect(drift.skidGain).toBeGreaterThan(0.01);
+      expect(drift.skidGain).toBeLessThanOrEqual(0.05);
+    }
+    // Voice auto-ducking drops SFX smoothly when peers or self speak
+    expect(computeVoiceDuckGain(0, 0)).toBe(1);
+    expect(computeVoiceDuckGain(0.18, 0)).toBeLessThan(0.6);
+    expect(computeVoiceDuckGain(0, 0.22)).toBeLessThan(0.6);
+
+    // 2. Expanded hearing range keeps voices clearly audible across wide courtyard (~25m..35m)
+    const blank = cloneMap(getMap('blank'));
+    const midYard = computeAcousticLink({
+      map: blank,
+      listenerX: 1000,
+      listenerY: 1000,
+      listenerFacing: 0,
+      listenerZoneId: null,
+      sourceX: 1000 + 25 * 44, // 25m away
+      sourceY: 1000,
+      sourceZoneId: null,
+      maxDistance: 1540, // 35m online default
+      wallOcclusionEnabled: true,
+      headTracked: false,
+    });
+    expect(midYard.audible).toBe(true);
+    expect(midYard.gain).toBeGreaterThan(0.22);
+
+    // 3. Third-person camera collision against walls, closed doors & overhead ceilings on the live online school map
+    const raw = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'public/online-map.openfloor.json'), 'utf8'),
+    );
+    const school = applyCustomMapPatch(raw.patch);
+    const scale = 1 / 44;
+
+    // 3a. Open courtyard: unoccluded camera stays at ideal position
+    const yardCam = resolveThirdPersonCamera({
+      map: school,
+      scale,
+      pivotX: 9400 * scale,
+      pivotY: 1.48,
+      pivotZ: 8800 * scale,
+      baseElevY: 0,
+      idealX: 9400 * scale + 3.8,
+      idealY: 3.1,
+      idealZ: 8800 * scale + 2.0,
+    });
+    expect(yardCam.hitWall).toBe(false);
+    expect(yardCam.hitCeiling).toBe(false);
+    expect(yardCam.overheadCeilingY).toBeNull();
+    expect(yardCam.y).toBeCloseTo(3.1, 2);
+
+    // 3b. Inside ground-floor hallway beneath roof/upper floor: camera MUST drop underneath the ceiling!
+    const hallElev = getFloorElevation(school, 8160, 8800, 0.45);
+    const indoorCam = resolveThirdPersonCamera({
+      map: school,
+      scale,
+      pivotX: 8160 * scale,
+      pivotY: hallElev + 1.48,
+      pivotZ: 8800 * scale,
+      baseElevY: hallElev,
+      idealX: 8160 * scale,
+      idealY: hallElev + 6.8, // would poke way outside roof without clamping!
+      idealZ: 8800 * scale - 4.5,
+    });
+    expect(indoorCam.hitCeiling).toBe(true);
+    expect(indoorCam.overheadCeilingY).not.toBeNull();
+    expect(indoorCam.y).toBeLessThan(indoorCam.overheadCeilingY! - 0.15);
+
+    // 3c. Inside enclosed classroom attempting to pull camera through brick wall: strictly clamped in front of wall!
+    const testWallMap = cloneMap(getMap('blank'));
+    testWallMap.walls.push({
+      id: 'w_cam_test',
+      x1: 500,
+      y1: 200,
+      x2: 500,
+      y2: 800,
+      thickness: 14,
+      material: 'brick',
+      occlusionHz: 420,
+      attenuation: 0.72,
+      level: 0,
+      heightM: 3.2,
+    });
+    const wallX = 500 * scale;
+    const blockedCam = resolveThirdPersonCamera({
+      map: testWallMap,
+      scale,
+      pivotX: 460 * scale, // left of wall
+      pivotY: 1.48,
+      pivotZ: 500 * scale,
+      baseElevY: 0,
+      idealX: 660 * scale, // tries to pass behind the wall to the right!
+      idealY: 2.0,
+      idealZ: 500 * scale,
+    });
+    expect(blockedCam.hitWall).toBe(true);
+    expect(blockedCam.x).toBeLessThan(wallX - 0.05);
+
+    // 3d. Closed hinged door blocks third-person camera; opening it frees the camera
+    const doorMap = cloneMap(getMap('blank'));
+    doorMap.furniture.push({
+      id: 'd_cam_test',
+      kind: 'single_door',
+      x: 490,
+      y: 460,
+      w: 20,
+      h: 80,
+      rotation: 0,
+      solid: false,
+      doorOpen: false,
+      level: 0,
+    });
+    const closedDoorCam = resolveThirdPersonCamera({
+      map: doorMap,
+      scale,
+      pivotX: 450 * scale,
+      pivotY: 1.48,
+      pivotZ: 500 * scale,
+      baseElevY: 0,
+      idealX: 650 * scale,
+      idealY: 1.8,
+      idealZ: 500 * scale,
+    });
+    expect(closedDoorCam.hitWall).toBe(true);
+    expect(closedDoorCam.x).toBeLessThan(500 * scale);
+    doorMap.furniture[0].doorOpen = true;
+    const openDoorCam = resolveThirdPersonCamera({
+      map: doorMap,
+      scale,
+      pivotX: 450 * scale,
+      pivotY: 1.48,
+      pivotZ: 500 * scale,
+      baseElevY: 0,
+      idealX: 650 * scale,
+      idealY: 1.8,
+      idealZ: 500 * scale,
+    });
+    expect(openDoorCam.hitWall).toBe(false);
+    expect(openDoorCam.x).toBeCloseTo(650 * scale, 2);
+
+    // 4. PA Speaker (`pa_speaker`) & Media Laptop (`media_laptop`) catalog, URLs, broadcast routing & playOnly sync
+    expect(FURNITURE_CATALOG.some((p) => p.kind === 'pa_speaker')).toBe(true);
+    expect(FURNITURE_CATALOG.some((p) => p.kind === 'media_laptop')).toBe(true);
+    expect(isLiveBoardKind('media_laptop')).toBe(true);
+
+    expect(parseLiveBoardUrl('https://cdn.example.com/track.mp3')?.mediaKind).toBe('audio');
+    expect(parseLiveBoardUrl('https://soundcloud.com/artist/song')?.embedUrl).toContain('w.soundcloud.com/player');
+    expect(parseLiveBoardUrl('https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT')?.embedUrl).toContain(
+      'open.spotify.com/embed/track/',
+    );
+    expect(parseLiveBoardUrl('https://www.youtube.com/watch?v=jfKfPfyJRdk')?.embedUrl).toContain('enablejsapi=1');
+    expect(parseLiveBoardUrl('javascript:alert(1)')).toBeNull();
+
+    const paMap = cloneMap(getMap('blank'));
+    paMap.furniture.push(
+      { id: 'lap_dj', kind: 'media_laptop', x: 400, y: 400, w: 38, h: 28, rotation: 0, solid: false, level: 0 },
+      { id: 'spk_far', kind: 'pa_speaker', x: 2400, y: 400, w: 30, h: 26, rotation: 0, solid: true, level: 0 },
+      { id: 'spk_far_2', kind: 'pa_speaker', x: 2560, y: 400, w: 30, h: 26, rotation: 0, solid: true, level: 0 },
+    );
+    const patch = toCustomMapPatch(paMap);
+    const srvClean = sanitizeCustomMap(patch);
+    expect(srvClean?.furniture.map((f) => f.kind)).toEqual(['media_laptop', 'pa_speaker', 'pa_speaker']);
+    const reloaded = applyCustomMapPatch(srvClean!);
+    expect(reloaded.furniture.map((f) => f.kind)).toEqual(['media_laptop', 'pa_speaker', 'pa_speaker']);
+
+    // Listener stands 2050px away from the laptop (out of laptop's own reach) but right next to `spk_far`!
+    const bcast = computeSpeakerBroadcastLink({
+      map: reloaded,
+      laptopX: 419,
+      laptopY: 414,
+      laptopZoneId: null,
+      listenerX: 2450,
+      listenerY: 420,
+      listenerFacing: 0,
+      listenerZoneId: null,
+      laptopMaxDistPx: 800,
+      speakerMaxDistPx: 2150,
+      wallOcclusionEnabled: true,
+      headTracked: false,
+    });
+    expect(bcast.speakerCount).toBe(2);
+    expect(bcast.nearestSpeakerId).toBe('spk_far');
+    expect(bcast.link.audible).toBe(true);
+    expect(bcast.link.gain).toBeGreaterThan(0.85);
+    expect(bcast.sourceX).toBeCloseTo(2415, 0);
+
+    // RoomManager in locked playOnly mode allows casting websites/apps from `media_laptop` to all online peers!
+    const rm = new RoomManager({ playOnly: true, lockedMap: srvClean! });
+    const received: Array<Record<string, unknown>> = [];
+    const djSock = { readyState: 1, send: () => {} } as unknown as import('ws').WebSocket;
+    const listenerSock = {
+      readyState: 1,
+      send: (s: string) => received.push(JSON.parse(s) as Record<string, unknown>),
+    } as unknown as import('ws').WebSocket;
+    rm.handleMessage(djSock, JSON.stringify({ type: 'join', roomId: 'pa_room', name: 'DJ', mapId: 'blank' }));
+    rm.handleMessage(listenerSock, JSON.stringify({ type: 'join', roomId: 'pa_room', name: 'Guest', mapId: 'blank' }));
+    rm.handleMessage(
+      djSock,
+      JSON.stringify({
+        type: 'board_set',
+        boardId: 'lap_dj',
+        mode: 'url',
+        url: 'https://www.aparat.com/v/abc123',
+        label: 'موزیک حیاط',
+      }),
+    );
+    const upd = received.find((m) => m.type === 'board_updated' && m.boardId === 'lap_dj') as
+      | { state?: { url?: string; label?: string } }
+      | undefined;
+    expect(upd?.state?.url).toBe('https://www.aparat.com/v/abc123');
+    expect(upd?.state?.label).toBe('موزیک حیاط');
+  });
 });

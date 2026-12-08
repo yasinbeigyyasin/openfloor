@@ -14,6 +14,7 @@ import {
   isLiveBoardKind,
   parseLiveBoardUrl,
 } from './liveBoard';
+import { resolveThirdPersonCamera } from './cameraCollision';
 import type { CarDriveState } from './carPhysics';
 import { isDrivableCarKind } from './carPhysics';
 import { buildPride131Model } from './pride131Model';
@@ -450,6 +451,7 @@ export class World3DEngine {
       activeTex: THREE.Texture | null;
       activeKey: string;
       videoEl: HTMLVideoElement | null;
+      audioEl: HTMLAudioElement | null;
       canvasEl: HTMLCanvasElement | null;
       canvasCtx: CanvasRenderingContext2D | null;
       lastFrameUrl: string;
@@ -524,6 +526,13 @@ export class World3DEngine {
   private fountains: AnimatedFountain[] = [];
   private firepits: AnimatedFirepit[] = [];
   private vinylDiscs: THREE.Object3D[] = [];
+  private speakerRigs: Array<{
+    woofer: THREE.Mesh;
+    ledMat: THREE.MeshStandardMaterial;
+    accentColor: string;
+  }> = [];
+  private speakersActive = false;
+  private speakersLevel = 0;
   private wavingFlags: AnimatedFlag[] = [];
   private lampBulbs: THREE.MeshStandardMaterial[] = [];
 
@@ -599,6 +608,8 @@ export class World3DEngine {
   private smoothTargetX = Number.NaN;
   private smoothTargetZ = Number.NaN;
   private smoothTargetY = Number.NaN;
+  private smoothSafeCamDist = Number.NaN;
+  private smoothSafeCamY = Number.NaN;
   private fpEyeY = 1.58;
   private fpBobAmp = 0;
   private fpLastX = Number.NaN;
@@ -2083,6 +2094,8 @@ export class World3DEngine {
     const fwdZ = -Math.cos(this.smoothYaw);
 
     if (isFirstPerson) {
+      this.smoothSafeCamDist = Number.NaN;
+      this.smoothSafeCamY = Number.NaN;
       const eyeX = self.renderX * this.s;
       const eyeZ = self.renderY * this.s;
       let speedMps = 0;
@@ -2138,12 +2151,74 @@ export class World3DEngine {
       this.smoothTargetY += (desiredTargetY - this.smoothTargetY) * orbAlpha;
 
       const horiz = this.smoothOrbitDist * Math.cos(this.smoothOrbitPitch);
-      this.camera.position.set(
-        this.smoothTargetX - fwdX * horiz,
-        this.smoothTargetY + 0.75 + this.smoothOrbitDist * Math.sin(this.smoothOrbitPitch),
-        this.smoothTargetZ - fwdZ * horiz,
-      );
-      this.camera.lookAt(this.smoothTargetX, this.smoothTargetY + 0.55, this.smoothTargetZ);
+      const idealCamX = this.smoothTargetX - fwdX * horiz;
+      const idealCamY = this.smoothTargetY + 0.75 + this.smoothOrbitDist * Math.sin(this.smoothOrbitPitch);
+      const idealCamZ = this.smoothTargetZ - fwdZ * horiz;
+
+      if (!buildMode && cameraState.followSelf) {
+        // Strict third-person collision: never go behind walls/closed doors or stay above ceilings/roofs!
+        const pivotX = this.smoothTargetX;
+        const pivotY =
+          this.smoothTargetY + (activeCar ? 1.32 : self.sittingSeatId ? 1.16 : 1.48);
+        const pivotZ = this.smoothTargetZ;
+
+        const safe = resolveThirdPersonCamera({
+          map,
+          scale: this.s,
+          pivotX,
+          pivotY,
+          pivotZ,
+          baseElevY: this.smoothTargetY,
+          idealX: idealCamX,
+          idealY: idealCamY,
+          idealZ: idealCamZ,
+          marginM: 0.24,
+          minDistM: activeCar ? 1.65 : 0.55,
+        });
+
+        // Fast pull-in on wall/ceiling hit (zero clipping frames!), gentle smooth pull-out when space clears
+        const safeHoriz = Math.hypot(safe.x - pivotX, safe.z - pivotZ);
+        if (!Number.isFinite(this.smoothSafeCamDist)) {
+          this.smoothSafeCamDist = safeHoriz;
+          this.smoothSafeCamY = safe.y;
+        } else {
+          if (safeHoriz < this.smoothSafeCamDist) {
+            // Immediate hard clamp when blocked so camera never peeks behind a wall
+            this.smoothSafeCamDist = safeHoriz;
+          } else {
+            this.smoothSafeCamDist += (safeHoriz - this.smoothSafeCamDist) * (1 - Math.exp(-7 * rDt));
+          }
+          if (safe.hitCeiling && safe.y < this.smoothSafeCamY) {
+            // Immediate drop underneath overhead roof/ceiling so the character stays fully visible
+            this.smoothSafeCamY = safe.y;
+          } else {
+            const yRate = safe.y < this.smoothSafeCamY ? 18 : 6.5;
+            this.smoothSafeCamY += (safe.y - this.smoothSafeCamY) * (1 - Math.exp(-yRate * rDt));
+          }
+        }
+
+        const dirX = safeHoriz > 1e-4 ? (safe.x - pivotX) / safeHoriz : -fwdX;
+        const dirZ = safeHoriz > 1e-4 ? (safe.z - pivotZ) / safeHoriz : -fwdZ;
+        const finalDist = Math.min(safeHoriz, this.smoothSafeCamDist);
+        const finalCamY =
+          safe.overheadCeilingY !== null
+            ? Math.min(this.smoothSafeCamY, Math.max(this.smoothTargetY + 0.6, safe.overheadCeilingY - 0.24))
+            : this.smoothSafeCamY;
+
+        this.camera.position.set(
+          pivotX + dirX * finalDist,
+          finalCamY,
+          pivotZ + dirZ * finalDist,
+        );
+        const lookY =
+          this.smoothTargetY + (activeCar ? 0.85 : self.sittingSeatId ? 0.88 : 1.18);
+        this.camera.lookAt(pivotX, lookY, pivotZ);
+      } else {
+        this.smoothSafeCamDist = Number.NaN;
+        this.smoothSafeCamY = Number.NaN;
+        this.camera.position.set(idealCamX, idealCamY, idealCamZ);
+        this.camera.lookAt(this.smoothTargetX, this.smoothTargetY + 0.55, this.smoothTargetZ);
+      }
     }
 
     // 3b. Keep sky dome, drifting 3D clouds, horizon hills & crisp build grid cleanly positioned
@@ -2667,6 +2742,7 @@ export class World3DEngine {
     this.fountains = [];
     this.firepits = [];
     this.vinylDiscs = [];
+    this.speakerRigs = [];
     this.wavingFlags = [];
     this.lampBulbs = [];
     for (const l of this.lampLights) {
@@ -3241,6 +3317,7 @@ export class World3DEngine {
         item.kind !== 'firepit' &&
         item.kind !== 'fountain' &&
         item.kind !== 'vinyl' &&
+        item.kind !== 'pa_speaker' &&
         item.kind !== 'flag_pole' &&
         item.kind !== 'wall_flag' &&
         item.kind !== 'photo_frame' &&
@@ -3459,6 +3536,7 @@ export class World3DEngine {
       dynamicNodes.add(fp.light);
     }
     for (const v of this.vinylDiscs) dynamicNodes.add(v);
+    for (const sp of this.speakerRigs) dynamicNodes.add(sp.woofer);
     for (const fl of this.wavingFlags) dynamicNodes.add(fl.mesh);
     for (const rig of this.carRigMap.values()) {
       dynamicNodes.add(rig.root);
@@ -5670,6 +5748,257 @@ export class World3DEngine {
           );
           pastry.position.set(0, 1.22, h * 0.25);
           group.add(pastry);
+        }
+        break;
+      }
+
+      case 'pa_speaker': {
+        // Active PA loudspeaker on folding steel tripod stand (+Z faces audience)
+        const cabCol = item.color ?? '#1E2126';
+        const ledHex = item.accent ?? '#10B981';
+        const cabMat = std(cabCol, 0.52, 0.22);
+        const steelMat = std('#15171B', 0.36, 0.72);
+        const grilleMat = std('#0D1014', 0.72, 0.45);
+        const coneMat = std('#262B33', 0.48, 0.12);
+        const rimMat = std('#4A5260', 0.3, 0.65);
+
+        // Sturdy 3-leg folding steel tripod stand
+        const poleH = 0.94;
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.024, poleH, 12), steelMat);
+        pole.position.y = poleH * 0.5 + 0.08;
+        pole.castShadow = !ghost;
+        group.add(pole);
+
+        const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.08, 12), std('#2C313A', 0.45));
+        collar.position.y = 0.38;
+        group.add(collar);
+
+        for (let i = 0; i < 3; i++) {
+          const ang = (i * Math.PI * 2) / 3 + Math.PI / 6;
+          const footR = 0.28;
+          const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.012, 0.48, 8), steelMat);
+          leg.position.set(Math.cos(ang) * footR * 0.52, 0.2, Math.sin(ang) * footR * 0.52);
+          leg.rotation.order = 'YXZ';
+          leg.rotation.y = -ang + Math.PI / 2;
+          leg.rotation.x = 0.68;
+          leg.castShadow = !ghost;
+          group.add(leg);
+
+          const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.022, 0.025, 8), grilleMat);
+          foot.position.set(Math.cos(ang) * footR, 0.0125, Math.sin(ang) * footR);
+          group.add(foot);
+        }
+
+        // Sculpted PA speaker cabinet mounted on top of tripod pole
+        const cw = Math.max(0.42, Math.min(0.68, w * 0.85));
+        const ch = 0.68;
+        const cd = Math.max(0.32, Math.min(0.5, h * 0.82));
+        const cabY = poleH + ch * 0.5 + 0.02;
+
+        const cab = new THREE.Mesh(new RoundedBoxGeometry(cw, ch, cd, 2, 0.032), cabMat);
+        cab.position.set(0, cabY, 0);
+        cab.castShadow = !ghost;
+        cab.receiveShadow = !ghost;
+        group.add(cab);
+
+        // Recessed front baffle + acoustic metal grille backing
+        const baffle = new THREE.Mesh(
+          new RoundedBoxGeometry(cw * 0.88, ch * 0.88, 0.025, 1, 0.015),
+          grilleMat,
+        );
+        baffle.position.set(0, cabY, cd * 0.5 - 0.002);
+        group.add(baffle);
+
+        // Lower 12-inch woofer surround ring + animated driver cone
+        const wRad = Math.min(cw, ch) * 0.34;
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(wRad, 0.014, 10, 22), rimMat);
+        ring.position.set(0, cabY - ch * 0.13, cd * 0.5 + 0.014);
+        group.add(ring);
+
+        const woofer = new THREE.Mesh(new THREE.CylinderGeometry(wRad * 0.52, wRad * 0.92, 0.03, 20), coneMat);
+        woofer.rotation.x = Math.PI / 2;
+        woofer.position.set(0, cabY - ch * 0.13, cd * 0.5 + 0.012);
+        const dustCap = new THREE.Mesh(new THREE.SphereGeometry(wRad * 0.28, 12, 8), std('#14171D', 0.28, 0.35));
+        dustCap.scale.set(1, 0.45, 1);
+        dustCap.position.y = 0.012;
+        woofer.add(dustCap);
+        group.add(woofer);
+
+        // Upper compression tweeter horn
+        const horn = new THREE.Mesh(
+          new RoundedBoxGeometry(cw * 0.56, ch * 0.19, 0.026, 1, 0.012),
+          std('#1A1E25', 0.35, 0.45),
+        );
+        horn.position.set(0, cabY + ch * 0.24, cd * 0.5 + 0.011);
+        const hornThroat = new THREE.Mesh(new THREE.BoxGeometry(cw * 0.26, ch * 0.075, 0.016), std('#090B0E', 0.8));
+        hornThroat.position.set(0, cabY + ch * 0.24, cd * 0.5 + 0.022);
+        group.add(horn, hornThroat);
+
+        // Dual bass-reflex ports along bottom front edge
+        for (const sx of [-1, 1] as const) {
+          const port = new THREE.Mesh(new THREE.BoxGeometry(cw * 0.2, 0.028, 0.018), std('#050608', 0.9));
+          port.position.set(sx * cw * 0.22, cabY - ch * 0.39, cd * 0.5 + 0.01);
+          group.add(port);
+        }
+
+        // Side molded carry handles
+        for (const sx of [-1, 1] as const) {
+          const hdl = new THREE.Mesh(new RoundedBoxGeometry(0.024, 0.13, 0.07, 1, 0.008), steelMat);
+          hdl.position.set(sx * (cw * 0.5 + 0.004), cabY + 0.02, 0);
+          group.add(hdl);
+        }
+
+        // Power / live-broadcast status LED bar (lights up bright emerald when laptop plays!)
+        const ledMat = new THREE.MeshStandardMaterial({
+          color: '#334155',
+          emissive: ledHex,
+          emissiveIntensity: ghost ? 0 : 0.22,
+          roughness: 0.2,
+          transparent: ghost,
+          opacity: ghost ? 0.65 : 1,
+        });
+        const led = new THREE.Mesh(new THREE.BoxGeometry(cw * 0.22, 0.018, 0.016), ledMat);
+        led.position.set(0, cabY + ch * 0.39, cd * 0.5 + 0.014);
+        group.add(led);
+
+        if (!ghost) {
+          this.speakerRigs.push({ woofer, ledMat, accentColor: ledHex });
+        }
+        break;
+      }
+
+      case 'media_laptop': {
+        // Interactive Media / DJ Laptop on a sleek adjustable steel stand (also sits flush on standard ~0.78m desks!)
+        // +Z faces the operator/viewer so live screen faces outward clearly.
+        const bodyCol = item.color ?? '#CBD2D9';
+        const kbCol = item.accent ?? '#1F242C';
+        const aluMat = std(bodyCol, 0.24, 0.78);
+        const darkMat = std(kbCol, 0.5, 0.2);
+        const standMat = std('#1E2229', 0.38, 0.72);
+        const deskY =
+          typeof item.mountY === 'number' && Number.isFinite(item.mountY) && item.mountY > 0.1
+            ? Math.min(2.0, item.mountY)
+            : 0.79;
+
+        // Slim weighted floor stand (fits inside courtyard/stage freely OR nests neatly under a desk!)
+        const footBase = new THREE.Mesh(
+          new RoundedBoxGeometry(0.36, 0.024, 0.3, 1, 0.008),
+          standMat,
+        );
+        footBase.position.set(0, 0.012, 0);
+        footBase.castShadow = !ghost;
+        footBase.receiveShadow = !ghost;
+        const post = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.02, 0.024, Math.max(0.2, deskY - 0.03), 12),
+          standMat,
+        );
+        post.position.set(0, (deskY - 0.02) * 0.5 + 0.01, -0.02);
+        post.castShadow = !ghost;
+        const tray = new THREE.Mesh(
+          new RoundedBoxGeometry(0.58, 0.022, 0.4, 1, 0.007),
+          std('#252B34', 0.44, 0.52),
+        );
+        tray.position.set(0, deskY - 0.012, 0);
+        tray.castShadow = !ghost;
+        tray.receiveShadow = !ghost;
+        group.add(footBase, post, tray);
+
+        // Laptop chassis (generously scaled 17" pro workstation so screen is crisp & easy to tap in 3D!)
+        const lapW = Math.max(0.52, Math.min(0.76, w * 0.78));
+        const lapD = Math.max(0.34, Math.min(0.48, h * 0.74));
+        const baseMesh = new THREE.Mesh(
+          new RoundedBoxGeometry(lapW, 0.022, lapD, 1, 0.006),
+          aluMat,
+        );
+        baseMesh.position.set(0, deskY + 0.011, 0.02);
+        baseMesh.castShadow = !ghost;
+        group.add(baseMesh);
+
+        // Backlit island keyboard recess + glass trackpad + front glow strip
+        const kbMesh = new THREE.Mesh(
+          new THREE.BoxGeometry(lapW * 0.84, 0.006, lapD * 0.46),
+          darkMat,
+        );
+        kbMesh.position.set(0, deskY + 0.023, -lapD * 0.06);
+        const padMesh = new THREE.Mesh(
+          new THREE.BoxGeometry(lapW * 0.34, 0.004, lapD * 0.24),
+          std('#8D96A0', 0.22, 0.55),
+        );
+        padMesh.position.set(0, deskY + 0.0225, lapD * 0.3);
+        const keyGlow = new THREE.Mesh(
+          new THREE.BoxGeometry(lapW * 0.8, 0.003, lapD * 0.04),
+          new THREE.MeshStandardMaterial({
+            color: '#38BDF8',
+            emissive: '#0EA5E9',
+            emissiveIntensity: ghost ? 0 : 0.7,
+            roughness: 0.2,
+          }),
+        );
+        keyGlow.position.set(0, deskY + 0.025, -lapD * 0.31);
+        group.add(kbMesh, padMesh, keyGlow);
+
+        // Hinged 16:9 display lid tilted ~105° open toward operator (+Z)
+        const lidH = (lapW * 0.94) * (9 / 16) + 0.04;
+        const lidPivot = new THREE.Group();
+        lidPivot.position.set(0, deskY + 0.022, -lapD * 0.45 + 0.02);
+        lidPivot.rotation.x = -0.22; // gently tilted back for natural reading angle
+
+        const hinge = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.011, 0.011, lapW * 0.72, 10),
+          darkMat,
+        );
+        hinge.rotation.z = Math.PI / 2;
+        lidPivot.add(hinge);
+
+        const lidShell = new THREE.Mesh(
+          new RoundedBoxGeometry(lapW, lidH, 0.016, 1, 0.005),
+          aluMat,
+        );
+        lidShell.position.set(0, lidH * 0.5, 0);
+        lidShell.castShadow = !ghost;
+        lidPivot.add(lidShell);
+
+        // Subtle glowing emblem on back of aluminum lid (-Z)
+        const logoGlow = new THREE.Mesh(
+          new THREE.CircleGeometry(0.032, 16),
+          new THREE.MeshStandardMaterial({
+            color: '#E2E8F0',
+            emissive: '#38BDF8',
+            emissiveIntensity: ghost ? 0 : 0.5,
+            roughness: 0.15,
+          }),
+        );
+        logoGlow.rotation.y = Math.PI;
+        logoGlow.position.set(0, lidH * 0.52, -0.009);
+        lidPivot.add(logoGlow);
+
+        // Dark slim bezel around front screen (+Z)
+        const bezel = new THREE.Mesh(
+          new THREE.PlaneGeometry(lapW * 0.96, lidH * 0.94),
+          std('#0D1117', 0.2, 0.15),
+        );
+        bezel.position.set(0, lidH * 0.5, 0.0086);
+        lidPivot.add(bezel);
+
+        // Live interactive 16:9 screen plane wired into `registerBoardScreen`!
+        const scrW = lapW * 0.9;
+        const scrH = scrW * (9 / 16);
+        const scrMat = new THREE.MeshStandardMaterial({
+          color: '#0F172A',
+          emissive: '#0EA5E9',
+          emissiveIntensity: ghost ? 0 : 0.32,
+          roughness: 0.12,
+          metalness: 0.05,
+          transparent: ghost,
+          opacity: ghost ? 0.65 : 1,
+        });
+        const frontFace = new THREE.Mesh(new THREE.PlaneGeometry(scrW, scrH), scrMat);
+        frontFace.position.set(0, lidH * 0.51, 0.0096);
+        lidPivot.add(frontFace);
+        group.add(lidPivot);
+
+        if (!ghost && item.id) {
+          this.registerBoardScreen(item, frontFace, scrW, scrH, scrMat);
         }
         break;
       }
@@ -11096,6 +11425,25 @@ export class World3DEngine {
       }
     }
 
+    // Subtle live woofer pulse & status LED glow on placed PA speakers whenever a media laptop plays
+    if (this.speakerRigs.length > 0) {
+      const pulse = this.speakersActive
+        ? 1 +
+          (Math.sin(timeSec * 14.5) * 0.5 + 0.5) *
+            (0.032 + Math.min(0.055, this.speakersLevel * 0.06))
+        : 1;
+      for (const sp of this.speakerRigs) {
+        sp.woofer.scale.set(pulse, 1, pulse);
+        const targetGlow = this.speakersActive
+          ? 1.15 + Math.sin(timeSec * 7.2) * 0.35
+          : 0.18;
+        if (Math.abs(sp.ledMat.emissiveIntensity - targetGlow) > 0.02) {
+          sp.ledMat.emissiveIntensity = targetGlow;
+          sp.ledMat.color.set(this.speakersActive ? sp.accentColor : '#334155');
+        }
+      }
+    }
+
     // Gentle lightweight wind wave across hoisted yard flags (~45 vertices per flag)
     for (let fi = 0; fi < this.wavingFlags.length; fi++) {
       const fl = this.wavingFlags[fi];
@@ -15619,6 +15967,7 @@ export class World3DEngine {
       activeTex: null,
       activeKey: '',
       videoEl: null,
+      audioEl: null,
       canvasEl: null,
       canvasCtx: null,
       lastFrameUrl: '',
@@ -15635,6 +15984,7 @@ export class World3DEngine {
     activeTex: THREE.Texture | null;
     activeKey: string;
     videoEl: HTMLVideoElement | null;
+    audioEl: HTMLAudioElement | null;
     lastFrameUrl: string;
   }) {
     if (entry.videoEl) {
@@ -15647,6 +15997,16 @@ export class World3DEngine {
         // ignore cleanup error
       }
       entry.videoEl = null;
+    }
+    if (entry.audioEl) {
+      try {
+        entry.audioEl.pause();
+        entry.audioEl.removeAttribute('src');
+        entry.audioEl.load();
+      } catch {
+        // ignore cleanup error
+      }
+      entry.audioEl = null;
     }
     if (entry.activeTex) {
       entry.activeTex.dispose();
@@ -15871,7 +16231,37 @@ export class World3DEngine {
       if (entry.activeKey === urlKey) continue;
       this.releaseBoardActiveMedia(entry);
 
-      if (parsed.mediaKind === 'video' && typeof document !== 'undefined') {
+      if (parsed.mediaKind === 'audio' && typeof document !== 'undefined') {
+        const audio = document.createElement('audio');
+        audio.loop = true;
+        audio.muted = true;
+        audio.autoplay = true;
+        audio.preload = 'auto';
+        audio.src = parsed.embedUrl;
+        void audio.play().catch(() => undefined);
+        const canvas = this.drawBoardCardCanvas(
+          entry,
+          state.label || parsed.host,
+          opts.locale === 'fa'
+            ? `🔊 در حال پخش روی بلندگوها — ${state.presenterName}`
+            : `🔊 Playing on PA speakers — ${state.presenterName}`,
+          '● LIVE AUDIO',
+          '#10B981',
+        );
+        if (canvas) {
+          const cTex = new THREE.CanvasTexture(canvas);
+          cTex.colorSpace = THREE.SRGBColorSpace;
+          cTex.minFilter = THREE.LinearFilter;
+          cTex.magFilter = THREE.LinearFilter;
+          cTex.generateMipmaps = false;
+          const mat = new THREE.MeshBasicMaterial({ map: cTex, toneMapped: false });
+          entry.activeTex = cTex;
+          entry.activeMat = mat;
+          entry.mesh.material = mat;
+        }
+        entry.audioEl = audio;
+        entry.activeKey = urlKey;
+      } else if (parsed.mediaKind === 'video' && typeof document !== 'undefined') {
         const video = document.createElement('video');
         video.crossOrigin = 'anonymous';
         video.loop = true;
@@ -15949,33 +16339,41 @@ export class World3DEngine {
     }
   }
 
+  /** Toggles live glowing LEDs & subtle woofer pulse across all placed PA speakers. */
+  public setSpeakersActive(active: boolean, level = 0.5) {
+    this.speakersActive = active;
+    this.speakersLevel = Math.max(0, Math.min(1, Number.isFinite(level) ? level : 0.5));
+  }
+
   /**
-   * Updates in-world audio gain/mute for direct-URL HTML5 videos (`mp4/webm/ogg`) playing on a 3D board.
+   * Updates in-world audio gain/mute for direct-URL HTML5 videos (`mp4/webm/ogg`) or audio streams
+   * (`mp3/wav/m4a/aac/flac/opus`) playing on a 3D board or `media_laptop`.
    * Screen-cast `<video>` textures always stay muted here because their audio track is routed through
    * `SpatialAudioEngine` (preventing double audio and keeping the presenter's own board silent in-game).
    */
   public setBoardVideoAudio(boardId: string, opts: { muted: boolean; volume: number }) {
     const entry = this.boardScreens.get(boardId);
-    if (!entry?.videoEl) return;
-    const v = entry.videoEl;
-    if (!entry.activeKey.startsWith('url:video:')) {
-      if (!v.muted) v.muted = true;
+    if (!entry) return;
+    const media: HTMLMediaElement | null = entry.audioEl ?? entry.videoEl;
+    if (!media) return;
+    if (!entry.activeKey.startsWith('url:video:') && !entry.activeKey.startsWith('url:audio:')) {
+      if (!media.muted) media.muted = true;
       return;
     }
     const clampedVol = Math.max(0, Math.min(1, Number.isFinite(opts.volume) ? opts.volume : 0));
     const shouldMute = opts.muted || clampedVol <= 0.005;
     if (shouldMute) {
-      if (!v.muted) v.muted = true;
+      if (!media.muted) media.muted = true;
       return;
     }
-    v.volume = clampedVol;
-    if (v.muted) {
-      v.muted = false;
-      if (v.paused) {
-        void v.play().catch(() => {
+    media.volume = clampedVol;
+    if (media.muted) {
+      media.muted = false;
+      if (media.paused) {
+        void media.play().catch(() => {
           // Autoplay with sound blocked prior to user gesture — stay muted until next tap
-          v.muted = true;
-          void v.play().catch(() => undefined);
+          media.muted = true;
+          void media.play().catch(() => undefined);
         });
       }
     }

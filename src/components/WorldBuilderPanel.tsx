@@ -528,7 +528,8 @@ export const WorldBuilderPanel: React.FC<WorldBuilderPanelProps> = ({
           it.kind === 'brick_balcony' ||
           it.kind === 'roof_slab')) ||
       (furnCat === 'nature' && it.kind === 'flag_pole') ||
-      (furnCat === 'school' && it.kind === 'photo_frame') ||
+      (furnCat === 'school' &&
+        (it.kind === 'photo_frame' || it.kind === 'pa_speaker' || it.kind === 'media_laptop')) ||
       (furnCat === 'decor' && (it.kind === 'free_whiteboard' || it.kind === 'wall_flag')),
   );
   const rotDeg = Math.round((((config.rotationRad * 180) / Math.PI) % 360 + 360) % 360);

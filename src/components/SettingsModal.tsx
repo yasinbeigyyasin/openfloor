@@ -205,6 +205,7 @@ export function computeEffectiveDpr(
 
 export interface SpaceSettings extends GraphicsOptions {
   masterVolume: number;
+  sfxVolume: number;
   hearingRadius: number;
   headTracked: boolean;
   wallOcclusion: boolean;
@@ -222,6 +223,8 @@ interface SettingsModalProps {
   currentMapId: MapId;
   hasTurn: boolean;
   voiceTransport?: VoiceTransportInfo;
+  thirdPerson?: boolean;
+  onToggleThirdPerson?: () => void;
   onChange: (patch: Partial<SpaceSettings>) => void;
   onSelectMic: (deviceId: string) => void;
   onSwitchMap: (mapId: MapId) => void;
@@ -236,6 +239,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   currentMapId,
   hasTurn,
   voiceTransport,
+  thirdPerson,
+  onToggleThirdPerson,
   onChange,
   onSelectMic,
   onSwitchMap,
@@ -323,6 +328,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             <div className="flex flex-col gap-1.5">
               <div className="flex justify-between text-xs font-medium text-[#3a342e]">
+                <span>{locale === 'fa' ? 'صدای بازی (رانندگی، قدم، درها)' : 'Game SFX (driving, footsteps, doors)'}</span>
+                <span className="font-semibold text-[#1c1917]">
+                  {locale === 'fa'
+                    ? `${toFaDigits(Math.round((settings.sfxVolume ?? 0.48) * 100))}٪`
+                    : `${Math.round((settings.sfxVolume ?? 0.48) * 100)}%`}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={settings.sfxVolume ?? 0.48}
+                onChange={(e) => onChange({ sfxVolume: Number(e.target.value) })}
+                className="studio-slider w-full"
+              />
+              <span className="text-[10.5px] text-[#7a7268]">
+                {locale === 'fa'
+                  ? 'ملایم طراحی شده و هنگام صحبت بازیکنان به‌صورت خودکار کمتر می‌شود.'
+                  : 'Kept soft and auto-ducks whenever someone speaks.'}
+              </span>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <div className="flex justify-between text-xs font-medium text-[#3a342e]">
                 <span>{t.settings.hearingRadius}</span>
                 <span className="font-semibold text-[#1c1917]">
                   {locale === 'fa' ? `${toFaDigits(meters)} متر` : `${meters}m`}
@@ -330,9 +360,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
               <input
                 type="range"
-                min={352}
-                max={1100}
-                step={22}
+                min={440}
+                max={2200}
+                step={44}
                 value={settings.hearingRadius}
                 onChange={(e) => onChange({ hearingRadius: Number(e.target.value) })}
                 className="studio-slider w-full"
@@ -358,6 +388,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* Visual overlays */}
           <section className="flex flex-col gap-3">
             <h3 className="text-xs font-bold text-[#6b655d]">{t.settings.visualSection}</h3>
+            {onToggleThirdPerson && (
+              <ToggleRow
+                label={locale === 'fa' ? 'دوربین سوم‌شخص' : 'Third-person camera'}
+                desc={
+                  locale === 'fa'
+                    ? 'نمایش از پشت کاراکتر (زیر سقف و کنار دیوارها خودکار نزدیک می‌شود)'
+                    : 'View behind your avatar (stays inside walls & beneath ceilings)'
+                }
+                checked={Boolean(thirdPerson)}
+                onChange={() => onToggleThirdPerson()}
+              />
+            )}
             <ToggleRow
               label={t.settings.showHearingRing}
               checked={settings.showHearingRing}

@@ -192,6 +192,10 @@ interface MinimalPlayHudProps {
   voiceTransport?: VoiceTransportInfo;
   graphics: GraphicsOptions;
   fps: number;
+  thirdPerson: boolean;
+  sfxEnabled: boolean;
+  onToggleThirdPerson: () => void;
+  onToggleSfx: () => void;
   onChangeGraphics: (patch: Partial<GraphicsOptions>) => void;
   onToggleMic: () => void;
   onCopyInvite: () => void;
@@ -204,9 +208,23 @@ const GraphicsPopoverCard: React.FC<{
   locale: Locale;
   graphics: GraphicsOptions;
   fps: number;
+  thirdPerson: boolean;
+  sfxEnabled: boolean;
+  onToggleThirdPerson: () => void;
+  onToggleSfx: () => void;
   onChange: (patch: Partial<GraphicsOptions>) => void;
   onClose: () => void;
-}> = ({ locale, graphics, fps, onChange, onClose }) => {
+}> = ({
+  locale,
+  graphics,
+  fps,
+  thirdPerson,
+  sfxEnabled,
+  onToggleThirdPerson,
+  onToggleSfx,
+  onChange,
+  onClose,
+}) => {
   const fa = locale === 'fa';
   const fpsTone =
     fps >= 50 ? 'text-emerald-300' : fps >= 32 ? 'text-amber-300' : 'text-rose-300';
@@ -216,13 +234,13 @@ const GraphicsPopoverCard: React.FC<{
       dir={fa ? 'rtl' : 'ltr'}
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
-      className="pointer-events-auto w-[272px] rounded-2xl border border-white/18 bg-[#181512]/90 p-3 text-white shadow-2xl backdrop-blur-xl select-none"
+      className="pointer-events-auto max-h-[calc(100dvh-80px)] w-[276px] overflow-y-auto rounded-2xl border border-white/18 bg-[#181512]/92 p-3 text-white shadow-2xl backdrop-blur-xl select-none"
     >
       <div className="mb-2.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
           <SlidersHorizontal className="h-3.5 w-3.5 text-[#f0a58a]" />
           <span className="text-xs font-bold tracking-tight">
-            {fa ? 'تنظیمات گرافیک' : 'Graphics Settings'}
+            {fa ? 'تنظیمات بازی' : 'Game Settings'}
           </span>
         </div>
         <div className="flex items-center gap-2">
@@ -357,6 +375,51 @@ const GraphicsPopoverCard: React.FC<{
         </div>
       </div>
 
+      {/* Camera & Game Sound quick toggles */}
+      <div className="mt-2.5 flex flex-col gap-1.5 border-t border-white/10 pt-2.5">
+        <button
+          type="button"
+          onClick={onToggleThirdPerson}
+          className="flex items-center justify-between rounded-xl px-1.5 py-1 hover:bg-white/8 transition cursor-pointer"
+        >
+          <span className="text-[11px] font-semibold text-white">
+            {fa ? '🎥 نمای سوم‌شخص' : '🎥 Third-person view'}
+          </span>
+          <span
+            className={`relative h-5 w-9 rounded-full transition-colors ${
+              thirdPerson ? 'bg-[#d97757]' : 'bg-white/20'
+            }`}
+          >
+            <span
+              className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                thirdPerson ? 'translate-x-4' : 'translate-x-0'
+              }`}
+            />
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleSfx}
+          className="flex items-center justify-between rounded-xl px-1.5 py-1 hover:bg-white/8 transition cursor-pointer"
+        >
+          <span className="text-[11px] font-medium text-white/90">
+            {fa ? '🔊 صدای بازی (رانندگی و درها)' : '🔊 Game SFX (driving & doors)'}
+          </span>
+          <span
+            className={`relative h-5 w-9 rounded-full transition-colors ${
+              sfxEnabled ? 'bg-emerald-500' : 'bg-white/20'
+            }`}
+          >
+            <span
+              className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                sfxEnabled ? 'translate-x-4' : 'translate-x-0'
+              }`}
+            />
+          </span>
+        </button>
+      </div>
+
       {/* Shadows + Adaptive DPR + FPS toggles */}
       <div className="mt-2.5 flex flex-col gap-1.5 border-t border-white/10 pt-2.5">
         <button
@@ -464,6 +527,10 @@ export const MinimalPlayHud: React.FC<MinimalPlayHudProps> = ({
   voiceTransport,
   graphics,
   fps,
+  thirdPerson,
+  sfxEnabled,
+  onToggleThirdPerson,
+  onToggleSfx,
   onChangeGraphics,
   onToggleMic,
   onCopyInvite,
@@ -595,6 +662,10 @@ export const MinimalPlayHud: React.FC<MinimalPlayHudProps> = ({
                 locale={locale}
                 graphics={graphics}
                 fps={fps}
+                thirdPerson={thirdPerson}
+                sfxEnabled={sfxEnabled}
+                onToggleThirdPerson={onToggleThirdPerson}
+                onToggleSfx={onToggleSfx}
                 onChange={onChangeGraphics}
                 onClose={() => setGfxOpen(false)}
               />
@@ -659,6 +730,10 @@ export const MinimalPlayHud: React.FC<MinimalPlayHudProps> = ({
             locale={locale}
             graphics={graphics}
             fps={fps}
+            thirdPerson={thirdPerson}
+            sfxEnabled={sfxEnabled}
+            onToggleThirdPerson={onToggleThirdPerson}
+            onToggleSfx={onToggleSfx}
             onChange={onChangeGraphics}
             onClose={() => setGfxOpen(false)}
           />
@@ -738,6 +813,7 @@ interface MobileTouchHudProps {
   onSitToggle: () => void;
   onEnterCar: (carId: string) => void;
   onExitCar: () => void;
+  onHornChange?: (on: boolean) => void;
 }
 
 /**
@@ -758,6 +834,7 @@ export const MobileTouchHud: React.FC<MobileTouchHudProps> = ({
   onSitToggle,
   onEnterCar,
   onExitCar,
+  onHornChange,
 }) => {
   const fa = locale === 'fa';
   const baseRef = useRef<HTMLDivElement | null>(null);
@@ -916,15 +993,37 @@ export const MobileTouchHud: React.FC<MobileTouchHudProps> = ({
           }}
           className="pointer-events-auto fixed flex flex-col items-end gap-2.5 touch-none"
         >
-          <button
-            type="button"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={onExitCar}
-            className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-[#181512]/76 px-3.5 py-2 text-xs font-bold text-white shadow-lg backdrop-blur-md active:scale-95 transition cursor-pointer"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            <span>{fa ? 'پیاده شدن' : 'Exit'}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            {onHornChange && (
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  onHornChange(true);
+                }}
+                onPointerUp={(e) => {
+                  e.stopPropagation();
+                  onHornChange(false);
+                }}
+                onPointerCancel={() => onHornChange(false)}
+                aria-label={fa ? 'بوق' : 'Horn'}
+                className="inline-flex h-9 items-center gap-1 rounded-full border border-white/25 bg-[#181512]/76 px-3 text-xs font-bold text-white shadow-lg backdrop-blur-md active:scale-95 active:bg-amber-500/80 transition touch-none cursor-pointer"
+              >
+                <span>📯</span>
+                <span>{fa ? 'بوق' : 'Horn'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={onExitCar}
+              className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-[#181512]/76 px-3.5 py-2 text-xs font-bold text-white shadow-lg backdrop-blur-md active:scale-95 transition cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>{fa ? 'پیاده شدن' : 'Exit'}</span>
+            </button>
+          </div>
 
           <div className="flex items-end gap-2">
             {/* Handbrake / Drift */}

@@ -1,4 +1,7 @@
-export type LiveBoardMediaKind = 'iframe' | 'video' | 'image';
+import type { MapDefinition } from '../maps/types';
+import { computeAcousticLink, findZoneAt, type AcousticLink } from './geometry';
+
+export type LiveBoardMediaKind = 'iframe' | 'video' | 'audio' | 'image';
 
 export type LiveBoardResolution = '1080p' | '720p';
 
@@ -15,7 +18,7 @@ export const LIVE_BOARD_RESOLUTIONS: Record<
 export interface ParsedLiveBoardUrl {
   /** Normalized original user URL (safe http/https) */
   originalUrl: string;
-  /** Embed-ready URL for iframe/video/image rendering */
+  /** Embed-ready URL for iframe/video/audio/image rendering */
   embedUrl: string;
   /** Clean host label (e.g. "youtube.com", "aparat.com", "example.com") */
   host: string;
@@ -25,10 +28,23 @@ export interface ParsedLiveBoardUrl {
   convertedEmbed: boolean;
 }
 
-export const LIVE_BOARD_KINDS = new Set<string>(['screen', 'free_whiteboard', 'chalkboard']);
+export const LIVE_BOARD_KINDS = new Set<string>([
+  'screen',
+  'free_whiteboard',
+  'chalkboard',
+  'media_laptop',
+]);
 
 export function isLiveBoardKind(kind: string | undefined | null): boolean {
   return typeof kind === 'string' && LIVE_BOARD_KINDS.has(kind);
+}
+
+export function isMediaLaptopKind(kind: string | undefined | null): boolean {
+  return kind === 'media_laptop';
+}
+
+export function isSpeakerKind(kind: string | undefined | null): boolean {
+  return kind === 'pa_speaker';
 }
 
 /**
@@ -65,6 +81,11 @@ export function parseLiveBoardUrl(raw: string): ParsedLiveBoardUrl | null {
   const path = parsed.pathname;
   const lowerPath = path.toLowerCase();
 
+  // Direct HTML5 audio / radio stream URLs (routed through laptop & all map PA speakers!)
+  if (/\.(mp3|wav|m4a|aac|flac|opus|weba)(\?.*)?$/i.test(lowerPath)) {
+    return { originalUrl, embedUrl: originalUrl, host, mediaKind: 'audio', convertedEmbed: false };
+  }
+
   // Direct HTML5 video URLs (rendered straight onto 3D VideoTexture!)
   if (/\.(mp4|webm|ogg|m4v)(\?.*)?$/i.test(lowerPath)) {
     return { originalUrl, embedUrl: originalUrl, host, mediaKind: 'video', convertedEmbed: false };
@@ -75,7 +96,7 @@ export function parseLiveBoardUrl(raw: string): ParsedLiveBoardUrl | null {
     return { originalUrl, embedUrl: originalUrl, host, mediaKind: 'image', convertedEmbed: false };
   }
 
-  // YouTube (watch, shorts, live, youtu.be)
+  // YouTube (watch, shorts, live, youtu.be) — enablejsapi=1 lets us smoothly scale volume by distance to speakers!
   if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'music.youtube.com') {
     let vid: string | null = null;
     if (path === '/watch') {
@@ -87,7 +108,7 @@ export function parseLiveBoardUrl(raw: string): ParsedLiveBoardUrl | null {
     if (vid && /^[a-zA-Z0-9_-]{6,16}$/.test(vid)) {
       return {
         originalUrl,
-        embedUrl: `https://www.youtube.com/embed/${vid}?rel=0&modestbranding=1`,
+        embedUrl: `https://www.youtube.com/embed/${vid}?rel=0&modestbranding=1&enablejsapi=1`,
         host: 'youtube.com',
         mediaKind: 'iframe',
         convertedEmbed: !path.startsWith('/embed/'),
@@ -99,8 +120,33 @@ export function parseLiveBoardUrl(raw: string): ParsedLiveBoardUrl | null {
     if (m) {
       return {
         originalUrl,
-        embedUrl: `https://www.youtube.com/embed/${m[1]}?rel=0&modestbranding=1`,
+        embedUrl: `https://www.youtube.com/embed/${m[1]}?rel=0&modestbranding=1&enablejsapi=1`,
         host: 'youtube.com',
+        mediaKind: 'iframe',
+        convertedEmbed: true,
+      };
+    }
+  }
+
+  // SoundCloud music tracks / playlists -> official widget embed
+  if (host === 'soundcloud.com' && path.split('/').filter(Boolean).length >= 2) {
+    return {
+      originalUrl,
+      embedUrl: `https://w.soundcloud.com/player/?url=${encodeURIComponent(originalUrl)}&color=%23d97757&auto_play=true&visual=true`,
+      host: 'soundcloud.com',
+      mediaKind: 'iframe',
+      convertedEmbed: true,
+    };
+  }
+
+  // Spotify tracks / albums / playlists / episodes -> official embed player
+  if (host === 'open.spotify.com' && !path.startsWith('/embed/')) {
+    const sm = path.match(/^\/(track|album|playlist|episode|show)\/([a-zA-Z0-9]+)/);
+    if (sm) {
+      return {
+        originalUrl,
+        embedUrl: `https://open.spotify.com/embed/${sm[1]}/${sm[2]}?utm_source=openfloor`,
+        host: 'open.spotify.com',
         mediaKind: 'iframe',
         convertedEmbed: true,
       };
@@ -322,4 +368,128 @@ export function computeQuadCssMatrix3d(
     h[2], h[5], 0, 1,
   ];
   return `matrix3d(${m.map((v) => (Math.abs(v) < 1e-12 ? '0' : v.toFixed(7))).join(',')})`;
+}
+
+export interface SpeakerBroadcastResult {
+  /** Combined spatial acoustic link anchored at the loudest/nearest PA speaker (or laptop itself) */
+  link: AcousticLink;
+  /** World X coordinate of the dominant emitter (PA speaker or laptop) */
+  sourceX: number;
+  /** World Y coordinate of the dominant emitter (PA speaker or laptop) */
+  sourceY: number;
+  /** Number of placed `pa_speaker` units linked to the laptop on this map */
+  speakerCount: number;
+  /** ID of the strongest contributing speaker (null if heard straight from laptop) */
+  nearestSpeakerId: string | null;
+}
+
+/**
+ * Evaluates spatial audio for a `media_laptop` broadcast across ALL placed `pa_speaker` units
+ * in the map plus the laptop's own built-in speakers (shorter range).
+ * Returns the strongest/nearest acoustic link and gently blends secondary nearby speakers
+ * so walking past multiple speakers across a courtyard or hallway sounds seamless!
+ */
+export function computeSpeakerBroadcastLink(params: {
+  map: MapDefinition;
+  laptopX: number;
+  laptopY: number;
+  laptopZoneId: string | null;
+  listenerX: number;
+  listenerY: number;
+  listenerFacing: number;
+  listenerZoneId: string | null;
+  laptopMaxDistPx: number;
+  speakerMaxDistPx: number;
+  wallOcclusionEnabled: boolean;
+  headTracked: boolean;
+}): SpeakerBroadcastResult {
+  const {
+    map,
+    laptopX,
+    laptopY,
+    laptopZoneId,
+    listenerX,
+    listenerY,
+    listenerFacing,
+    listenerZoneId,
+    laptopMaxDistPx,
+    speakerMaxDistPx,
+    wallOcclusionEnabled,
+    headTracked,
+  } = params;
+
+  const laptopLink = computeAcousticLink({
+    map,
+    listenerX,
+    listenerY,
+    listenerFacing,
+    listenerZoneId,
+    sourceX: laptopX,
+    sourceY: laptopY,
+    sourceZoneId: laptopZoneId,
+    maxDistance: laptopMaxDistPx,
+    wallOcclusionEnabled,
+    headTracked,
+  });
+
+  // Start with the laptop's built-in speakers (modest presence if no PA speaker is closer)
+  let bestLink: AcousticLink = {
+    ...laptopLink,
+    gain: Math.min(1, laptopLink.gain * 0.78),
+  };
+  let bestX = laptopX;
+  let bestY = laptopY;
+  let nearestSpeakerId: string | null = null;
+  let secondGain = 0;
+  let speakerCount = 0;
+
+  for (const f of map.furniture) {
+    if (f.kind !== 'pa_speaker') continue;
+    speakerCount++;
+    const sx = f.x + f.w * 0.5;
+    const sy = f.y + f.h * 0.5;
+    const sZone = findZoneAt(map, sx, sy)?.id ?? null;
+    const sLink = computeAcousticLink({
+      map,
+      listenerX,
+      listenerY,
+      listenerFacing,
+      listenerZoneId,
+      sourceX: sx,
+      sourceY: sy,
+      sourceZoneId: sZone,
+      maxDistance: speakerMaxDistPx,
+      wallOcclusionEnabled,
+      headTracked,
+    });
+    // PA speakers project stronger full-range audio than laptop speakers
+    const g = sLink.gain;
+    if (g > bestLink.gain) {
+      secondGain = Math.max(secondGain, bestLink.gain);
+      bestLink = sLink;
+      bestX = sx;
+      bestY = sy;
+      nearestSpeakerId = f.id;
+    } else if (g > secondGain) {
+      secondGain = g;
+    }
+  }
+
+  // Subtle multi-speaker fill when standing between two active PA speakers
+  if (speakerCount >= 2 && secondGain > 0.02) {
+    const mergedGain = Math.min(1, bestLink.gain + secondGain * 0.16);
+    bestLink = {
+      ...bestLink,
+      gain: mergedGain,
+      audible: bestLink.audible || mergedGain >= 0.012,
+    };
+  }
+
+  return {
+    link: bestLink,
+    sourceX: bestX,
+    sourceY: bestY,
+    speakerCount,
+    nearestSpeakerId,
+  };
 }

@@ -2344,6 +2344,62 @@ function drawFurniture(ctx: CanvasRenderingContext2D, item: FurnitureItem) {
       break;
     }
 
+    case 'pa_speaker': {
+      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+      ctx.rotate(item.rotation ?? 0);
+      const sw = item.w;
+      const sh = item.h;
+      ctx.fillStyle = 'rgba(0,0,0,0.22)';
+      ctx.beginPath();
+      ctx.roundRect(-sw / 2 + 2, -sh / 2 + 3, sw, sh, 5);
+      ctx.fill();
+      ctx.fillStyle = item.color ?? '#1E2126';
+      ctx.beginPath();
+      ctx.roundRect(-sw / 2, -sh / 2, sw, sh, 5);
+      ctx.fill();
+      ctx.strokeStyle = '#3B424D';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      // Front acoustic grille + subtle indicator LED
+      ctx.fillStyle = '#0F1115';
+      ctx.fillRect(-sw * 0.4, sh * 0.14, sw * 0.8, sh * 0.3);
+      ctx.fillStyle = item.accent ?? '#10B981';
+      ctx.beginPath();
+      ctx.arc(0, -sh * 0.12, Math.max(2.5, Math.min(sw, sh) * 0.14), 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+
+    case 'media_laptop': {
+      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+      ctx.rotate(item.rotation ?? 0);
+      const lw = item.w;
+      const lh = item.h;
+      // Stand shadow
+      ctx.fillStyle = 'rgba(0,0,0,0.2)';
+      ctx.beginPath();
+      ctx.roundRect(-lw / 2 + 2, -lh / 2 + 3, lw, lh, 4);
+      ctx.fill();
+      // Brushed aluminum base deck
+      ctx.fillStyle = item.color ?? '#CBD2D9';
+      ctx.beginPath();
+      ctx.roundRect(-lw / 2, -lh / 2, lw, lh, 4);
+      ctx.fill();
+      ctx.strokeStyle = '#6B7280';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      // Keyboard deck
+      ctx.fillStyle = item.accent ?? '#1F242C';
+      ctx.fillRect(-lw * 0.38, -lh * 0.18, lw * 0.76, lh * 0.42);
+      // Trackpad
+      ctx.fillStyle = '#9AA3AE';
+      ctx.fillRect(-lw * 0.16, lh * 0.28, lw * 0.32, lh * 0.14);
+      // Open glowing lid strip on back edge (-Y)
+      ctx.fillStyle = '#38BDF8';
+      ctx.fillRect(-lw * 0.42, -lh * 0.46, lw * 0.84, Math.max(3, lh * 0.16));
+      break;
+    }
+
     case 'roof_slab':
     case 'canopy': {
       ctx.translate(item.x + item.w / 2, item.y + item.h / 2);

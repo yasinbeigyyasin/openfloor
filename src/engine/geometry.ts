@@ -1440,8 +1440,8 @@ export function computeAcousticLink(params: {
 
   let baseGain = 1;
   if (distM > refDistM) {
-    // Natural inverse-distance indoor acoustic decay (voices stay clearly audible across a room!)
-    const rolloffK = isCompactIndoor ? 0.145 : 0.135;
+    // Natural wider inverse-distance decay so players stay clearly audible over longer distances
+    const rolloffK = isCompactIndoor ? 0.105 : 0.088;
     baseGain = 1 / (1 + rolloffK * (distM - refDistM));
 
     // Gentle smooth taper in the outer 22% of maxDistance so audio reaches exact 0 without a click
