@@ -7,6 +7,7 @@ import {
   type ChatScope,
   type ClientMessage,
   type CustomMapPatch,
+  type LiveBoardState,
   type MapId,
   type PeerState,
   type ServerMessage,
@@ -15,6 +16,9 @@ import {
 
 const MAX_ROOM_PEERS = 60;
 const MAX_CHAT_HISTORY = 40;
+const MAX_LIVE_BOARDS_PER_ROOM = 24;
+const MAX_BOARD_FRAME_CHARS = 180_000;
+const LIVE_BOARD_KINDS = new Set<string>(['screen', 'free_whiteboard', 'chalkboard']);
 const MAX_COORD_X = 20000;
 const MAX_COORD_Y = 20000;
 const VALID_MAPS = new Set<MapId>(['studio', 'classroom', 'garden', 'blank']);
@@ -105,6 +109,7 @@ interface ClientRecord {
   lastWaveAt: number;
   lastMapUpdateAt: number;
   lastCarPoseAt: number;
+  lastBoardFrameAt: number;
   voiceTokens: number;
   voiceRefillAt: number;
 }
@@ -115,6 +120,8 @@ interface RoomRecord {
   customMap: CustomMapPatch | null;
   clients: Map<string, ClientRecord>;
   recentChat: ChatMessage[];
+  liveBoards: Map<string, LiveBoardState>;
+  liveBoardFrames: Map<string, string>;
 }
 
 export class RoomManager {
@@ -482,6 +489,99 @@ export class RoomManager {
         break;
       }
 
+      case 'board_set': {
+        if (typeof msg.boardId !== 'string' || !msg.boardId.trim()) return;
+        const boardId = msg.boardId.trim().slice(0, 64);
+        if (this.playOnly && room.customMap) {
+          const exists = room.customMap.furniture.some(
+            (it) => it.id === boardId && LIVE_BOARD_KINDS.has(it.kind),
+          );
+          if (!exists) return;
+        }
+        const mode = msg.mode === 'screen' ? 'screen' : 'url';
+        let cleanUrl: string | undefined;
+        if (mode === 'url') {
+          cleanUrl = sanitizeBoardUrl(msg.url);
+          if (!cleanUrl) return;
+        }
+        if (!room.liveBoards.has(boardId) && room.liveBoards.size >= MAX_LIVE_BOARDS_PER_ROOM) {
+          return;
+        }
+        const rawLabel = typeof msg.label === 'string' ? msg.label : '';
+        const cleanLabel = rawLabel.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 80) || undefined;
+
+        // If same presenter was streaming screen on another board, clear the old screen board cleanly
+        if (mode === 'screen') {
+          for (const [oldId, oldState] of room.liveBoards.entries()) {
+            if (oldId !== boardId && oldState.mode === 'screen' && oldState.presenterId === client.peer.id) {
+              room.liveBoards.delete(oldId);
+              room.liveBoardFrames.delete(oldId);
+              this.broadcastAll(room, { type: 'board_updated', boardId: oldId, state: null });
+            }
+          }
+        } else {
+          room.liveBoardFrames.delete(boardId);
+        }
+
+        const nextState: LiveBoardState = {
+          boardId,
+          mode,
+          ...(cleanUrl ? { url: cleanUrl } : {}),
+          ...(cleanLabel ? { label: cleanLabel } : {}),
+          presenterId: client.peer.id,
+          presenterName: client.peer.name,
+          updatedAt: Date.now(),
+        };
+        room.liveBoards.set(boardId, nextState);
+        this.broadcastAll(room, {
+          type: 'board_updated',
+          boardId,
+          state: nextState,
+        });
+        break;
+      }
+
+      case 'board_clear': {
+        if (typeof msg.boardId !== 'string' || !msg.boardId.trim()) return;
+        const boardId = msg.boardId.trim().slice(0, 64);
+        if (!room.liveBoards.has(boardId)) return;
+        room.liveBoards.delete(boardId);
+        room.liveBoardFrames.delete(boardId);
+        this.broadcastAll(room, {
+          type: 'board_updated',
+          boardId,
+          state: null,
+        });
+        break;
+      }
+
+      case 'board_frame': {
+        // Lightweight JPEG/WebP fallback frame relay for NAT/mobile viewers without direct WebRTC screen stream
+        const now = Date.now();
+        if (now - client.lastBoardFrameAt < 260) return;
+        if (typeof msg.boardId !== 'string' || !msg.boardId.trim()) return;
+        const boardId = msg.boardId.trim().slice(0, 64);
+        const cur = room.liveBoards.get(boardId);
+        if (!cur || cur.mode !== 'screen' || cur.presenterId !== client.peer.id) return;
+        if (
+          typeof msg.dataUrl !== 'string' ||
+          msg.dataUrl.length < 32 ||
+          msg.dataUrl.length > MAX_BOARD_FRAME_CHARS ||
+          !/^data:image\/(jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(msg.dataUrl)
+        ) {
+          return;
+        }
+        client.lastBoardFrameAt = now;
+        room.liveBoardFrames.set(boardId, msg.dataUrl);
+        this.broadcastExcept(room, client.peer.id, {
+          type: 'board_frame',
+          boardId,
+          presenterId: client.peer.id,
+          dataUrl: msg.dataUrl,
+        });
+        break;
+      }
+
       case 'signal': {
         if (typeof msg.targetId !== 'string' || !msg.payload || typeof msg.payload !== 'object') {
           return;
@@ -556,6 +656,15 @@ export class RoomManager {
       peerId: client.peer.id,
     });
 
+    // Auto-clear any live screen share owned by the departing peer (URL boards stay active for everyone!)
+    for (const [bid, st] of room.liveBoards.entries()) {
+      if (st.mode === 'screen' && st.presenterId === client.peer.id) {
+        room.liveBoards.delete(bid);
+        room.liveBoardFrames.delete(bid);
+        this.broadcastAll(room, { type: 'board_updated', boardId: bid, state: null });
+      }
+    }
+
     if (room.clients.size === 0) {
       this.rooms.delete(room.id);
     }
@@ -576,6 +685,8 @@ export class RoomManager {
         customMap: this.lockedMap ? clonePatch(this.lockedMap) : null,
         clients: new Map(),
         recentChat: [],
+        liveBoards: new Map(),
+        liveBoardFrames: new Map(),
       };
       this.rooms.set(roomId, room);
     }
@@ -627,12 +738,18 @@ export class RoomManager {
       lastWaveAt: 0,
       lastMapUpdateAt: 0,
       lastCarPoseAt: 0,
+      lastBoardFrameAt: 0,
       voiceTokens: 10,
       voiceRefillAt: Date.now(),
     };
 
     room.clients.set(peerId, record);
     this.socketToClient.set(ws, record);
+
+    const liveBoardsObj: Record<string, LiveBoardState> = {};
+    for (const [bid, st] of room.liveBoards.entries()) {
+      liveBoardsObj[bid] = st;
+    }
 
     this.send(ws, {
       type: 'welcome',
@@ -642,7 +759,23 @@ export class RoomManager {
       customMap: room.customMap,
       peers: existingPeers,
       recentChat: room.recentChat,
+      liveBoards: liveBoardsObj,
     });
+
+    // Send latest fallback frame snapshot for any active screen boards so late joiners see immediately
+    for (const [bid, st] of room.liveBoards.entries()) {
+      if (st.mode === 'screen') {
+        const frame = room.liveBoardFrames.get(bid);
+        if (frame) {
+          this.send(ws, {
+            type: 'board_frame',
+            boardId: bid,
+            presenterId: st.presenterId,
+            dataUrl: frame,
+          });
+        }
+      }
+    }
 
     this.broadcastExcept(room, peerId, {
       type: 'peer_joined',
@@ -699,6 +832,20 @@ function sanitizeEmoji(raw: string): string {
 function clampFinite(val: number, min: number, max: number, fallback: number): number {
   if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
   return Math.max(min, Math.min(max, val));
+}
+
+function sanitizeBoardUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return undefined;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return undefined;
+    if (!u.hostname || u.hostname.length > 253) return undefined;
+    return u.toString();
+  } catch {
+    return undefined;
+  }
 }
 
 export function sanitizeCustomMap(raw: unknown): CustomMapPatch | null {

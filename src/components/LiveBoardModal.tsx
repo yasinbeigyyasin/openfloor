@@ -1,0 +1,441 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ExternalLink,
+  Globe,
+  Maximize2,
+  Minimize2,
+  MonitorUp,
+  Radio,
+  StopCircle,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import type { LiveBoardState } from '../../shared/protocol';
+import { parseLiveBoardUrl } from '../engine/liveBoard';
+import type { Locale } from '../i18n/translations';
+
+interface LiveBoardModalProps {
+  locale: Locale;
+  boardId: string;
+  boardTitle: string;
+  state: LiveBoardState | null;
+  selfId: string;
+  localScreenStream: MediaStream | null;
+  remoteScreenStreams: Map<string, MediaStream>;
+  fallbackFrameUrl?: string;
+  initialView: 'controls' | 'theater';
+  onCastUrl: (boardId: string, url: string, label?: string) => void;
+  onStartScreenCast: (boardId: string) => Promise<void> | void;
+  onStopCast: (boardId: string) => void;
+  onClose: () => void;
+}
+
+const QUICK_SITES = [
+  { labelFa: 'ویکی‌پدیا فارسی', labelEn: 'Wikipedia', url: 'https://fa.wikipedia.org/wiki/%D8%B5%D9%81%D8%AD%D9%87%D9%94_%D8%A7%D8%B5%D9%84%DB%8C' },
+  { labelFa: 'آپارات', labelEn: 'Aparat', url: 'https://www.aparat.com' },
+  { labelFa: 'نقشه آزاد', labelEn: 'OpenStreetMap', url: 'https://www.openstreetmap.org/export/embed.html?bbox=51.20%2C35.60%2C51.55%2C35.82&layer=mapnik' },
+  { labelFa: 'ماشین‌حساب Desmos', labelEn: 'Desmos', url: 'https://www.desmos.com/calculator' },
+];
+
+export const LiveBoardModal: React.FC<LiveBoardModalProps> = ({
+  locale,
+  boardId,
+  boardTitle,
+  state,
+  selfId,
+  localScreenStream,
+  remoteScreenStreams,
+  fallbackFrameUrl,
+  initialView,
+  onCastUrl,
+  onStartScreenCast,
+  onStopCast,
+  onClose,
+}) => {
+  const fa = locale === 'fa';
+  const [view, setView] = useState<'controls' | 'theater'>(
+    initialView === 'theater' && state ? 'theater' : 'controls',
+  );
+  const [urlInput, setUrlInput] = useState(state?.mode === 'url' ? state.url ?? '' : '');
+  const [labelInput, setLabelInput] = useState(state?.label ?? '');
+  const [error, setError] = useState<string | null>(null);
+  const [busyScreen, setBusyScreen] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  const canShareTab =
+    typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getDisplayMedia);
+
+  const parsedActive = useMemo(
+    () => (state?.mode === 'url' && state.url ? parseLiveBoardUrl(state.url) : null),
+    [state],
+  );
+
+  const activeStream = useMemo(() => {
+    if (!state || state.mode !== 'screen') return null;
+    if (state.presenterId === selfId) return localScreenStream;
+    return remoteScreenStreams.get(state.presenterId) ?? null;
+  }, [state, selfId, localScreenStream, remoteScreenStreams]);
+
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (state?.mode === 'screen' && activeStream) {
+      v.srcObject = activeStream;
+      v.muted = state.presenterId === selfId ? true : muted;
+      void v.play().catch(() => undefined);
+    } else {
+      v.srcObject = null;
+    }
+  }, [state, activeStream, selfId, muted, view]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const handleSubmitUrl = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = parseLiveBoardUrl(urlInput);
+    if (!parsed) {
+      setError(
+        fa
+          ? 'لطفاً یک آدرس معتبر سایت یا ویدیو با https:// یا دامنه صحیح وارد کنید.'
+          : 'Please enter a valid http/https website, video, or image URL.',
+      );
+      return;
+    }
+    setError(null);
+    onCastUrl(boardId, parsed.originalUrl, labelInput.trim() || parsed.host);
+    onClose();
+  };
+
+  const handleShareScreen = async () => {
+    if (!canShareTab || busyScreen) return;
+    setError(null);
+    setBusyScreen(true);
+    try {
+      await onStartScreenCast(boardId);
+      onClose();
+    } catch {
+      setError(
+        fa
+          ? 'اشتراک صفحه لغو شد یا مرورگر اجازه دسترسی نداد.'
+          : 'Screen share was cancelled or blocked by the browser.',
+      );
+    } finally {
+      setBusyScreen(false);
+    }
+  };
+
+  if (view === 'theater' && state) {
+    return (
+      <div
+        dir={fa ? 'rtl' : 'ltr'}
+        className="fixed inset-0 z-[120] flex flex-col bg-black/92 backdrop-blur-md"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
+        {/* Theater Header */}
+        <div className="flex items-center justify-between gap-3 border-b border-white/10 bg-[#12141a]/95 px-4 py-2.5 text-white">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-red-600/90 px-2.5 py-0.5 text-[11px] font-bold">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />
+              {fa ? 'زنده' : 'LIVE'}
+            </span>
+            <span className="truncate text-sm font-semibold">
+              {state.label || parsedActive?.host || boardTitle}
+            </span>
+            <span className="hidden text-xs text-white/55 sm:inline">
+              • {fa ? `توسط ${state.presenterName}` : `by ${state.presenterName}`}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {(state.mode === 'screen' || parsedActive?.mediaKind === 'video') && (
+              <button
+                type="button"
+                onClick={() => setMuted((m) => !m)}
+                className="flex h-8 items-center gap-1 rounded-lg border border-white/15 bg-white/8 px-2.5 text-xs hover:bg-white/15 cursor-pointer"
+                title={muted ? (fa ? 'وصل صدا' : 'Unmute') : (fa ? 'بی‌صدا' : 'Mute')}
+              >
+                {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+              </button>
+            )}
+            {parsedActive && (
+              <a
+                href={parsedActive.originalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex h-8 items-center gap-1 rounded-lg border border-white/15 bg-white/8 px-2.5 text-xs text-white/90 hover:bg-white/15"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">{fa ? 'بازکردن در تب جدید' : 'Open tab'}</span>
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => setView('controls')}
+              className="flex h-8 items-center gap-1.5 rounded-lg border border-white/15 bg-white/8 px-2.5 text-xs hover:bg-white/15 cursor-pointer"
+            >
+              <Minimize2 className="h-3.5 w-3.5" />
+              <span>{fa ? 'تغییر پخش' : 'Controls'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Theater Viewport */}
+        <div className="relative flex flex-1 items-center justify-center p-2 sm:p-4">
+          {state.mode === 'screen' ? (
+            activeStream ? (
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                controls
+                muted={state.presenterId === selfId ? true : muted}
+                className="max-h-full max-w-full rounded-xl border border-white/10 bg-black shadow-2xl"
+              />
+            ) : fallbackFrameUrl ? (
+              <img
+                src={fallbackFrameUrl}
+                alt={boardTitle}
+                className="max-h-full max-w-full rounded-xl border border-white/10 bg-black object-contain shadow-2xl"
+              />
+            ) : (
+              <div className="text-center text-white/75">
+                <Radio className="mx-auto mb-2 h-8 w-8 animate-pulse text-[#d97757]" />
+                <p className="text-sm font-medium">
+                  {fa
+                    ? `در حال اتصال به پخش زندهٔ ${state.presenterName}...`
+                    : `Connecting to ${state.presenterName}'s live screen...`}
+                </p>
+              </div>
+            )
+          ) : parsedActive?.mediaKind === 'video' ? (
+            <video
+              src={parsedActive.embedUrl}
+              autoPlay
+              loop
+              controls
+              playsInline
+              muted={muted}
+              className="max-h-full max-w-full rounded-xl border border-white/10 bg-black shadow-2xl"
+            />
+          ) : parsedActive?.mediaKind === 'image' ? (
+            <img
+              src={parsedActive.embedUrl}
+              alt={state.label || boardTitle}
+              className="max-h-full max-w-full rounded-xl border border-white/10 bg-black object-contain shadow-2xl"
+            />
+          ) : parsedActive ? (
+            <div className="relative h-full w-full max-w-6xl overflow-hidden rounded-xl border border-white/15 bg-white shadow-2xl">
+              <iframe
+                src={parsedActive.embedUrl}
+                title={state.label || parsedActive.host}
+                className="h-full w-full border-0"
+                allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+                sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-presentation"
+                referrerPolicy="no-referrer-when-downgrade"
+              />
+              <div className="pointer-events-none absolute bottom-2 left-2 right-2 flex justify-center">
+                <span className="pointer-events-auto rounded-full bg-black/75 px-3 py-1 text-[11px] text-white/85 backdrop-blur">
+                  {fa
+                    ? 'اگر سایت بالا مسدود/سفید بود (محدودیت امنیتی سایت)، از «تغییر پخش → پخش زنده تب مرورگر» استفاده کنید.'
+                    : 'If this site blocks embedding, click Controls → Cast Browser Tab to mirror any site live.'}
+                </span>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      dir={fa ? 'rtl' : 'ltr'}
+      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 p-3 backdrop-blur-sm"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-white/15 bg-[#171920] text-white shadow-2xl">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-white/10 px-5 py-3.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#d97757]/20 text-[#f4a261]">
+              <MonitorUp className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold">{boardTitle}</h3>
+              <p className="text-[11px] text-white/60">
+                {fa
+                  ? 'پخش هم‌زمان و زنده برای همهٔ حاضران در کافه و اتاق'
+                  : 'Live synced display visible to everyone in the room'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/8 text-white/75 hover:bg-white/15 hover:text-white cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="space-y-4 p-5">
+          {/* Current active cast banner */}
+          {state && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-400/25 bg-emerald-500/10 px-3.5 py-2.5">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-300">
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
+                  {state.mode === 'screen'
+                    ? fa
+                      ? `پخش زندهٔ صفحه توسط ${state.presenterName}`
+                      : `Live screen cast by ${state.presenterName}`
+                    : fa
+                      ? `سایت فعال: ${state.label || parsedActive?.host}`
+                      : `Live site: ${state.label || parsedActive?.host}`}
+                </div>
+                {state.mode === 'url' && state.url && (
+                  <p className="mt-0.5 truncate text-[11px] text-white/60" dir="ltr">
+                    {state.url}
+                  </p>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setView('theater')}
+                  className="inline-flex items-center gap-1 rounded-lg bg-white/15 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-white/25 cursor-pointer"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                  {fa ? 'تمام‌صفحه' : 'Expand'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onStopCast(boardId);
+                    onClose();
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-red-500/20 px-2.5 py-1.5 text-[11px] font-semibold text-red-200 hover:bg-red-500/35 cursor-pointer"
+                >
+                  <StopCircle className="h-3.5 w-3.5" />
+                  {fa ? 'توقف' : 'Stop'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Option 1: Live Browser Tab / Screen Share (works for 100% of websites!) */}
+          <div className="rounded-xl border border-[#d97757]/35 bg-gradient-to-br from-[#d97757]/18 to-[#d97757]/5 p-3.5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-1.5 text-xs font-bold text-[#fcd9b6]">
+                  <Radio className="h-3.5 w-3.5" />
+                  {fa
+                    ? 'روش ۱: پخش زنده تب مرورگر / صفحه (همهٔ سایت‌ها!)'
+                    : 'Option 1: Cast Live Browser Tab / Screen (Any site!)'}
+                </div>
+                <p className="mt-1 text-[11px] leading-relaxed text-white/70">
+                  {fa
+                    ? 'برای گوگل، یوتیوب، آپارات، اینستاگرام، فیلم، PDF یا هر سایتی با اسکرول و موس ۱۰۰٪ زنده روی خود صفحهٔ ۳بعدی (به‌همراه رله پشتیبان برای موبایل).'
+                    : 'Streams any tab, app, or site directly onto the 3D big screen with real-time scroll, mouse & audio (includes fallback relay for mobile).'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={!canShareTab || busyScreen}
+              onClick={handleShareScreen}
+              className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-[#d97757] px-4 py-2.5 text-xs font-bold text-white shadow-lg shadow-[#d97757]/20 transition hover:bg-[#e18464] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+            >
+              <MonitorUp className="h-4 w-4" />
+              {!canShareTab
+                ? fa
+                  ? 'پخش تب فقط روی مرورگر دسکتاپ فعال است (از لینک سایت زیر استفاده کنید)'
+                  : 'Tab share requires desktop browser (use Website Link below)'
+                : busyScreen
+                  ? fa
+                    ? 'در حال انتخاب تب...'
+                    : 'Choose tab...'
+                  : fa
+                    ? 'انتخاب تب / صفحه و پخش زنده روی نمایشگر'
+                    : 'Pick Browser Tab / Screen & Go Live'}
+            </button>
+          </div>
+
+          {/* Option 2: Direct Website / Video / Image URL */}
+          <form onSubmit={handleSubmitUrl} className="space-y-2.5 rounded-xl border border-white/10 bg-white/[0.03] p-3.5">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-white/90">
+              <Globe className="h-3.5 w-3.5 text-sky-300" />
+              {fa
+                ? 'روش ۲: گذاشتن لینک سایت / یوتیوب / آپارات / ویدیو MP4'
+                : 'Option 2: Put Live Website / YouTube / Video / Image Link'}
+            </div>
+            <input
+              type="text"
+              dir="ltr"
+              value={urlInput}
+              onChange={(e) => setUrlInput(e.target.value)}
+              placeholder="https://aparat.com/v/... or https://youtube.com/watch?v=... or any site"
+              className="w-full rounded-xl border border-white/15 bg-black/35 px-3 py-2 text-xs text-white placeholder:text-white/35 focus:border-[#d97757] focus:outline-none"
+            />
+            <input
+              type="text"
+              value={labelInput}
+              onChange={(e) => setLabelInput(e.target.value)}
+              placeholder={fa ? 'عنوان اختیاری (مثلاً: پخش مسابقه / سایت کلاس)' : 'Optional label (e.g. Match stream / Demo site)'}
+              className="w-full rounded-xl border border-white/12 bg-black/25 px-3 py-1.5 text-xs text-white placeholder:text-white/35 focus:border-white/30 focus:outline-none"
+            />
+            <div className="flex flex-wrap gap-1.5">
+              {QUICK_SITES.map((s) => (
+                <button
+                  key={s.url}
+                  type="button"
+                  onClick={() => {
+                    setUrlInput(s.url);
+                    setLabelInput(fa ? s.labelFa : s.labelEn);
+                  }}
+                  className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-[10px] text-white/75 hover:bg-white/12 hover:text-white cursor-pointer"
+                >
+                  {fa ? s.labelFa : s.labelEn}
+                </button>
+              ))}
+            </div>
+            {error && <p className="text-[11px] text-red-300">{error}</p>}
+            <button
+              type="submit"
+              className="flex w-full items-center justify-center gap-2 rounded-xl border border-sky-400/35 bg-sky-500/20 px-4 py-2 text-xs font-bold text-sky-100 transition hover:bg-sky-500/30 cursor-pointer"
+            >
+              <Globe className="h-3.5 w-3.5" />
+              {fa ? 'نمایش سایت روی صفحه برای همه' : 'Show Website on Screen for Everyone'}
+            </button>
+            <p className="text-[10px] leading-relaxed text-white/45">
+              {fa
+                ? 'روی موبایل هم کار می‌کند. لینک‌های یوتیوب، آپارات، گوگل‌اسلاید و فیگما خودکار تبدیل به پخش‌کننده می‌شوند. اگر سایتی اجازه embed ندهد، روش ۱ را بزنید.'
+                : 'Works on mobile too. YouTube, Aparat, Google Slides & Figma auto-convert to embeds. For sites blocking iframes, use Option 1.'}
+            </p>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+};

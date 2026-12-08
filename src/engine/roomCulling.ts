@@ -259,7 +259,7 @@ export function detectEnclosedRooms(map: Pick<MapDefinition, 'walls' | 'furnitur
 
       const areaM2 = (count * CELL * CELL) / (ppm * ppm);
       // Exclude outdoor yard (touchesBorder), tiny wall voids (<2m²), and main spine hallways (>3 doors or >210m²)
-      if (!touchesBorder && adjDoors.size >= 1 && adjDoors.size <= 3 && areaM2 >= 2 && areaM2 <= 210) {
+      if (!touchesBorder && adjDoors.size >= 1 && adjDoors.size <= 3 && areaM2 >= 2 && areaM2 <= 340) {
         const room: EnclosedRoom = {
           id: `L${level}_R${compId}`,
           level,

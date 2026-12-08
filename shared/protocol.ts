@@ -6,6 +6,20 @@ export type UserStatus = 'available' | 'busy' | 'away';
 
 export type ChatScope = 'nearby' | 'zone' | 'all';
 
+export type LiveBoardMode = 'url' | 'screen';
+
+export interface LiveBoardState {
+  boardId: string;
+  mode: LiveBoardMode;
+  /** Safe http/https URL when mode === 'url' */
+  url?: string;
+  /** Optional display label / site title */
+  label?: string;
+  presenterId: string;
+  presenterName: string;
+  updatedAt: number;
+}
+
 export interface CustomMapPatch {
   baseMapId: MapId;
   nameFa: string;
@@ -223,6 +237,22 @@ export type ClientMessage =
       open: boolean;
     }
   | {
+      type: 'board_set';
+      boardId: string;
+      mode: LiveBoardMode;
+      url?: string;
+      label?: string;
+    }
+  | {
+      type: 'board_clear';
+      boardId: string;
+    }
+  | {
+      type: 'board_frame';
+      boardId: string;
+      dataUrl: string;
+    }
+  | {
       type: 'signal';
       targetId: string;
       payload: SignalPayload;
@@ -247,6 +277,7 @@ export type ServerMessage =
       customMap: CustomMapPatch | null;
       peers: PeerState[];
       recentChat: ChatMessage[];
+      liveBoards?: Record<string, LiveBoardState>;
     }
   | {
       type: 'peer_joined';
@@ -328,6 +359,17 @@ export type ServerMessage =
       doorId: string;
       open: boolean;
       byId: string;
+    }
+  | {
+      type: 'board_updated';
+      boardId: string;
+      state: LiveBoardState | null;
+    }
+  | {
+      type: 'board_frame';
+      boardId: string;
+      presenterId: string;
+      dataUrl: string;
     }
   | {
       type: 'signal';

@@ -19,11 +19,14 @@ import {
   type ClientMessage,
   type CustomMapPatch,
   type LightingMood,
+  type LiveBoardState,
   type MapId,
   type ReactionEvent,
   type ServerMessage,
   type UserStatus,
 } from '../../shared/protocol';
+import { isLiveBoardKind, parseLiveBoardUrl } from '../engine/liveBoard';
+import { LiveBoardModal } from './LiveBoardModal';
 import {
   applyCustomMapPatch,
   areMapsIdenticalExceptDoors,
@@ -208,6 +211,7 @@ interface HudSnapshot {
   isSitting: boolean;
   nearDoor: { id: string; isOpen: boolean } | null;
   nearCarId: string | null;
+  nearBoardId: string | null;
   drivingCar: {
     speedKmh: number;
     driftIntensity: number;
@@ -400,6 +404,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     isSitting: false,
     nearDoor: null,
     nearCarId: null,
+    nearBoardId: null,
     drivingCar: null,
     peerItems: [],
     demoItems: [],
@@ -550,6 +555,19 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
   const nearestSeatRef = useRef<SeatPoint | null>(null);
   const nearestDoorRef = useRef<{ id: string; isOpen: boolean } | null>(null);
   const nearestCarIdRef = useRef<string | null>(null);
+  const nearestBoardIdRef = useRef<string | null>(null);
+  const [liveBoards, setLiveBoards] = useState<Record<string, LiveBoardState>>({});
+  const liveBoardsRef = useRef<Record<string, LiveBoardState>>({});
+  const boardFallbackFramesRef = useRef<Record<string, string>>({});
+  const [boardFallbackFrames, setBoardFallbackFrames] = useState<Record<string, string>>({});
+  const activeCastBoardIdRef = useRef<string | null>(null);
+  const [openBoardModal, setOpenBoardModal] = useState<{
+    boardId: string;
+    view: 'controls' | 'theater';
+  } | null>(null);
+  const openBoardModalRef = useRef<{ boardId: string; view: 'controls' | 'theater' } | null>(null);
+  const iframeOverlayElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const remoteScreenMapRef = useRef<Map<string, MediaStream>>(new Map());
   const activeCarRef = useRef<CarDriveState | null>(null);
   const carCamManualUntilRef = useRef<number>(0);
   const lastCarSyncAtRef = useRef<number>(0);
@@ -1921,6 +1939,16 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             setRoomId(msg.roomId);
             meshRef.current?.setSelfId(msg.selfId);
 
+            if (msg.liveBoards && typeof msg.liveBoards === 'object') {
+              liveBoardsRef.current = { ...msg.liveBoards };
+              setLiveBoards({ ...msg.liveBoards });
+            } else {
+              liveBoardsRef.current = {};
+              setLiveBoards({});
+            }
+            boardFallbackFramesRef.current = {};
+            setBoardFallbackFrames({});
+
             // Sync URL cleanly without page reload
             try {
               const u = new URL(window.location.href);
@@ -2214,6 +2242,37 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             break;
           }
 
+          case 'board_updated': {
+            const next = { ...liveBoardsRef.current };
+            if (msg.state) {
+              next[msg.boardId] = msg.state;
+              if (msg.state.mode !== 'screen') {
+                delete boardFallbackFramesRef.current[msg.boardId];
+              }
+            } else {
+              delete next[msg.boardId];
+              delete boardFallbackFramesRef.current[msg.boardId];
+            }
+            liveBoardsRef.current = next;
+            setLiveBoards(next);
+            if (!msg.state || msg.state.mode !== 'screen') {
+              setBoardFallbackFrames({ ...boardFallbackFramesRef.current });
+            }
+            break;
+          }
+
+          case 'board_frame': {
+            const cur = liveBoardsRef.current[msg.boardId];
+            if (cur && cur.mode === 'screen' && cur.presenterId === msg.presenterId) {
+              boardFallbackFramesRef.current[msg.boardId] = msg.dataUrl;
+              // Only trigger React state update when theater modal is actively showing this board
+              if (openBoardModalRef.current?.boardId === msg.boardId) {
+                setBoardFallbackFrames((prev) => ({ ...prev, [msg.boardId]: msg.dataUrl }));
+              }
+            }
+            break;
+          }
+
           case 'signal': {
             void meshRef.current?.handleSignal(msg.fromId, msg.payload);
             break;
@@ -2431,7 +2490,195 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
     selfRef.current.screenOn = false;
     await meshRef.current?.setLocalTracks({ screen: null });
     sendWs({ type: 'state', screenOn: false });
+    if (activeCastBoardIdRef.current) {
+      const bid = activeCastBoardIdRef.current;
+      activeCastBoardIdRef.current = null;
+      const cur = liveBoardsRef.current[bid];
+      if (cur && cur.mode === 'screen' && cur.presenterId === selfRef.current.id) {
+        const next = { ...liveBoardsRef.current };
+        delete next[bid];
+        liveBoardsRef.current = next;
+        setLiveBoards(next);
+        delete boardFallbackFramesRef.current[bid];
+      }
+      sendWs({ type: 'board_clear', boardId: bid });
+    }
   }, [sendWs]);
+
+  useEffect(() => {
+    openBoardModalRef.current = openBoardModal;
+  }, [openBoardModal]);
+
+  const castBoardUrl = useCallback(
+    (boardId: string, url: string, label?: string) => {
+      const parsed = parseLiveBoardUrl(url);
+      if (!parsed) return;
+      if (activeCastBoardIdRef.current === boardId && screenOnRef.current) {
+        activeCastBoardIdRef.current = null;
+        void stopScreenShare();
+      }
+      const nextState: LiveBoardState = {
+        boardId,
+        mode: 'url',
+        url: parsed.originalUrl,
+        label: label?.trim() || parsed.host,
+        presenterId: selfRef.current.id,
+        presenterName: selfRef.current.name,
+        updatedAt: Date.now(),
+      };
+      liveBoardsRef.current = { ...liveBoardsRef.current, [boardId]: nextState };
+      delete boardFallbackFramesRef.current[boardId];
+      setLiveBoards({ ...liveBoardsRef.current });
+      sendWs({
+        type: 'board_set',
+        boardId,
+        mode: 'url',
+        url: parsed.originalUrl,
+        label: nextState.label,
+      });
+    },
+    [sendWs, stopScreenShare],
+  );
+
+  const startBoardScreenCast = useCallback(
+    async (boardId: string) => {
+      if (!navigator.mediaDevices?.getDisplayMedia) {
+        pushToast(tRef.current.toasts.screenDenied);
+        throw new Error('unsupported');
+      }
+      // Replace any previous screen track cleanly
+      if (localScreenTrackRef.current) {
+        localScreenTrackRef.current.onended = null;
+        localScreenTrackRef.current.stop();
+        localScreenTrackRef.current = null;
+      }
+      let s: MediaStream;
+      try {
+        s = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: { ideal: 24 }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: true,
+        });
+      } catch {
+        s = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: { ideal: 20 } },
+          audio: false,
+        });
+      }
+      const track = s.getVideoTracks()[0];
+      if (!track) throw new Error('no_track');
+      track.onended = () => {
+        void stopScreenShare();
+      };
+      localScreenTrackRef.current = track;
+      localScreenStreamRef.current = s;
+      screenOnRef.current = true;
+      setScreenOn(true);
+      selfRef.current.screenOn = true;
+      activeCastBoardIdRef.current = boardId;
+
+      await meshRef.current?.setLocalTracks({ screen: track });
+      sendWs({ type: 'state', screenOn: true });
+
+      const label =
+        track.label && track.label.trim().length > 0
+          ? track.label.trim().slice(0, 64)
+          : localeRef.current === 'fa'
+            ? 'پخش زنده تب مرورگر'
+            : 'Live Browser Tab';
+      const nextState: LiveBoardState = {
+        boardId,
+        mode: 'screen',
+        label,
+        presenterId: selfRef.current.id,
+        presenterName: selfRef.current.name,
+        updatedAt: Date.now(),
+      };
+      liveBoardsRef.current = { ...liveBoardsRef.current, [boardId]: nextState };
+      setLiveBoards({ ...liveBoardsRef.current });
+      sendWs({ type: 'board_set', boardId, mode: 'screen', label });
+    },
+    [pushToast, sendWs, stopScreenShare],
+  );
+
+  const stopBoardCast = useCallback(
+    (boardId: string) => {
+      const cur = liveBoardsRef.current[boardId];
+      const next = { ...liveBoardsRef.current };
+      delete next[boardId];
+      liveBoardsRef.current = next;
+      delete boardFallbackFramesRef.current[boardId];
+      setLiveBoards(next);
+      sendWs({ type: 'board_clear', boardId });
+      if (
+        activeCastBoardIdRef.current === boardId ||
+        (cur?.mode === 'screen' && cur.presenterId === selfRef.current.id && screenOnRef.current)
+      ) {
+        activeCastBoardIdRef.current = null;
+        void stopScreenShare();
+      }
+    },
+    [sendWs, stopScreenShare],
+  );
+
+  // Lightweight fallback JPEG snapshot relay (~2.3 FPS, <= 60KB) while casting a live browser tab
+  // onto a 3D board so mobile / NAT-blocked / late-joining viewers see live updates immediately!
+  useEffect(() => {
+    if (!screenOn || !activeCastBoardIdRef.current || !localScreenStreamRef.current) return;
+    const boardId = activeCastBoardIdRef.current;
+    const stream = localScreenStreamRef.current;
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.autoplay = true;
+    video.srcObject = stream;
+    void video.play().catch(() => undefined);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 768;
+    canvas.height = 432;
+    const ctx = canvas.getContext('2d');
+
+    const pushFrame = () => {
+      if (
+        !ctx ||
+        activeCastBoardIdRef.current !== boardId ||
+        wsRef.current?.readyState !== WebSocket.OPEN ||
+        video.readyState < 2 ||
+        video.videoWidth === 0
+      ) {
+        return;
+      }
+      const cw = canvas.width;
+      const ch = canvas.height;
+      ctx.fillStyle = '#090B10';
+      ctx.fillRect(0, 0, cw, ch);
+      const scale = Math.min(cw / video.videoWidth, ch / video.videoHeight);
+      const dw = video.videoWidth * scale;
+      const dh = video.videoHeight * scale;
+      ctx.drawImage(video, (cw - dw) * 0.5, (ch - dh) * 0.5, dw, dh);
+      try {
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.56);
+        if (dataUrl.length <= 165_000) {
+          sendWs({ type: 'board_frame', boardId, dataUrl });
+        }
+      } catch {
+        // ignore canvas capture error
+      }
+    };
+
+    const timer = window.setInterval(pushFrame, 420);
+    const firstTimer = window.setTimeout(pushFrame, 180);
+    return () => {
+      window.clearInterval(timer);
+      window.clearTimeout(firstTimer);
+      try {
+        video.pause();
+        video.srcObject = null;
+      } catch {
+        // ignore
+      }
+    };
+  }, [screenOn, sendWs]);
 
   const toggleScreen = useCallback(async () => {
     if (screenOnRef.current) {
@@ -2703,7 +2950,16 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             } else if (nearestDoorRef.current) {
               e.preventDefault();
               toggleDoorOpenRef.current(nearestDoorRef.current.id, false);
+            } else if (nearestBoardIdRef.current) {
+              e.preventDefault();
+              setOpenBoardModal({ boardId: nearestBoardIdRef.current, view: 'controls' });
             }
+          }
+          break;
+        case 'KeyG':
+          if (!e.repeat && !buildModeRef.current && nearestBoardIdRef.current) {
+            e.preventDefault();
+            setOpenBoardModal({ boardId: nearestBoardIdRef.current, view: 'controls' });
           }
           break;
         case 'KeyF':
@@ -3289,6 +3545,31 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
       }
       nearestCarIdRef.current = bestCarId;
 
+      // Nearest visible live display / whiteboard on active story level (large cinema screen reaches the whole café!)
+      let bestBoardId: string | null = null;
+      if (!activeCarRef.current && !buildModeRef.current) {
+        let bestBoardD = Infinity;
+        for (const f of curMap.furniture) {
+          if (!isLiveBoardKind(f.kind) || (f.level ?? 0) !== curDoorLvl) continue;
+          const cx = f.x + f.w * 0.5;
+          const cy = f.y + f.h * 0.5;
+          const isLargeScreen = f.kind === 'screen' && f.w >= 140;
+          const reach = isLargeScreen ? 680 : Math.max(210, f.w * 1.15);
+          const d = Math.hypot(cx - self.x, cy - self.y);
+          if (d < reach && d < bestBoardD) {
+            const rot = f.rotation ?? 0;
+            // Offset slightly in front of board (+local Z = (-sin(rot), cos(rot))) so mounting wall doesn't occlude
+            const frontX = cx - Math.sin(rot) * 18;
+            const frontY = cy + Math.cos(rot) * 18;
+            if (!hasWallOrClosedDoorBetween(curMap, self.x, self.y, frontX, frontY, curDoorLvl)) {
+              bestBoardD = d;
+              bestBoardId = f.id;
+            }
+          }
+        }
+      }
+      nearestBoardIdRef.current = bestBoardId;
+
       // Broadcast movement + continuous elevation (stairs/landings/upper stories) cleanly (~20Hz when moving)
       const ls = lastSentMoveRef.current;
       const curElevRounded = Math.round(selfElevRef.current * 100) / 100;
@@ -3615,6 +3896,38 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
                 resizeOpenHighlights: resizeOpenHighlightsRef.current,
                 activeCar: buildModeRef.current ? null : activeCarRef.current,
               });
+
+              // Sync live 3D board textures (WebRTC VideoTexture, fallback JPEG relay, MP4/Image/Web cards)
+              const curBoards = liveBoardsRef.current;
+              const rMap = remoteScreenMapRef.current;
+              rMap.clear();
+              for (const [pid, m] of remoteMediaRef.current.entries()) {
+                if (m.screenStream) rMap.set(pid, m.screenStream);
+              }
+              world3dRef.current.syncLiveBoards(curBoards, {
+                selfId: self.id,
+                localScreenStream: localScreenStreamRef.current,
+                remoteScreenStreams: rMap,
+                fallbackFrames: boardFallbackFramesRef.current,
+                locale: localeRef.current,
+              });
+
+              // Zero-React-rerender 60fps CSS3D matrix3d homography alignment for live iframe websites on 3D boards!
+              const modalOpen = Boolean(openBoardModalRef.current);
+              for (const [bid, el] of iframeOverlayElsRef.current.entries()) {
+                const st = curBoards[bid];
+                if (!st || st.mode !== 'url' || buildModeRef.current || modalOpen) {
+                  if (el.style.display !== 'none') el.style.display = 'none';
+                  continue;
+                }
+                const proj = world3dRef.current.projectBoardOverlay(bid, curMap, 1280, 720);
+                if (!proj) {
+                  if (el.style.display !== 'none') el.style.display = 'none';
+                } else {
+                  el.style.display = 'block';
+                  el.style.transform = proj.transform;
+                }
+              }
             } catch (err) {
               console.error('3D render error, falling back to 2D:', err);
               setWebglSupported(false);
@@ -3717,7 +4030,11 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           });
         }
         let activeScreen: ScreenShareItem | null = null;
-        if (screenOnRef.current && localScreenStreamRef.current) {
+        const isCastingToBoard = (pid: string) =>
+          Object.values(liveBoardsRef.current).some(
+            (b) => b.mode === 'screen' && b.presenterId === pid,
+          );
+        if (screenOnRef.current && localScreenStreamRef.current && !isCastingToBoard(self.id)) {
           activeScreen = {
             id: self.id,
             name: self.name,
@@ -3740,7 +4057,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
               muffled: item.link.occludedCount > 0,
             });
           }
-          if (!activeScreen && media.screenStream && item.peer.screenOn) {
+          if (!activeScreen && media.screenStream && item.peer.screenOn && !isCastingToBoard(item.peer.id)) {
             if (item.link.audible || item.link.relation === 'same_private' || item.link.relation === 'stage_broadcast') {
               activeScreen = {
                 id: item.peer.id,
@@ -3755,6 +4072,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         const nextIsSitting = Boolean(self.sittingSeatId);
         const nextNearDoor = activeCarRef.current ? null : nearestDoorRef.current;
         const nextNearCarId = activeCarRef.current ? null : nearestCarIdRef.current;
+        const nextNearBoardId = activeCarRef.current ? null : nearestBoardIdRef.current;
         const liveCar = activeCarRef.current;
         const nextDrivingCar = liveCar
           ? {
@@ -3789,6 +4107,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             prev.isSitting === nextIsSitting &&
             sameDoor &&
             sameCarHud &&
+            prev.nearBoardId === nextNearBoardId &&
             prev.audioSuspended === nextAudioSuspended &&
             Math.abs(prev.micLevel - nextMicRounded) < 0.04 &&
             prev.peerItems.length === sortedPeers.length &&
@@ -3829,6 +4148,7 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
             isSitting: nextIsSitting,
             nearDoor: nextNearDoor ? { ...nextNearDoor } : null,
             nearCarId: nextNearCarId,
+            nearBoardId: nextNearBoardId,
             drivingCar: nextDrivingCar,
             peerItems: sortedPeers,
             demoItems,
@@ -7100,6 +7420,14 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
           }
           return;
         }
+        if (pickedItem && isLiveBoardKind(pickedItem.kind) && !activeCarRef.current) {
+          const st = liveBoardsRef.current[pickedItem.id];
+          setOpenBoardModal({
+            boardId: pickedItem.id,
+            view: st ? 'theater' : 'controls',
+          });
+          return;
+        }
       }
     }
 
@@ -7137,6 +7465,14 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         }
         if (clickedItem && isDrivableCarKind(clickedItem.kind)) {
           enterCarRef.current(clickedItem.id);
+          return;
+        }
+        if (clickedItem && isLiveBoardKind(clickedItem.kind)) {
+          const st = liveBoardsRef.current[clickedItem.id];
+          setOpenBoardModal({
+            boardId: clickedItem.id,
+            view: st ? 'theater' : 'controls',
+          });
           return;
         }
       }
@@ -7343,6 +7679,49 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
         onContextMenu={(e) => e.preventDefault()}
         className={`block w-full h-full touch-none ${pointerLocked ? 'cursor-none' : canvasCursor}`}
       />
+
+      {/* Live perspective-warped CSS3D iframe overlays synced directly onto 3D screens & whiteboards (0 React rerenders/frame!) */}
+      {is3D && !buildMode && !openBoardModal && (
+        <div className="pointer-events-none fixed inset-0 z-[5] overflow-hidden">
+          {Object.values(liveBoards).map((st) => {
+            if (st.mode !== 'url' || !st.url) return null;
+            const parsed = parseLiveBoardUrl(st.url);
+            if (!parsed || parsed.mediaKind !== 'iframe') return null;
+            return (
+              <div
+                key={`${st.boardId}:${parsed.embedUrl}`}
+                ref={(el) => {
+                  if (el) iframeOverlayElsRef.current.set(st.boardId, el);
+                  else iframeOverlayElsRef.current.delete(st.boardId);
+                }}
+                style={{
+                  display: 'none',
+                  position: 'absolute',
+                  top: 0,
+                  left: 0,
+                  width: 1280,
+                  height: 720,
+                  transformOrigin: '0 0',
+                  willChange: 'transform',
+                  overflow: 'hidden',
+                  borderRadius: 4,
+                  background: '#0b0f17',
+                }}
+              >
+                <iframe
+                  src={parsed.embedUrl}
+                  title={st.label || parsed.host}
+                  className="pointer-events-none h-full w-full border-0"
+                  allow="autoplay; picture-in-picture; encrypted-media"
+                  sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
+                  referrerPolicy="no-referrer-when-downgrade"
+                  loading="lazy"
+                />
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Subtle First-Person crosshair & ESC indicator only while pointer lock is active */}
       {pointerLocked && is3D && cameraMode === 'first_person' && !buildMode && (
@@ -8538,6 +8917,99 @@ export const SpaceView: React.FC<SpaceViewProps> = ({
 
       {/* Enforce horizontal (landscape) phone holding after entering on mobile */}
       {isTouch && isPortrait && <LandscapeGuard locale={locale} onLeave={onLeave} />}
+
+      {/* Live Screen / Whiteboard quick action bar (visible inside Café or near any whiteboard, works on desktop & mobile!) */}
+      {!buildMode && !hud.drivingCar && !hud.nearCarId && hud.nearBoardId && (() => {
+        const bId = hud.nearBoardId!;
+        const bItem = map.furniture.find((f) => f.id === bId);
+        const bState = liveBoards[bId] ?? null;
+        const isCafeBig = bItem?.kind === 'screen' && bItem.w >= 140;
+        const bLabel = isCafeBig
+          ? locale === 'fa'
+            ? 'صفحه بزرگ کافه'
+            : 'Café Big Screen'
+          : locale === 'fa'
+            ? 'تخته زنده'
+            : 'Live Board';
+        return (
+          <div
+            className={`pointer-events-none fixed left-1/2 z-30 -translate-x-1/2 ${
+              isTouch ? 'top-14' : hud.nearDoor || hud.canSit || hud.isSitting ? 'bottom-32' : 'bottom-20'
+            }`}
+          >
+            <div className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-white/22 bg-[#161412]/86 px-2.5 py-1.5 text-xs font-semibold text-white shadow-xl backdrop-blur-md">
+              <button
+                type="button"
+                onClick={() => setOpenBoardModal({ boardId: bId, view: 'controls' })}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#d97757]/90 px-3 py-1 text-[11px] font-bold text-white hover:bg-[#e18464] transition cursor-pointer"
+              >
+                <span>📺</span>
+                <span>
+                  {bState
+                    ? locale === 'fa'
+                      ? `مدیریت ${bLabel}`
+                      : `Manage ${bLabel}`
+                    : locale === 'fa'
+                      ? `پخش سایت روی ${bLabel}`
+                      : `Cast site on ${bLabel}`}
+                </span>
+                {!isTouch && (
+                  <kbd dir="ltr" className="rounded bg-black/25 px-1.5 py-0.5 text-[10px] font-bold">
+                    {hud.nearDoor || hud.canSit || hud.isSitting ? 'G' : 'E'}
+                  </kbd>
+                )}
+              </button>
+              {bState && (
+                <button
+                  type="button"
+                  onClick={() => setOpenBoardModal({ boardId: bId, view: 'theater' })}
+                  className="inline-flex items-center gap-1 rounded-full border border-white/20 bg-white/12 px-3 py-1 text-[11px] font-semibold text-white hover:bg-white/22 transition cursor-pointer"
+                >
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-red-400" />
+                  <span>{locale === 'fa' ? 'بزرگ‌نمایی' : 'Expand'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Live Screen / Whiteboard Cast & Theater Modal */}
+      {openBoardModal && (() => {
+        const bId = openBoardModal.boardId;
+        const bItem = map.furniture.find((f) => f.id === bId);
+        const isCafeBig = bItem?.kind === 'screen' && bItem.w >= 140;
+        const title =
+          (locale === 'fa' ? bItem?.labelFa : bItem?.labelEn) ||
+          (isCafeBig
+            ? locale === 'fa'
+              ? 'صفحه نمایش بزرگ کافه ☕'
+              : 'Café Live Big Screen ☕'
+            : locale === 'fa'
+              ? 'تخته وایت‌برد زنده'
+              : 'Live Whiteboard');
+        const rStreams = new Map<string, MediaStream>();
+        for (const [pid, m] of remoteMediaRef.current.entries()) {
+          if (m.screenStream) rStreams.set(pid, m.screenStream);
+        }
+        return (
+          <LiveBoardModal
+            locale={locale}
+            boardId={bId}
+            boardTitle={title}
+            state={liveBoards[bId] ?? null}
+            selfId={selfId}
+            localScreenStream={localScreenStreamRef.current}
+            remoteScreenStreams={rStreams}
+            fallbackFrameUrl={boardFallbackFrames[bId] ?? boardFallbackFramesRef.current[bId]}
+            initialView={openBoardModal.view}
+            onCastUrl={castBoardUrl}
+            onStartScreenCast={startBoardScreenCast}
+            onStopCast={stopBoardCast}
+            onClose={() => setOpenBoardModal(null)}
+          />
+        );
+      })()}
 
       {/* Audio & Map Settings Modal (disabled in minimal play-only mode) */}
       {!isPlayOnly && (

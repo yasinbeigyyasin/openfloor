@@ -2,7 +2,12 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { LightingMood, PeerState, ReactionEvent } from '../../shared/protocol';
+import type { LightingMood, LiveBoardState, PeerState, ReactionEvent } from '../../shared/protocol';
+import {
+  computeQuadCssMatrix3d,
+  isLiveBoardKind,
+  parseLiveBoardUrl,
+} from './liveBoard';
 import type { CarDriveState } from './carPhysics';
 import { isDrivableCarKind } from './carPhysics';
 import { buildPride131Model } from './pride131Model';
@@ -60,6 +65,7 @@ import {
   getWallMountBaseElevation,
   getWallWorldBaseY,
   hasStackedUpperWall,
+  hasWallOrClosedDoorBetween,
   isCircularFurniture,
   LEVEL_HEIGHT_M,
   PX_PER_METER,
@@ -403,6 +409,37 @@ export class World3DEngine {
   private readonly pathLineMaxVerts = 256;
   private pathLinePosAttr: THREE.BufferAttribute | null = null;
   private readonly tmpCamFwd = new THREE.Vector3();
+  private readonly tmpBoardCenter = new THREE.Vector3();
+  private readonly tmpBoardNormal = new THREE.Vector3();
+  private readonly tmpBoardQuat = new THREE.Quaternion();
+  private readonly tmpBoardCorners = [
+    new THREE.Vector3(),
+    new THREE.Vector3(),
+    new THREE.Vector3(),
+    new THREE.Vector3(),
+  ];
+  private boardScreens = new Map<
+    string,
+    {
+      id: string;
+      kind: string;
+      mesh: THREE.Mesh;
+      widthM: number;
+      heightM: number;
+      defaultMat: THREE.MeshStandardMaterial;
+      activeMat: THREE.MeshBasicMaterial | null;
+      activeTex: THREE.Texture | null;
+      activeKey: string;
+      videoEl: HTMLVideoElement | null;
+      canvasEl: HTMLCanvasElement | null;
+      canvasCtx: CanvasRenderingContext2D | null;
+      lastFrameUrl: string;
+      worldX: number;
+      worldY: number;
+      level: StoryLevel;
+    }
+  >();
+  private idleCinemaTex: THREE.CanvasTexture | null = null;
   private readonly cloudGroup = new THREE.Group();
   private readonly cloudSprites: Array<{
     sprite: THREE.Sprite;
@@ -2590,6 +2627,7 @@ export class World3DEngine {
     this.staticChunks.length = 0;
     this.closedRoomIds.clear();
     this.roofMaterials.length = 0;
+    this.clearBoardScreens();
     this.doorAnimEntries.length = 0;
     this.roomCullingIndex = null;
     this.lazyRooms = [];
@@ -3185,12 +3223,18 @@ export class World3DEngine {
         item.kind !== 'flag_pole' &&
         item.kind !== 'roof_slab' &&
         item.kind !== 'canopy' &&
-        item.kind !== 'lamp';
+        item.kind !== 'lamp' &&
+        !isLiveBoardKind(item.kind);
       if (canBatchItem) {
         this.mergeStaticMeshesInRoot(obj, true);
         obj.userData.batchStatic = true;
       }
-      if (!batchStaticForWalk || isDoorKind(item.kind) || isDrivableCarKind(item.kind)) {
+      if (
+        !batchStaticForWalk ||
+        isDoorKind(item.kind) ||
+        isDrivableCarKind(item.kind) ||
+        isLiveBoardKind(item.kind)
+      ) {
         this.tagPickable(
           obj,
           { kind: 'furniture', id: item.id },
@@ -5768,21 +5812,97 @@ export class World3DEngine {
       }
 
       case 'screen': {
+        const bw = Math.max(0.8, w);
+        const isLargeCinema = bw >= 2.6 || (typeof item.heightM === 'number' && item.heightM >= 1.6);
+        const bh =
+          typeof item.heightM === 'number' && Number.isFinite(item.heightM)
+            ? Math.max(0.55, Math.min(3.8, item.heightM))
+            : isLargeCinema
+              ? Math.min(2.65, bw * 0.5625)
+              : 1.18;
+        const bottomY =
+          typeof item.mountY === 'number' && Number.isFinite(item.mountY)
+            ? Math.max(0.2, Math.min(3.8, item.mountY))
+            : isLargeCinema
+              ? 0.72
+              : 0.82;
+        const centerY = bottomY + bh * 0.5;
+        const depth = Math.max(0.06, Math.min(0.16, h));
+        const bezel = isLargeCinema ? 0.085 : 0.045;
+        const innerW = Math.max(0.32, bw - bezel * 2);
+        const innerH = Math.max(0.24, bh - bezel * 2);
+
+        const frameMat = std(item.color ?? '#17191D', 0.34, 0.65);
+        const trimMat = std(item.accent ?? '#323842', 0.28, 0.82);
+
+        // Sleek aluminum chassis
+        const chassis = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, depth), frameMat);
+        chassis.position.set(0, centerY, 0);
+        chassis.castShadow = !ghost;
+        chassis.receiveShadow = !ghost;
+        group.add(chassis);
+
+        // Subtle warm cinema ambilight halo strip behind large café screen
+        if (isLargeCinema && !ghost) {
+          const glowMat = new THREE.MeshBasicMaterial({
+            color: '#F4A261',
+            transparent: true,
+            opacity: mood === 'night' ? 0.32 : 0.18,
+          });
+          const topGlow = new THREE.Mesh(new THREE.PlaneGeometry(bw + 0.18, 0.11), glowMat);
+          topGlow.position.set(0, centerY + bh * 0.5 + 0.03, -depth * 0.45);
+          const botGlow = new THREE.Mesh(new THREE.PlaneGeometry(bw + 0.18, 0.11), glowMat);
+          botGlow.position.set(0, centerY - bh * 0.5 - 0.03, -depth * 0.45);
+          group.add(topGlow, botGlow);
+
+          // Slim stereo wall speakers flanking the big screen + floating media console shelf
+          const spkMat = std('#1E2126', 0.48, 0.35);
+          const grilleMat = std('#101215', 0.85, 0.12);
+          for (const sx of [-1, 1] as const) {
+            const spk = new THREE.Mesh(new THREE.BoxGeometry(0.22, Math.min(1.15, bh * 0.52), 0.16), spkMat);
+            spk.position.set(sx * (bw * 0.5 + 0.22), centerY, 0.03);
+            const grille = new THREE.Mesh(new THREE.PlaneGeometry(0.16, Math.min(1.0, bh * 0.45)), grilleMat);
+            grille.position.set(sx * (bw * 0.5 + 0.22), centerY, 0.114);
+            group.add(spk, grille);
+          }
+          const ledDot = new THREE.Mesh(
+            new THREE.BoxGeometry(0.09, 0.018, 0.01),
+            new THREE.MeshBasicMaterial({ color: '#4ADE80' }),
+          );
+          ledDot.position.set(bw * 0.5 - 0.18, centerY - bh * 0.5 + bezel * 0.45, depth * 0.5 + 0.008);
+          group.add(ledDot);
+        }
+
+        // Raised perimeter bezel bars
+        const topB = new THREE.Mesh(new THREE.BoxGeometry(bw, bezel, 0.024), trimMat);
+        topB.position.set(0, centerY + bh * 0.5 - bezel * 0.5, depth * 0.5 + 0.006);
+        const botB = new THREE.Mesh(new THREE.BoxGeometry(bw, bezel, 0.024), trimMat);
+        botB.position.set(0, centerY - bh * 0.5 + bezel * 0.5, depth * 0.5 + 0.006);
+        const leftB = new THREE.Mesh(new THREE.BoxGeometry(bezel, bh - bezel * 2, 0.024), trimMat);
+        leftB.position.set(-bw * 0.5 + bezel * 0.5, centerY, depth * 0.5 + 0.006);
+        const rightB = new THREE.Mesh(new THREE.BoxGeometry(bezel, bh - bezel * 2, 0.024), trimMat);
+        rightB.position.set(bw * 0.5 - bezel * 0.5, centerY, depth * 0.5 + 0.006);
+        group.add(topB, botB, leftB, rightB);
+
         const isLight = (item.color ?? '').toUpperCase().startsWith('#F');
-        const m = new THREE.Mesh(
-          new THREE.BoxGeometry(Math.max(0.14, w), 1.12, Math.max(0.14, h)),
-          new THREE.MeshStandardMaterial({
-            color: item.color ?? '#242220',
-            emissive: isLight ? '#F5F2EB' : '#2C434D',
-            emissiveIntensity: isLight ? 0.18 : mood === 'night' ? 0.45 : 0.15,
-            roughness: 0.25,
-            transparent: ghost,
-            opacity: ghost ? 0.58 : 1,
-          }),
-        );
-        m.position.y = 1.38;
-        m.castShadow = !ghost;
-        group.add(m);
+        const idleTex = !ghost && isLargeCinema ? this.getIdleCinemaTexture(locale) : undefined;
+        const faceMat = new THREE.MeshStandardMaterial({
+          color: idleTex ? '#FFFFFF' : isLight ? '#F5F2EB' : '#18222B',
+          ...(idleTex ? { map: idleTex, emissiveMap: idleTex } : {}),
+          emissive: idleTex ? '#FFFFFF' : isLight ? '#F5F2EB' : '#2C434D',
+          emissiveIntensity: idleTex ? (mood === 'night' ? 0.72 : 0.48) : isLight ? 0.18 : 0.25,
+          roughness: 0.18,
+          metalness: 0.05,
+          transparent: ghost,
+          opacity: ghost ? 0.58 : 1,
+        });
+        const frontFace = new THREE.Mesh(new THREE.PlaneGeometry(innerW, innerH), faceMat);
+        frontFace.position.set(0, centerY, depth * 0.5 + 0.007);
+        group.add(frontFace);
+
+        if (!ghost && item.id) {
+          this.registerBoardScreen(item, frontFace, innerW, innerH, faceMat);
+        }
         break;
       }
 
@@ -7978,6 +8098,9 @@ export class World3DEngine {
         frontFace.position.set(0, centerY, thick / 2 + 0.008);
         frontFace.receiveShadow = !ghost;
         group.add(frontFace);
+        if (!ghost && item.id) {
+          this.registerBoardScreen(item, frontFace, bw, bh, faceMat);
+        }
 
         const backFace = new THREE.Mesh(new THREE.PlaneGeometry(bw, bh), std(boardColor, 0.85));
         backFace.rotation.y = Math.PI;
@@ -8133,6 +8256,9 @@ export class World3DEngine {
         frontFace.position.set(0, centerY, zBase + panelD / 2 + 0.003);
         frontFace.receiveShadow = !ghost;
         group.add(frontFace);
+        if (!ghost && item.id) {
+          this.registerBoardScreen(item, frontFace, innerW, innerH, faceMat);
+        }
 
         // Slim snap-on aluminum marker pen tray along lower edge
         const trayW = Math.min(bw - railW * 2, Math.max(0.28, bw * 0.62));
@@ -15372,6 +15498,532 @@ export class World3DEngine {
     this.dimBracketGroup.add(pill);
   }
 
+  private getIdleCinemaTexture(locale: Locale): THREE.CanvasTexture | undefined {
+    if (this.idleCinemaTex) return this.idleCinemaTex;
+    if (typeof document === 'undefined') return undefined;
+    const canvas = document.createElement('canvas');
+    canvas.width = 1024;
+    canvas.height = 576;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return undefined;
+
+    const grad = ctx.createLinearGradient(0, 0, 1024, 576);
+    grad.addColorStop(0, '#141923');
+    grad.addColorStop(0.55, '#1D2230');
+    grad.addColorStop(1, '#261C19');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 1024, 576);
+
+    // Subtle warm spotlight vignette
+    const glow = ctx.createRadialGradient(512, 260, 40, 512, 260, 460);
+    glow.addColorStop(0, 'rgba(217, 119, 87, 0.24)');
+    glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, 1024, 576);
+
+    // Subtle decorative frame
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(36, 36, 952, 504);
+
+    // LIVE READY badge
+    ctx.fillStyle = 'rgba(217, 119, 87, 0.22)';
+    ctx.strokeStyle = 'rgba(244, 162, 97, 0.65)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(392, 130, 240, 44, 22);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#FCD9B6';
+    ctx.font = '600 20px Vazirmatn, Inter, system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(locale === 'fa' ? '☕ کافه و سینمای زنده' : '☕ LIVE SCREEN CAFÉ', 512, 152);
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '700 46px Vazirmatn, Inter, system-ui, sans-serif';
+    ctx.fillText(
+      locale === 'fa' ? 'صفحه نمایش آماده پخش زنده است' : 'Big Screen Ready to Cast',
+      512,
+      274,
+    );
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+    ctx.font = '400 24px Vazirmatn, Inter, system-ui, sans-serif';
+    ctx.fillText(
+      locale === 'fa'
+        ? 'کلیک کنید یا کلید [E] را بزنید تا سایت، ویدیو یا تب مرورگر پخش شود'
+        : 'Click screen or press [E] to cast any website, video, or browser tab live',
+      512,
+      344,
+    );
+
+    ctx.fillStyle = 'rgba(74, 222, 128, 0.9)';
+    ctx.beginPath();
+    ctx.arc(415, 422, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.56)';
+    ctx.font = '500 18px Vazirmatn, Inter, system-ui, sans-serif';
+    ctx.fillText(
+      locale === 'fa' ? 'هم‌زمان برای همهٔ اعضای کافه' : 'Synced live for everyone in the room',
+      528,
+      422,
+    );
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = Math.min(2, this.maxAniso);
+    tex.userData = { shared: true };
+    tex.needsUpdate = true;
+    this.idleCinemaTex = tex;
+    return tex;
+  }
+
+  private registerBoardScreen(
+    item: FurnitureItem,
+    mesh: THREE.Mesh,
+    widthM: number,
+    heightM: number,
+    defaultMat: THREE.MeshStandardMaterial,
+  ) {
+    const level: StoryLevel = item.level === 2 ? 2 : item.level === 1 ? 1 : 0;
+    this.boardScreens.set(item.id, {
+      id: item.id,
+      kind: item.kind,
+      mesh,
+      widthM,
+      heightM,
+      defaultMat,
+      activeMat: null,
+      activeTex: null,
+      activeKey: '',
+      videoEl: null,
+      canvasEl: null,
+      canvasCtx: null,
+      lastFrameUrl: '',
+      worldX: item.x + item.w * 0.5,
+      worldY: item.y + item.h * 0.5,
+      level,
+    });
+  }
+
+  private releaseBoardActiveMedia(entry: {
+    mesh: THREE.Mesh;
+    defaultMat: THREE.MeshStandardMaterial;
+    activeMat: THREE.MeshBasicMaterial | null;
+    activeTex: THREE.Texture | null;
+    activeKey: string;
+    videoEl: HTMLVideoElement | null;
+    lastFrameUrl: string;
+  }) {
+    if (entry.videoEl) {
+      try {
+        entry.videoEl.pause();
+        entry.videoEl.srcObject = null;
+        entry.videoEl.removeAttribute('src');
+        entry.videoEl.load();
+      } catch {
+        // ignore cleanup error
+      }
+      entry.videoEl = null;
+    }
+    if (entry.activeTex) {
+      entry.activeTex.dispose();
+      entry.activeTex = null;
+    }
+    if (entry.activeMat) {
+      entry.activeMat.dispose();
+      entry.activeMat = null;
+    }
+    entry.activeKey = '';
+    entry.lastFrameUrl = '';
+    entry.mesh.material = entry.defaultMat;
+  }
+
+  private clearBoardScreens() {
+    for (const entry of this.boardScreens.values()) {
+      this.releaseBoardActiveMedia(entry);
+    }
+    this.boardScreens.clear();
+  }
+
+  private drawBoardCardCanvas(
+    entry: {
+      canvasEl: HTMLCanvasElement | null;
+      canvasCtx: CanvasRenderingContext2D | null;
+    },
+    title: string,
+    subtitle: string,
+    badge: string,
+    accentHex: string,
+  ): HTMLCanvasElement | null {
+    if (typeof document === 'undefined') return null;
+    if (!entry.canvasEl) {
+      entry.canvasEl = document.createElement('canvas');
+      entry.canvasEl.width = 1024;
+      entry.canvasEl.height = 576;
+      entry.canvasCtx = entry.canvasEl.getContext('2d');
+    }
+    const ctx = entry.canvasCtx;
+    if (!ctx || !entry.canvasEl) return null;
+
+    const grad = ctx.createLinearGradient(0, 0, 1024, 576);
+    grad.addColorStop(0, '#0F172A');
+    grad.addColorStop(1, '#1E293B');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 1024, 576);
+
+    ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(28, 28, 968, 520);
+
+    ctx.fillStyle = accentHex;
+    ctx.beginPath();
+    ctx.roundRect(412, 138, 200, 42, 21);
+    ctx.fill();
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '700 18px Vazirmatn, Inter, system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(badge, 512, 159);
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '700 40px Vazirmatn, Inter, system-ui, sans-serif';
+    ctx.fillText(title.slice(0, 44), 512, 276);
+
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.8)';
+    ctx.font = '400 22px Vazirmatn, Inter, system-ui, sans-serif';
+    ctx.fillText(subtitle.slice(0, 72), 512, 348);
+
+    return entry.canvasEl;
+  }
+
+  /**
+   * Synchronizes all live 3D displays (`screen`, `free_whiteboard`, `chalkboard`) with room state:
+   * - `mode: 'screen'`: attaches live WebRTC `MediaStream` as a crisp `THREE.VideoTexture` directly on
+   *   the 3D screen mesh (falling back smoothly to relayed JPEG/WebP `fallbackFrames` when NAT blocks P2P).
+   * - `mode: 'url'`: direct MP4/WebM -> `VideoTexture`; direct image -> `CanvasTexture`; web pages /
+   *   YouTube / Aparat / Figma / Slides -> crisp placeholder card paired with a live CSS3D iframe overlay.
+   */
+  public syncLiveBoards(
+    boards: Record<string, LiveBoardState>,
+    opts: {
+      selfId: string;
+      localScreenStream: MediaStream | null;
+      remoteScreenStreams: Map<string, MediaStream>;
+      fallbackFrames: Record<string, string>;
+      locale: Locale;
+    },
+  ) {
+    if (this.disposed || this.boardScreens.size === 0) return;
+
+    for (const [boardId, entry] of this.boardScreens.entries()) {
+      const state = boards[boardId];
+      if (!state) {
+        if (entry.activeKey !== '') {
+          this.releaseBoardActiveMedia(entry);
+        }
+        continue;
+      }
+
+      if (state.mode === 'screen') {
+        const stream =
+          state.presenterId === opts.selfId
+            ? opts.localScreenStream
+            : opts.remoteScreenStreams.get(state.presenterId) ?? null;
+        const liveTrack = stream
+          ?.getVideoTracks()
+          .find((t) => t.readyState === 'live');
+
+        if (stream && liveTrack) {
+          const key = `stream:${state.presenterId}:${liveTrack.id}`;
+          if (entry.activeKey !== key && typeof document !== 'undefined') {
+            this.releaseBoardActiveMedia(entry);
+            const video = document.createElement('video');
+            video.muted = true;
+            video.playsInline = true;
+            video.autoplay = true;
+            video.srcObject = stream;
+            void video.play().catch(() => undefined);
+
+            const vTex = new THREE.VideoTexture(video);
+            vTex.colorSpace = THREE.SRGBColorSpace;
+            vTex.minFilter = THREE.LinearFilter;
+            vTex.magFilter = THREE.LinearFilter;
+            vTex.generateMipmaps = false;
+
+            const mat = new THREE.MeshBasicMaterial({
+              map: vTex,
+              toneMapped: false,
+            });
+            entry.videoEl = video;
+            entry.activeTex = vTex;
+            entry.activeMat = mat;
+            entry.activeKey = key;
+            entry.mesh.material = mat;
+          }
+          continue;
+        }
+
+        // Fallback: relayed JPEG/WebP snapshot frame from presenter
+        const frameUrl = opts.fallbackFrames[boardId];
+        if (frameUrl) {
+          const key = `frame:${state.presenterId}`;
+          if (entry.activeKey !== key && typeof document !== 'undefined') {
+            this.releaseBoardActiveMedia(entry);
+            if (!entry.canvasEl) {
+              entry.canvasEl = document.createElement('canvas');
+              entry.canvasEl.width = 1024;
+              entry.canvasEl.height = 576;
+              entry.canvasCtx = entry.canvasEl.getContext('2d');
+            }
+            const cTex = new THREE.CanvasTexture(entry.canvasEl);
+            cTex.colorSpace = THREE.SRGBColorSpace;
+            cTex.minFilter = THREE.LinearFilter;
+            cTex.magFilter = THREE.LinearFilter;
+            cTex.generateMipmaps = false;
+            const mat = new THREE.MeshBasicMaterial({ map: cTex, toneMapped: false });
+            entry.activeTex = cTex;
+            entry.activeMat = mat;
+            entry.activeKey = key;
+            entry.mesh.material = mat;
+          }
+          if (entry.lastFrameUrl !== frameUrl && entry.canvasCtx && entry.canvasEl) {
+            entry.lastFrameUrl = frameUrl;
+            const img = new Image();
+            const targetKey = entry.activeKey;
+            img.onload = () => {
+              if (this.disposed || entry.activeKey !== targetKey || !entry.canvasCtx || !entry.canvasEl) return;
+              const cw = entry.canvasEl.width;
+              const ch = entry.canvasEl.height;
+              entry.canvasCtx.fillStyle = '#090B10';
+              entry.canvasCtx.fillRect(0, 0, cw, ch);
+              const scale = Math.min(cw / (img.width || cw), ch / (img.height || ch));
+              const dw = img.width * scale;
+              const dh = img.height * scale;
+              entry.canvasCtx.drawImage(img, (cw - dw) * 0.5, (ch - dh) * 0.5, dw, dh);
+              if (entry.activeTex) entry.activeTex.needsUpdate = true;
+            };
+            img.src = frameUrl;
+          }
+          continue;
+        }
+
+        // Waiting for stream handshake
+        const waitKey = `wait:${state.presenterId}:${state.updatedAt}`;
+        if (entry.activeKey !== waitKey) {
+          this.releaseBoardActiveMedia(entry);
+          const canvas = this.drawBoardCardCanvas(
+            entry,
+            state.presenterName,
+            opts.locale === 'fa'
+              ? 'در حال اتصال به پخش زنده صفحه...'
+              : 'Connecting to live screen cast...',
+            '● LIVE STREAM',
+            '#DC2626',
+          );
+          if (canvas) {
+            const cTex = new THREE.CanvasTexture(canvas);
+            cTex.colorSpace = THREE.SRGBColorSpace;
+            cTex.generateMipmaps = false;
+            const mat = new THREE.MeshBasicMaterial({ map: cTex, toneMapped: false });
+            entry.activeTex = cTex;
+            entry.activeMat = mat;
+            entry.activeKey = waitKey;
+            entry.mesh.material = mat;
+          }
+        }
+        continue;
+      }
+
+      // mode === 'url'
+      const parsed = state.url ? parseLiveBoardUrl(state.url) : null;
+      if (!parsed) {
+        if (entry.activeKey !== '') this.releaseBoardActiveMedia(entry);
+        continue;
+      }
+
+      const urlKey = `url:${parsed.mediaKind}:${parsed.embedUrl}:${state.label ?? ''}:${opts.locale}`;
+      if (entry.activeKey === urlKey) continue;
+      this.releaseBoardActiveMedia(entry);
+
+      if (parsed.mediaKind === 'video' && typeof document !== 'undefined') {
+        const video = document.createElement('video');
+        video.crossOrigin = 'anonymous';
+        video.loop = true;
+        video.muted = true;
+        video.playsInline = true;
+        video.autoplay = true;
+        video.src = parsed.embedUrl;
+        void video.play().catch(() => undefined);
+        const vTex = new THREE.VideoTexture(video);
+        vTex.colorSpace = THREE.SRGBColorSpace;
+        vTex.minFilter = THREE.LinearFilter;
+        vTex.magFilter = THREE.LinearFilter;
+        vTex.generateMipmaps = false;
+        const mat = new THREE.MeshBasicMaterial({ map: vTex, toneMapped: false });
+        entry.videoEl = video;
+        entry.activeTex = vTex;
+        entry.activeMat = mat;
+        entry.activeKey = urlKey;
+        entry.mesh.material = mat;
+      } else if (parsed.mediaKind === 'image' && typeof document !== 'undefined') {
+        const canvas = this.drawBoardCardCanvas(
+          entry,
+          state.label || parsed.host,
+          opts.locale === 'fa' ? 'در حال بارگذاری تصویر...' : 'Loading image...',
+          'IMAGE',
+          '#2563EB',
+        );
+        if (canvas) {
+          const cTex = new THREE.CanvasTexture(canvas);
+          cTex.colorSpace = THREE.SRGBColorSpace;
+          cTex.generateMipmaps = false;
+          const mat = new THREE.MeshBasicMaterial({ map: cTex, toneMapped: false });
+          entry.activeTex = cTex;
+          entry.activeMat = mat;
+          entry.activeKey = urlKey;
+          entry.mesh.material = mat;
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.onload = () => {
+            if (this.disposed || entry.activeKey !== urlKey || !entry.canvasCtx || !entry.canvasEl) return;
+            const cw = entry.canvasEl.width;
+            const ch = entry.canvasEl.height;
+            entry.canvasCtx.fillStyle = '#0B0F17';
+            entry.canvasCtx.fillRect(0, 0, cw, ch);
+            const scale = Math.min(cw / (img.width || cw), ch / (img.height || ch));
+            const dw = img.width * scale;
+            const dh = img.height * scale;
+            entry.canvasCtx.drawImage(img, (cw - dw) * 0.5, (ch - dh) * 0.5, dw, dh);
+            cTex.needsUpdate = true;
+          };
+          img.src = parsed.embedUrl;
+        }
+      } else {
+        // Website / YouTube / Aparat / Figma / Google Slides — crisp 3D card backed by live CSS3D iframe
+        const canvas = this.drawBoardCardCanvas(
+          entry,
+          state.label || parsed.host,
+          opts.locale === 'fa'
+            ? `ارائه توسط ${state.presenterName} — کلیک / [E] برای بزرگ‌نمایی`
+            : `Cast by ${state.presenterName} — Click / [E] to expand`,
+          '● LIVE WEB',
+          '#D97757',
+        );
+        if (canvas) {
+          const cTex = new THREE.CanvasTexture(canvas);
+          cTex.colorSpace = THREE.SRGBColorSpace;
+          cTex.generateMipmaps = false;
+          const mat = new THREE.MeshBasicMaterial({ map: cTex, toneMapped: false });
+          entry.activeTex = cTex;
+          entry.activeMat = mat;
+          entry.activeKey = urlKey;
+          entry.mesh.material = mat;
+        }
+      }
+    }
+  }
+
+  /**
+   * Projects a 3D board screen plane into a CSS `matrix3d(...)` homography matching the live camera,
+   * returning `null` whenever the board is hidden, behind a wall/closed door, facing away, clipped, or too far.
+   * Used for zero-React-rerender 60fps DOM iframe alignment inside the 3D screen bezel!
+   */
+  public projectBoardOverlay(
+    boardId: string,
+    map: MapDefinition,
+    srcW: number,
+    srcH: number,
+  ): { transform: string; distanceM: number } | null {
+    if (this.disposed || this.lastWidth <= 0 || this.lastHeight <= 0) return null;
+    const entry = this.boardScreens.get(boardId);
+    if (!entry) return null;
+
+    // Ensure mesh & every ancestor group is currently visible (respects lazyRooms & story culling!)
+    let cur: THREE.Object3D | null = entry.mesh;
+    while (cur) {
+      if (!cur.visible) return null;
+      cur = cur.parent;
+    }
+
+    entry.mesh.updateWorldMatrix(true, false);
+    entry.mesh.getWorldPosition(this.tmpBoardCenter);
+    entry.mesh.getWorldQuaternion(this.tmpBoardQuat);
+    this.tmpBoardNormal.set(0, 0, 1).applyQuaternion(this.tmpBoardQuat).normalize();
+
+    const camPos = this.camera.position;
+    const toCamX = camPos.x - this.tmpBoardCenter.x;
+    const toCamY = camPos.y - this.tmpBoardCenter.y;
+    const toCamZ = camPos.z - this.tmpBoardCenter.z;
+    const distM = Math.hypot(toCamX, toCamY, toCamZ);
+    if (distM < 0.45 || distM > 28) return null;
+
+    // Front-face check: hide when viewing back side or extreme grazing angle (< ~10°)
+    const facingDot =
+      (toCamX * this.tmpBoardNormal.x +
+        toCamY * this.tmpBoardNormal.y +
+        toCamZ * this.tmpBoardNormal.z) /
+      distM;
+    if (facingDot < 0.16) return null;
+
+    // Wall & closed-door occlusion check so CSS iframe NEVER bleeds through walls/closed rooms!
+    const invS = 1 / this.s;
+    const cam2X = camPos.x * invS;
+    const cam2Y = camPos.z * invS;
+    // Step slightly in front of board plane along its normal so mounting wall behind board doesn't self-occlude
+    const b2X = (this.tmpBoardCenter.x + this.tmpBoardNormal.x * 0.45) * invS;
+    const b2Y = (this.tmpBoardCenter.z + this.tmpBoardNormal.z * 0.45) * invS;
+    if (hasWallOrClosedDoorBetween(map, cam2X, cam2Y, b2X, b2Y, entry.level)) {
+      return null;
+    }
+
+    const hw = entry.widthM * 0.5;
+    const hh = entry.heightM * 0.5;
+    const c = this.tmpBoardCorners;
+    c[0].set(-hw, hh, 0).applyMatrix4(entry.mesh.matrixWorld); // TL
+    c[1].set(hw, hh, 0).applyMatrix4(entry.mesh.matrixWorld); // TR
+    c[2].set(hw, -hh, 0).applyMatrix4(entry.mesh.matrixWorld); // BR
+    c[3].set(-hw, -hh, 0).applyMatrix4(entry.mesh.matrixWorld); // BL
+
+    // Verify all 4 corners lie cleanly in front of the camera near plane to prevent projective blow-up
+    this.camera.getWorldDirection(this.tmpCamFwd);
+    for (let i = 0; i < 4; i++) {
+      const dx = c[i].x - camPos.x;
+      const dy = c[i].y - camPos.y;
+      const dz = c[i].z - camPos.z;
+      if (dx * this.tmpCamFwd.x + dy * this.tmpCamFwd.y + dz * this.tmpCamFwd.z < 0.35) {
+        return null;
+      }
+      c[i].project(this.camera);
+      if (c[i].z < -1 || c[i].z > 1) return null;
+    }
+
+    const vw = this.lastWidth;
+    const vh = this.lastHeight;
+    const sx = (nx: number) => (nx * 0.5 + 0.5) * vw;
+    const sy = (ny: number) => (-ny * 0.5 + 0.5) * vh;
+
+    const tl = { x: sx(c[0].x), y: sy(c[0].y) };
+    const tr = { x: sx(c[1].x), y: sy(c[1].y) };
+    const br = { x: sx(c[2].x), y: sy(c[2].y) };
+    const bl = { x: sx(c[3].x), y: sy(c[3].y) };
+
+    // Quick viewport overlap test
+    const minX = Math.min(tl.x, tr.x, br.x, bl.x);
+    const maxX = Math.max(tl.x, tr.x, br.x, bl.x);
+    const minY = Math.min(tl.y, tr.y, br.y, bl.y);
+    const maxY = Math.max(tl.y, tr.y, br.y, bl.y);
+    if (maxX < 0 || minX > vw || maxY < 0 || minY > vh) return null;
+    if (maxX - minX > vw * 2.4 || maxY - minY > vh * 2.4) return null;
+
+    const transform = computeQuadCssMatrix3d(srcW, srcH, tl, tr, br, bl);
+    if (!transform) return null;
+    return { transform, distanceM: distM };
+  }
+
   private isCachedTexture(tex: THREE.Texture): boolean {
     if (tex.userData?.shared) return true;
     for (const v of this.textureCache.values()) if (v === tex) return true;
@@ -15449,6 +16101,9 @@ export class World3DEngine {
     this.smokeMesh.geometry.dispose();
     (this.smokeMesh.material as THREE.Material).dispose();
     this.envRT?.dispose();
+    this.clearBoardScreens();
+    this.idleCinemaTex?.dispose();
+    this.idleCinemaTex = null;
     this.skyBaker?.dispose();
     this.skyBaker = null;
     this.timewarpFg.dispose();

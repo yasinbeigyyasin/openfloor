@@ -4907,9 +4907,9 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
     );
     const map = applyCustomMapPatch(raw.patch);
 
-    // 1. Every single hinged door starts closed (`doorOpen === false`)
+    // 1. Every single hinged door starts closed (`doorOpen === false`) — 21 school + 2 football-side café doors
     const doors = map.furniture.filter((f) => isDoorItemKind(f.kind));
-    expect(doors.length).toBe(21);
+    expect(doors.length).toBe(23);
     for (const d of doors) {
       expect(d.doorOpen).toBe(false);
     }
@@ -5123,7 +5123,7 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
 
     // Procedural fluorescent ceiling fixtures & glass window floor pools generated automatically
     expect(idx.ceilingLights.length).toBeGreaterThanOrEqual(12);
-    expect(idx.roofRects.length).toBe(14);
+    expect(idx.roofRects.length).toBe(15); // 14 school roof slabs + 1 football-side café roof slab
     expect(idx.glassWindows.length).toBeGreaterThan(0);
 
     // 1. Outdoor east courtyard & west soccer grass stay bright (indoor === 0)
@@ -5425,5 +5425,198 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
       'resolutionScale',
       'shadowsEnabled',
     ]);
+  });
+
+  it('61. Football-side Live Screen Café encloses cleanly, fits >= 13 seated guests with clear screen sightlines & dim cozy lighting', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const { detectEnclosedRooms, findEnclosedRoomAt } = await import('../roomCulling');
+    const { buildIndoorLightingIndex, sampleIndoorLighting } = await import('../indoorLighting');
+    const { hasWallOrClosedDoorBetween } = await import('../geometry');
+
+    const raw = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'public/online-map.openfloor.json'), 'utf8'),
+    );
+    const map = applyCustomMapPatch(raw.patch);
+
+    // Football pitch exists and café sits right beside its north touchline with zero turf overlap
+    const turf = map.floors.find((f) => f.id === 'fl_mxcfl4sg_auyr')!;
+    const lounge = map.floors.find((f) => f.id === 'fl_cafe_lounge')!;
+    expect(turf).toBeDefined();
+    expect(lounge).toBeDefined();
+    expect(lounge.y + lounge.h).toBeLessThanOrEqual(turf.y);
+    expect(turf.y - (lounge.y + lounge.h)).toBeLessThan(220); // right next to pitch!
+
+    // Enclosed room detection binds both café doors (south double door & east iron glass door)
+    const rIdx = detectEnclosedRooms(map);
+    const cafeRoom = findEnclosedRoomAt(rIdx, 0, 6500, 7900, 0);
+    expect(cafeRoom).not.toBeNull();
+    expect(cafeRoom!.doorIds.sort()).toEqual(['cafe_door_east', 'cafe_door_south']);
+
+    // Café floor plinth is 0.30m and entry steps bridge cleanly from yard
+    expect(getFloorElevation(map, 6500, 7900, 0.3)).toBeCloseTo(0.3, 2);
+    expect(getFloorElevation(map, 6602, 8216, 0.15)).toBeGreaterThan(0.1);
+    expect(getFloorElevation(map, 7116, 7973, 0.15)).toBeGreaterThan(0.05);
+
+    // Cozy covered indoor lighting inside café so the big live screen pops vividly
+    const lIdx = buildIndoorLightingIndex(map, rIdx);
+    const lSample = sampleIndoorLighting(lIdx, 6500, 7900, 0, () => false);
+    expect(lSample.isCovered).toBe(true);
+    expect(lSample.inClosedRoom).toBe(true);
+    expect(lSample.indoor).toBeGreaterThan(0.6);
+
+    // Giant live screen exists on north wall (8.0m wide)
+    const screen = map.furniture.find((f) => f.id === 'cafe_live_screen')!;
+    expect(screen).toBeDefined();
+    expect(screen.kind).toBe('screen');
+    expect(screen.w).toBeGreaterThanOrEqual(300);
+
+    // At least 15 lounge seats + 20 total indoor seats (well above 13!), non-overlapping, clear sightline to big screen!
+    const indoorCafeSeats = map.seats.filter(
+      (s) => s.id.startsWith('cafe_') && !s.id.startsWith('cafe_patio_'),
+    );
+    const loungeSeats = indoorCafeSeats.filter(
+      (s) => s.style === 'lounge' || s.style === 'cushion',
+    );
+    expect(loungeSeats.length).toBeGreaterThanOrEqual(15);
+    expect(indoorCafeSeats.length).toBeGreaterThanOrEqual(20);
+
+    const screenFrontX = screen.x + screen.w * 0.5;
+    const screenFrontY = screen.y + screen.h + 14;
+    for (const s of indoorCafeSeats) {
+      expect(s.x).toBeGreaterThan(6154);
+      expect(s.x).toBeLessThan(7094);
+      expect(s.y).toBeGreaterThan(7594);
+      expect(s.y).toBeLessThan(8182);
+      expect(hasWallOrClosedDoorBetween(map, s.x, s.y, screenFrontX, screenFrontY, 0)).toBe(false);
+    }
+    for (let i = 0; i < indoorCafeSeats.length; i++) {
+      for (let j = i + 1; j < indoorCafeSeats.length; j++) {
+        const d = Math.hypot(
+          indoorCafeSeats[i].x - indoorCafeSeats[j].x,
+          indoorCafeSeats[i].y - indoorCafeSeats[j].y,
+        );
+        expect(d).toBeGreaterThanOrEqual(36);
+      }
+    }
+
+    // Café private acoustic zone covers interior seating
+    const cafeZone = map.zones.find((z) => z.id === 'zone_cafe_main');
+    expect(cafeZone).toBeDefined();
+    expect(cafeZone!.kind).toBe('private');
+  });
+
+  it('62. Live board URL parser, CSS3D homography & RoomManager playOnly live screen sync work cleanly', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const { parseLiveBoardUrl, computeQuadCssMatrix3d } = await import('../liveBoard');
+
+    // Safe URL validation & auto-embed conversions
+    expect(parseLiveBoardUrl('javascript:alert(1)')).toBeNull();
+    expect(parseLiveBoardUrl('data:text/html,<h1>x</h1>')).toBeNull();
+    expect(parseLiveBoardUrl('file:///etc/passwd')).toBeNull();
+    expect(parseLiveBoardUrl('not a url')).toBeNull();
+
+    const yt = parseLiveBoardUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+    expect(yt?.embedUrl).toContain('youtube.com/embed/dQw4w9WgXcQ');
+    expect(yt?.mediaKind).toBe('iframe');
+    expect(yt?.convertedEmbed).toBe(true);
+
+    const ap = parseLiveBoardUrl('https://www.aparat.com/v/abc1234');
+    expect(ap?.embedUrl).toBe('https://www.aparat.com/video/video/embed/videohash/abc1234/vt/frame');
+
+    const bare = parseLiveBoardUrl('wikipedia.org');
+    expect(bare?.originalUrl).toBe('https://wikipedia.org/');
+
+    expect(parseLiveBoardUrl('https://cdn.example.com/demo.mp4')?.mediaKind).toBe('video');
+    expect(parseLiveBoardUrl('https://cdn.example.com/slide.webp')?.mediaKind).toBe('image');
+
+    // CSS3D homography produces valid matrix3d for proper quad and rejects inverted/tiny quads
+    const mat = computeQuadCssMatrix3d(
+      1280,
+      720,
+      { x: 120, y: 80 },
+      { x: 640, y: 110 },
+      { x: 620, y: 410 },
+      { x: 100, y: 420 },
+    );
+    expect(mat).toMatch(/^matrix3d\(/);
+    expect(
+      computeQuadCssMatrix3d(
+        1280,
+        720,
+        { x: 640, y: 80 },
+        { x: 120, y: 80 },
+        { x: 120, y: 400 },
+        { x: 640, y: 400 },
+      ),
+    ).toBeNull();
+
+    // RoomManager in locked playOnly mode syncs live board URL, screen cast, fallback frame & late-joiner welcome!
+    const raw = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'public/online-map.openfloor.json'), 'utf8'),
+    );
+    const rm = new RoomManager({ playOnly: true, lockedMap: raw.patch });
+    const makeSock = () => {
+      const sent: import('../../../shared/protocol').ServerMessage[] = [];
+      const ws = {
+        readyState: 1,
+        send: (d: string) => sent.push(JSON.parse(d) as import('../../../shared/protocol').ServerMessage),
+      } as unknown as import('ws').WebSocket;
+      return { ws, sent };
+    };
+
+    const host = makeSock();
+    rm.handleMessage(host.ws, JSON.stringify({ type: 'join', roomId: 'school', name: 'Host', mapId: 'blank' }));
+
+    // Reject unknown boardId in playOnly and reject dangerous javascript: URL
+    rm.handleMessage(
+      host.ws,
+      JSON.stringify({ type: 'board_set', boardId: 'nonexistent_board', mode: 'url', url: 'https://example.com' }),
+    );
+    rm.handleMessage(
+      host.ws,
+      JSON.stringify({ type: 'board_set', boardId: 'cafe_live_screen', mode: 'url', url: 'javascript:alert(1)' }),
+    );
+    expect(host.sent.filter((m) => m.type === 'board_updated').length).toBe(0);
+
+    // Valid URL cast on café big screen persists for late joiners even after host disconnects!
+    rm.handleMessage(
+      host.ws,
+      JSON.stringify({
+        type: 'board_set',
+        boardId: 'cafe_live_screen',
+        mode: 'url',
+        url: 'https://example.com/match',
+        label: 'Live Match',
+      }),
+    );
+    const upd1 = host.sent.find((m) => m.type === 'board_updated');
+    expect(upd1 && upd1.type === 'board_updated' && upd1.state?.url).toBe('https://example.com/match');
+
+    // Host also starts screen share on a classroom whiteboard + pushes a JPEG fallback frame
+    const wbId = raw.patch.furniture.find((f: { kind: string }) => f.kind === 'free_whiteboard').id;
+    rm.handleMessage(host.ws, JSON.stringify({ type: 'board_set', boardId: wbId, mode: 'screen', label: 'My Tab' }));
+    const fakeFrame = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2w==';
+    rm.handleMessage(host.ws, JSON.stringify({ type: 'board_frame', boardId: wbId, dataUrl: fakeFrame }));
+
+    // Late-joining guest (e.g., friend #13) immediately gets both liveBoards + snapshot frame in welcome!
+    const guest = makeSock();
+    rm.handleMessage(guest.ws, JSON.stringify({ type: 'join', roomId: 'school', name: 'Friend13', mapId: 'blank' }));
+    const welcome = guest.sent.find((m) => m.type === 'welcome');
+    expect(welcome && welcome.type === 'welcome' && welcome.liveBoards?.cafe_live_screen?.url).toBe(
+      'https://example.com/match',
+    );
+    expect(welcome && welcome.type === 'welcome' && welcome.liveBoards?.[wbId]?.mode).toBe('screen');
+    expect(guest.sent.some((m) => m.type === 'board_frame' && m.boardId === wbId && m.dataUrl === fakeFrame)).toBe(
+      true,
+    );
+
+    // When host leaves, live screen share auto-clears while URL board remains visible for everyone in the café!
+    rm.handleDisconnect(host.ws);
+    expect(guest.sent.some((m) => m.type === 'board_updated' && m.boardId === wbId && m.state === null)).toBe(true);
+    expect(
+      guest.sent.some((m) => m.type === 'board_updated' && m.boardId === 'cafe_live_screen' && m.state === null),
+    ).toBe(false);
   });
 });
