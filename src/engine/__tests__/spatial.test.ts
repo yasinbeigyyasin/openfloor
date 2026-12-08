@@ -4945,6 +4945,7 @@ describe('3D World Builder, custom map patches & multiplayer sync', () => {
       expect(clean!.furniture.some((f) => f.kind === carKind), `missing ${carKind}`).toBe(true);
     }
     expect(clean!.furniture.filter((f) => f.kind === 'photo_frame' && Boolean(f.imageUrl)).length).toBe(15);
+    expect(clean!.furniture.filter((f) => f.kind === 'wall_speaker').length).toBe(10);
     expect(clean!.furniture.filter((f) => f.kind === 'media_laptop').length).toBeGreaterThanOrEqual(1);
     expect(clean!.furniture.filter((f) => f.kind === 'radiator_lg').length).toBe(25);
     expect(clean!.furniture.filter((f) => f.kind === 'free_whiteboard').length).toBe(13);
